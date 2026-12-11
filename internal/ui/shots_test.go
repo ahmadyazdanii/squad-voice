@@ -61,7 +61,7 @@ func roomSnap() engine.Snapshot {
 		ThresholdDB: -52,
 		Data:        engine.DataView{UpKbps: 51.2, DownKbps: 102.4, UpBytes: 6_100_000, DownBytes: 6_200_000},
 		Users: []engine.UserView{
-			{ID: 1, Name: "Alex", Self: true, Host: true, PingMs: 1, Speaking: true},
+			{ID: 1, Name: "Alex", Self: true, Host: true, PingMs: 1, Speaking: true, UpLossPct: -1, DownLossPct: -1},
 			{ID: 2, Name: "Sara", PingMs: 34, VolumePct: 100, Speaking: true},
 			{ID: 3, Name: "علی رضایی", PingMs: 61, LossPct: 2, VolumePct: 140},
 			{ID: 4, Name: "Mehdi", Muted: true, PingMs: 48, VolumePct: 100},
@@ -192,6 +192,7 @@ func scenarios() []scenario {
 	g.Muted = true
 	g.Users[0].Host = false
 	g.Users[1].Host = true
+	g.Users[0].LinkKnown, g.Users[0].PingMs = true, 41 // loss figures not known yet
 	g.AudioError = "Microphone: no audio device available"
 	add("09-room-guest-reconnecting", 420, 640, newShotApp(&fakeBackend{snap: g}))
 
@@ -202,6 +203,9 @@ func scenarios() []scenario {
 			sn.Host.Pending = nil
 		} else {
 			sn.Hosting, sn.Users[0].Host, sn.Users[1].Host = false, false, true
+			// a guest sees its own connection: ping, upload and download loss
+			sn.Users[0].LinkKnown, sn.Users[0].PingMs = true, 23
+			sn.Users[0].UpLossPct, sn.Users[0].DownLossPct = 0, 2
 		}
 		mod(&sn)
 		ap := newShotApp(&fakeBackend{snap: sn})

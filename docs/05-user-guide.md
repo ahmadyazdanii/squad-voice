@@ -128,3 +128,15 @@ For the security design, see [07-security.md](07-security.md).
 - Choose **Low** or **Medium** voice quality.
 - Use **push-to-talk**.
 - The host uses the most data (active speakers x other users), so let the person with the best connection host.
+
+## 5.10 Packet loss and ping
+
+- The number beside a person is that person's own connection to the host.
+- Your own row shows upload and download loss separately.
+- The host's ping is about 0, because the server runs on the host's PC.
+
+To reduce loss:
+
+- Use a wired cable instead of Wi-Fi. This matters most for the host.
+- Turn off a VPN.
+- Avoid heavy uploads or downloads while you are in a room.

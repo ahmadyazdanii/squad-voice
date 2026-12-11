@@ -30,7 +30,7 @@ type rosterState struct {
 func (s *Server) maintain() {
 	t := time.NewTicker(s.tm.Tick)
 	defer t.Stop()
-	var lastStatus time.Time
+	var lastStatus, lastLink time.Time
 	var rs rosterState
 	for {
 		forced := false
@@ -44,6 +44,10 @@ func (s *Server) maintain() {
 		now := time.Now()
 		s.expire(now)
 		s.sendRosterIfDue(&rs, now, forced)
+		if now.Sub(lastLink) >= s.tm.LinkStatsInterval {
+			s.sendLinkStats(now)
+			lastLink = now
+		}
 		if now.Sub(lastStatus) >= s.tm.StatusInterval {
 			s.sendWaitingStatus()
 			s.lim.prune(now)
@@ -133,6 +137,7 @@ func (s *Server) buildRoster(rs *rosterState) {
 	s.mu.RLock()
 	room := *s.room.Load()
 	rs.entries = rs.entries[:0]
+	now := time.Now()
 	for _, sc := range room {
 		var f byte
 		if sc.muted.Load() {
@@ -149,7 +154,7 @@ func (s *Server) buildRoster(rs *rosterState) {
 		}
 		rs.entries = append(rs.entries, proto.RosterEntry{
 			ID: sc.uid, Flags: f, Ping: uint16(min(sc.rttMs.Load(), 65535)),
-			Loss: uint8(min(sc.lossPct.Load(), 100)), Name: sc.name,
+			Loss: uint8(sc.linkLoss(now)), Name: sc.name,
 		})
 	}
 	s.mu.RUnlock()

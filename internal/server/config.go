@@ -18,7 +18,7 @@ const (
 	MaxUnconfirmed     = 8
 	MaxWaiting         = 4
 	MaxVoicePerSecond  = 100
-	voiceBurst         = 25
+	voiceBurst         = 50
 	ctlRate            = 10.0
 	ctlBurst           = 20.0
 	minRosterGap       = 100 * time.Millisecond
@@ -42,7 +42,10 @@ type Timings struct {
 	RosterChangeInterval time.Duration
 	RosterRepeat         time.Duration
 	StatusInterval       time.Duration // default 1s
-	Tick                 time.Duration // maintenance period, default 100ms
+	// LinkStatsInterval is how often each admitted user is told how its
+	// uplink looks (default 3s).
+	LinkStatsInterval time.Duration
+	Tick              time.Duration // maintenance period, default 100ms
 }
 
 func (t *Timings) fill() {
@@ -58,6 +61,7 @@ func (t *Timings) fill() {
 	def(&t.RosterChangeInterval, min(3*time.Second, t.RosterInterval))
 	def(&t.RosterRepeat, min(time.Second, t.RosterInterval))
 	def(&t.StatusInterval, time.Second)
+	def(&t.LinkStatsInterval, 3*time.Second)
 	def(&t.Tick, 100*time.Millisecond)
 }
 

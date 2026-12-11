@@ -25,6 +25,9 @@ const (
 	MsgRoster   = 0x05
 	MsgBye      = 0x06
 	MsgStatus   = 0x07
+	// MsgLinkStats is optional (added after v1.0.0): older clients ignore
+	// payload types they do not know.
+	MsgLinkStats = 0x08
 )
 
 // Handshake modes in the Init payload.

@@ -414,6 +414,13 @@ func (a *App) userHeader(gtx C, u engine.UserView, row *userRow, expanded bool) 
 							)
 						}),
 						layout.Rigid(func(gtx C) D { return a.sub(gtx, userStatus(u)) }),
+						layout.Rigid(func(gtx C) D {
+							txt := ownConnection(u)
+							if txt == "" {
+								return D{}
+							}
+							return layout.Inset{Top: 2}.Layout(gtx, func(gtx C) D { return a.label(gtx, txt, 11.5, colDim) })
+						}),
 					)
 				}),
 				layout.Rigid(func(gtx C) D { return a.userIcons(gtx, u) }),
@@ -434,6 +441,30 @@ func (a *App) userHeader(gtx C, u engine.UserView, row *userRow, expanded bool) 
 		return content(gtx)
 	}
 	return row.click.Layout(gtx, content)
+}
+
+// ownConnection describes the user's own network link on their row, for
+// example "Your connection: 23 ms, upload loss 0%, download loss 2%". Parts
+// that are not known yet are left out, and the whole line is empty when
+// nothing is known or the link is loopback (the host's own client).
+func ownConnection(u engine.UserView) string {
+	if !u.Self || !u.LinkKnown {
+		return ""
+	}
+	var parts []string
+	if u.PingMs > 0 {
+		parts = append(parts, strconvI(u.PingMs)+" ms")
+	}
+	if u.UpLossPct >= 0 {
+		parts = append(parts, "upload loss "+strconvI(u.UpLossPct)+"%")
+	}
+	if u.DownLossPct >= 0 {
+		parts = append(parts, "download loss "+strconvI(u.DownLossPct)+"%")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Your connection: " + strings.Join(parts, ", ")
 }
 
 func userStatus(u engine.UserView) string {

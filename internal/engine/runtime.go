@@ -13,8 +13,8 @@ const (
 )
 
 // TuneRuntime lowers the GC frequency (trading a little memory for less CPU),
-// sets a soft memory limit, and caps GOMAXPROCS. It does not touch the process
-// priority.
+// sets a soft memory limit, and caps GOMAXPROCS. The process priority is
+// raised separately, only while in a room (package sched).
 func TuneRuntime() {
 	debug.SetGCPercent(gcPercent)
 	debug.SetMemoryLimit(memoryLimit)

@@ -12,6 +12,7 @@ func FuzzParsers(f *testing.F) {
 	f.Add(AppendPong(nil, 5))
 	f.Add(AppendStatus(nil, 1))
 	f.Add(AppendBye(nil, 1))
+	f.Add(AppendLinkStats(nil, LinkStats{LossPercent: 3, JitterMs: 9}))
 	f.Add(AppendRoster(nil, 3, []RosterEntry{{1, 2, 3, 4, "x"}, {2, 0, 0, 0, "yy"}}))
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, b []byte) {
@@ -21,6 +22,7 @@ func FuzzParsers(f *testing.F) {
 		ParsePong(b)
 		ParseStatus(b)
 		ParseBye(b)
+		ParseLinkStats(b)
 		parseInitPayload(b)
 		DatagramSessionID(b)
 		k := MAC1Key([32]byte{1})

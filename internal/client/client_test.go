@@ -4,80 +4,10 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"squadvoice/internal/proto"
 	"testing"
 	"time"
 )
-
-func TestLossTracker(t *testing.T) {
-	now := time.Now().UnixNano()
-	var l lossTracker
-	// in order: no loss
-	for i := 0; i < 100; i++ {
-		l.observe(1, uint16(i), now)
-	}
-	if p := l.percent(now); p != 0 {
-		t.Fatal(p)
-	}
-	// 10 of the next 100 never arrive
-	var l2 lossTracker
-	for i := 0; i < 100; i++ {
-		if i%10 == 5 {
-			continue
-		}
-		l2.observe(1, uint16(i), now)
-	}
-	if p := l2.percent(now); p < 8 || p > 12 {
-		t.Fatalf("loss %d%%, want about 10%%", p)
-	}
-	// reordering and duplicates are not loss
-	var l3 lossTracker
-	order := []uint16{0, 1, 3, 2, 5, 4, 7, 6, 8, 8, 9, 11, 10}
-	for _, s := range order {
-		l3.observe(1, s, now)
-	}
-	if p := l3.percent(now); p != 0 {
-		t.Fatalf("reorder counted as %d%% loss", p)
-	}
-	// sequence wrap-around
-	var l4 lossTracker
-	for i := 0; i < 20; i++ {
-		l4.observe(1, uint16(65530+i), now)
-	}
-	if p := l4.percent(now); p != 0 {
-		t.Fatalf("wrap counted as %d%% loss", p)
-	}
-	// a restarted sender (huge jump) resyncs instead of reporting 100% loss
-	l4.observe(1, 30000, now)
-	if p := l4.percent(now); p > 5 {
-		t.Fatalf("resync reported %d%%", p)
-	}
-	// stale senders drop out of the estimate
-	if p := l2.percent(now + int64(10*time.Second)); p != 0 {
-		t.Fatal("stale sender still counted")
-	}
-	// two senders are summed independently
-	var l5 lossTracker
-	for i := 0; i < 100; i++ {
-		l5.observe(1, uint16(i), now)
-		if i%2 == 0 {
-			l5.observe(2, uint16(i/2*2), now) // sender 2 skips every other seq
-		}
-	}
-	if p := l5.percent(now); p < 20 || p > 30 {
-		t.Fatalf("combined loss %d%%", p)
-	}
-	// seq only counts sent frames: a silence gap in time is not loss
-	var l6 lossTracker
-	for i := 0; i < 50; i++ {
-		l6.observe(3, uint16(i), now)
-	}
-	for i := 50; i < 100; i++ {
-		l6.observe(3, uint16(i), now+int64(2*time.Second))
-	}
-	if p := l6.percent(now + int64(2*time.Second)); p != 0 {
-		t.Fatalf("talkspurt pause counted as %d%% loss", p)
-	}
-}
 
 func TestRoomStore(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "sub", "rooms.json")
@@ -132,5 +62,54 @@ func TestStartTwiceAndBadInvite(t *testing.T) {
 	}
 	if err := s.SendVoice(1, 0, []byte{1}); err == nil {
 		t.Fatal("send before connect")
+	}
+}
+
+func TestPongSmoothingIgnoresDuplicatesAndOldPongs(t *testing.T) {
+	s := New(Config{})
+	l := &link{s: s}
+	l.pong(1000, 1020) // 20 ms
+	if got := s.RTT(); got != 20*time.Millisecond {
+		t.Fatal(got)
+	}
+	l.pong(2000, 2020)
+	l.pong(2000, 2500) // duplicate of the same ping: ignored, not a 500 ms sample
+	l.pong(1500, 1560) // older than the newest ping answered: ignored
+	if got := s.RTT(); got != 20*time.Millisecond {
+		t.Fatalf("duplicate or old pong changed RTT to %v", got)
+	}
+	// one 75 ms spike moves the shown value by a quarter of the jump only
+	l.pong(3000, 3075)
+	if got := s.RTT(); got < 30*time.Millisecond || got > 34*time.Millisecond {
+		t.Fatalf("spike gives %v, want about 34 ms", got)
+	}
+	// and it settles again
+	for i := uint64(4); i < 20; i++ {
+		l.pong(i*1000, i*1000+20)
+	}
+	if got := s.RTT(); got < 20*time.Millisecond || got > 21*time.Millisecond {
+		t.Fatalf("settled at %v", got)
+	}
+	// a pong from the future (clock confusion) is ignored
+	l.pong(1<<40, 5)
+	if got := s.RTT(); got > 21*time.Millisecond {
+		t.Fatal(got)
+	}
+}
+
+func TestLinkStatsStored(t *testing.T) {
+	s := New(Config{})
+	l := &link{s: s}
+	if st := s.Status(); st.UpLossPct != -1 || st.DownLossPct != -1 {
+		t.Fatalf("unknown expected, got %+v", st)
+	}
+	l.linkStats(proto.LinkStats{LossPercent: 4, JitterMs: 31})
+	st := s.Status()
+	if st.UpLossPct != 4 || st.UpJitterMs != 31 {
+		t.Fatalf("%+v", st)
+	}
+	l.linkStats(proto.LinkStats{LossPercent: proto.LinkLossUnknown})
+	if st := s.Status(); st.UpLossPct != -1 {
+		t.Fatalf("%+v", st)
 	}
 }

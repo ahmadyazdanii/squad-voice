@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/app"
@@ -18,6 +19,7 @@ import (
 	"squadvoice/internal/client"
 	"squadvoice/internal/config"
 	"squadvoice/internal/engine"
+	"squadvoice/internal/sched"
 	"squadvoice/internal/tray"
 	"squadvoice/internal/ui"
 )
@@ -92,7 +94,7 @@ func main() {
 		a.tr = nil // no tray: closing the window will quit
 	}
 	a.gui = ui.New(ui.Options{
-		Backend: eng, Config: cfg, Title: windowTitle, OnMinimized: trimMemory,
+		Backend: eng, Config: cfg, Title: windowTitle, OnMinimized: a.trimMemory,
 		OnChange: a.onChange, TrayAvailable: a.tr.Available, Version: version,
 	})
 
@@ -123,6 +125,19 @@ type application struct {
 	seen      map[uint32]bool
 	prevPhase engine.Phase
 	prevEnd   client.Reason
+
+	inRoom atomic.Bool // connected (or reconnecting) in a room
+}
+
+// trimMemory is called when the window is minimized. Paging out the working
+// set makes the next packets and audio callbacks take page faults, which is
+// the wrong trade while a voice call is running next to a game, so it only
+// happens when we are not in a room.
+func (a *application) trimMemory() {
+	if a.inRoom.Load() {
+		return
+	}
+	trimMemory()
 }
 
 // open shows the window: raise it if it exists, otherwise create a new one.
@@ -215,6 +230,12 @@ func (a *application) windowClosedToTray() {
 func (a *application) onChange() {
 	s := a.eng.Snapshot()
 	inRoom := s.Phase == engine.PhaseConnected || s.Phase == engine.PhaseReconnecting
+	a.inRoom.Store(inRoom)
+	if inRoom {
+		sched.Boost() // stay on time while a game uses the CPU
+	} else {
+		sched.Restore()
+	}
 	a.tr.SetState(tray.State{
 		InRoom: inRoom, Reconnecting: s.Phase == engine.PhaseReconnecting,
 		Waiting: s.Phase == engine.PhaseWaiting, Muted: s.Muted, Deafened: s.Deafened, People: len(s.Users),
