@@ -53,6 +53,33 @@ jobs:
         shell: pwsh
         run: ./build.ps1
 
+  # The race detector needs cgo, which the Windows build does not use, so the
+  # platform-independent packages (protocol, relay, video transport) are
+  # tested for data races on Linux, where a C compiler is preinstalled.
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Test with the race detector
+        env:
+          CGO_ENABLED: "1"
+        run: >-
+          go test -race -count=1
+          ./internal/proto/... ./internal/server/... ./internal/client/...
+          ./internal/vstream/... ./internal/jitter/... ./internal/invite/...
+          ./internal/members/... ./internal/nat/... ./internal/udpsock/...
+          ./internal/atomicfile/... ./internal/config/... ./internal/hotkey/...
+
   vuln:
     runs-on: windows-latest
     timeout-minutes: 15
