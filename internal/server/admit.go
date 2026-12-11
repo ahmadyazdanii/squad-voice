@@ -157,6 +157,7 @@ func (s *Server) removeLocked(sc *sess) {
 		}
 	}
 	if prev == stAdmitted {
+		s.dropSession(sc) // while sc is still in the room list
 		s.rebuildRoomLocked()
 		s.qosNotify(sc)
 	}
@@ -394,6 +395,9 @@ func (s *Server) SetServerMuted(userID uint8, muted bool) error {
 			for _, o := range s.sessions {
 				if o.key == rc.key {
 					o.srvMuted.Store(muted)
+					if muted {
+						s.stopShareOf(o)
+					}
 				}
 			}
 			s.mu.Unlock()
@@ -434,6 +438,16 @@ type User struct {
 	ServerMuted bool
 	PingMs      int
 	LossPct     int
+
+	// Screen sharing: whether the user shares (paused or not), watches a
+	// share, and the size, frame rate and watcher count of their share.
+	Sharing      bool
+	SharePaused  bool
+	Watching     bool
+	ShareWidth   int
+	ShareHeight  int
+	ShareFPS     int
+	ShareViewers int
 }
 
 // Users lists the admitted users.
@@ -444,11 +458,13 @@ func (s *Server) Users() []User {
 	now := time.Now()
 	out := make([]User, 0, len(room))
 	for _, sc := range room {
-		out = append(out, User{
+		u := User{
 			ID: sc.uid, Name: sc.name, Key: sc.key, Fingerprint: proto.Fingerprint(sc.key),
 			Host: s.isHostKey(sc.key), Muted: sc.muted.Load(), Deafened: sc.deaf.Load(),
 			ServerMuted: sc.srvMuted.Load(), PingMs: int(sc.rttMs.Load()), LossPct: sc.linkLoss(now),
-		})
+		}
+		s.shareInfo(&u, sc, now.UnixNano())
+		out = append(out, u)
 	}
 	return out
 }

@@ -14,6 +14,13 @@ func FuzzParsers(f *testing.F) {
 	f.Add(AppendBye(nil, 1))
 	f.Add(AppendLinkStats(nil, LinkStats{LossPercent: 3, JitterMs: 9}))
 	f.Add(AppendRoster(nil, 3, []RosterEntry{{1, 2, 3, 4, "x"}, {2, 0, 0, 0, "yy"}}))
+	f.Add(AppendCaps(nil, Caps{Bits: 3, Reason: 2}))
+	f.Add(AppendShareState(nil, ShareState{Flags: 1, Stream: 2, Width: 1280, Height: 720, FPS: 30}))
+	f.Add(AppendWatch(nil, Watch{Sharer: 2, On: true}))
+	f.Add(AppendVideoC2S(nil, VideoHeader{Seq: 1, Frag: 1, Frags: 2}, []byte{1, 2}))
+	f.Add(AppendVideoS2C(nil, 3, VideoHeader{Seq: 1, Frag: 1, Frags: 2}, []byte{1, 2}))
+	f.Add(AppendViewerFeedback(nil, ViewerFeedback{Sharer: 1, Nacks: []uint16{4, 5}}))
+	f.Add(AppendSharerFeedback(nil, SharerFeedback{Viewers: 1, Nacks: []uint16{4, 5}}))
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		ParseVoiceC2S(b)
@@ -23,6 +30,10 @@ func FuzzParsers(f *testing.F) {
 		ParseStatus(b)
 		ParseBye(b)
 		ParseLinkStats(b)
+		ParseCaps(b)
+		ParseShareState(b)
+		ParseWatch(b)
+		fuzzVideo(t, b)
 		parseInitPayload(b)
 		DatagramSessionID(b)
 		k := MAC1Key([32]byte{1})
@@ -113,4 +124,35 @@ func FuzzHandshakeInputs(f *testing.F) {
 		s3.Open(nil, dataB)
 		s3.Open(dataB[:min(len(dataB), DataHeaderLen)], dataB)
 	})
+}
+
+// fuzzVideo checks the video parsers' invariants: whatever parses re-encodes
+// to the same bytes, and nothing parsed exceeds the protocol limits.
+func fuzzVideo(t *testing.T, b []byte) {
+	if h, data, err := ParseVideoC2S(b); err == nil {
+		if h.Frags < 1 || h.Frags > MaxVideoFrags || h.Frag >= h.Frags || len(data) == 0 || len(data) > MaxVideoChunk {
+			t.Fatalf("video c2s out of bounds: %+v %d", h, len(data))
+		}
+		if !bytes.Equal(AppendVideoC2S(nil, h, data), b) {
+			t.Fatal("video c2s round trip")
+		}
+	}
+	if u, h, data, err := ParseVideoS2C(b); err == nil {
+		if h.Frag >= h.Frags || len(data) == 0 || len(data) > MaxVideoChunk {
+			t.Fatalf("video s2c out of bounds: %+v %d", h, len(data))
+		}
+		if !bytes.Equal(AppendVideoS2C(nil, u, h, data), b) {
+			t.Fatal("video s2c round trip")
+		}
+	}
+	if f, err := ParseViewerFeedback(b, nil); err == nil {
+		if len(f.Nacks) > MaxNacks || !bytes.Equal(AppendViewerFeedback(nil, f), b) {
+			t.Fatal("viewer feedback round trip")
+		}
+	}
+	if f, err := ParseSharerFeedback(b, nil); err == nil {
+		if len(f.Nacks) > MaxNacks || !bytes.Equal(AppendSharerFeedback(nil, f), b) {
+			t.Fatal("sharer feedback round trip")
+		}
+	}
 }

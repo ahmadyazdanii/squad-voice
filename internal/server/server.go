@@ -77,7 +77,15 @@ type sess struct {
 	downLoss atomic.Uint32
 	upJit    jitterEst
 	vl       voiceLimiter
-	cl       voiceLimiter // all authenticated non-voice packets
+	cl       voiceLimiter // authenticated control packets (not voice, video, feedback)
+	vidl     voiceLimiter // video fragments from a sharer
+	fbl      voiceLimiter // ViewerFeedback
+	nackl    voiceLimiter // video retransmissions served to this viewer
+
+	// Screen sharing; sh and shStopped are guarded by Server.sh.mu.
+	sh        *stream
+	shStopped bool // stopped by the host: no new share until an inactive ShareState
+	capsSent  atomic.Uint64
 
 	name       string // sanitized requested name until admitted, then the unique display name
 	reqName    string
@@ -143,6 +151,10 @@ type Server struct {
 	rosterSends atomic.Uint64
 	rosterRev   uint32
 
+	sh    shareHub
+	vp    *videoPacer
+	vwake chan struct{}
+
 	netMu  sync.Mutex
 	netSt  NetworkStatus
 	mapper *nat.Mapping
@@ -190,6 +202,8 @@ func Start(cfg Config) (*Server, error) {
 		wake:        make(chan struct{}, 1),
 		change:      make(chan struct{}, 1),
 		qosQ:        make(chan *sess, 64),
+		vp:          newVideoPacer(),
+		vwake:       make(chan struct{}, 1),
 		done:        make(chan struct{}),
 		sessions:    map[uint32]*sess{},
 		byKey:       map[[32]byte]*sess{},
@@ -201,6 +215,12 @@ func Start(cfg Config) (*Server, error) {
 		revoked:     map[[32]byte]struct{}{},
 		stamps:      map[[32]byte]tsEntry{},
 	}
+	s.sh.policy = cfg.SharePolicy
+	if s.sh.policy > SharePolicyNobody {
+		s.sh.policy = SharePolicyEveryone
+	}
+	s.sh.limit = max(cfg.ShareUploadLimitKbps, 0)
+	s.vp.limitBps.Store(int64(s.sh.limit) * 125)
 	empty := []*sess{}
 	s.room.Store(&empty)
 	s.addr4 = c4.LocalAddr().(*net.UDPAddr).AddrPort()
@@ -240,11 +260,12 @@ func Start(cfg Config) (*Server, error) {
 		s.wg.Add(1)
 		go func() { defer s.wg.Done(); r.loop() }()
 	}
-	s.wg.Add(4)
+	s.wg.Add(5)
 	go func() { defer s.wg.Done(); s.qosWorker() }()
 	go func() { defer s.wg.Done(); s.handshakeWorker() }()
 	go func() { defer s.wg.Done(); s.maintain() }()
 	go func() { defer s.wg.Done(); s.notifier() }()
+	go func() { defer s.wg.Done(); s.videoLoop() }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s.natCancel = cancel

@@ -43,7 +43,9 @@ func (s *Server) maintain() {
 		}
 		now := time.Now()
 		s.expire(now)
+		s.sweepShares(now.UnixNano())
 		s.sendRosterIfDue(&rs, now, forced)
+		s.syncCaps(now.UnixNano())
 		if now.Sub(lastLink) >= s.tm.LinkStatsInterval {
 			s.sendLinkStats(now)
 			lastLink = now
@@ -157,6 +159,7 @@ func (s *Server) buildRoster(rs *rosterState) {
 			Loss: uint8(sc.linkLoss(now)), Name: sc.name,
 		})
 	}
+	s.addRosterFlags(room, rs.entries, now.UnixNano())
 	s.mu.RUnlock()
 	rs.full = proto.AppendRoster(rs.full[:0], 0, rs.entries)
 	for i := range rs.entries {
@@ -180,5 +183,6 @@ func (s *Server) sendRoster(rs *rosterState) {
 	body[1], body[2], body[3], body[4] = byte(rev>>24), byte(rev>>16), byte(rev>>8), byte(rev)
 	for _, sc := range *s.room.Load() {
 		s.sendPayload(sc, body)
+		s.sendCaps(sc) // right after the roster: a lost Caps is repaired by the next roster
 	}
 }

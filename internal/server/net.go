@@ -110,7 +110,10 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	if len(pl) == 0 {
 		return
 	}
-	if pl[0] != proto.MsgVoiceC2S && !sc.cl.allowAt(now, ctlRate, ctlBurst) {
+	// Voice, video and viewer feedback have their own buckets; everything
+	// else shares the control bucket.
+	if t := pl[0]; t != proto.MsgVoiceC2S && t != proto.MsgVideoC2S && t != proto.MsgViewerFeedback &&
+		!sc.cl.allowAt(now, ctlRate, ctlBurst) {
 		return // authenticated flood protection; lastRecv was already updated
 	}
 	switch pl[0] {
@@ -118,6 +121,14 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 		r.voice(sc, pl, now)
 	case proto.MsgPing:
 		r.ping(sc, pl)
+	case proto.MsgShareState:
+		r.shareState(sc, pl, now)
+	case proto.MsgWatch:
+		r.watch(sc, pl, now)
+	case proto.MsgVideoC2S:
+		r.video(sc, pl, now)
+	case proto.MsgViewerFeedback:
+		r.viewerFeedback(sc, pl, now)
 	case proto.MsgBye:
 		if _, err := proto.ParseBye(pl); err == nil {
 			s.leave(sc)
