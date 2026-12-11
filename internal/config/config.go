@@ -22,6 +22,13 @@ const (
 	GatePTT   = "ptt"
 )
 
+// Voice quality levels as stored in the file.
+const (
+	QualityLow    = "low"
+	QualityMedium = "medium"
+	QualityHigh   = "high"
+)
+
 // DefaultPort is the UDP port used when hosting.
 const DefaultPort = 7788
 
@@ -52,6 +59,12 @@ type Settings struct {
 
 	GateMode        string  `json:"gateMode"`
 	GateThresholdDB float64 `json:"gateThresholdDb"`
+	// AutoSensitivity makes the voice-activation threshold follow the noise
+	// floor; GateThresholdDB then applies only when it is off.
+	AutoSensitivity bool `json:"autoSensitivity"`
+
+	// VoiceQuality is "low", "medium" or "high": what this user sends.
+	VoiceQuality string `json:"voiceQuality"`
 
 	NoiseSuppress bool `json:"noiseSuppression"`
 	AutoGain      bool `json:"autoGain"`
@@ -75,7 +88,7 @@ type Settings struct {
 func Default() Settings {
 	return Settings{
 		InputVolume: 1, MasterVolume: 1,
-		GateMode: GateVoice, GateThresholdDB: -45,
+		GateMode: GateVoice, GateThresholdDB: -45, AutoSensitivity: true, VoiceQuality: QualityMedium,
 		NoiseSuppress: true, AutoGain: true, Sounds: true, KeepInTray: true,
 		Port: DefaultPort,
 		Hotkeys: Hotkeys{
@@ -105,6 +118,11 @@ func (s *Settings) clamp() {
 	clampF(&s.GateThresholdDB, -80, -10, -45)
 	if s.GateMode != GatePTT {
 		s.GateMode = GateVoice
+	}
+	switch s.VoiceQuality {
+	case QualityLow, QualityHigh:
+	default:
+		s.VoiceQuality = QualityMedium
 	}
 	if s.Port < 1024 || s.Port > 65535 {
 		s.Port = DefaultPort

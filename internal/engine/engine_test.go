@@ -155,6 +155,28 @@ type node struct {
 	fac *fakeFactory
 	cfg *config.Store
 	ptt atomic.Bool
+
+	tapMu sync.Mutex
+	sizes []int // Opus sizes of the voice packets received, in order
+}
+
+func (n *node) tap(_ uint8, _ uint16, _ byte, size int) {
+	n.tapMu.Lock()
+	n.sizes = append(n.sizes, size)
+	n.tapMu.Unlock()
+}
+
+// lastSizes returns the sizes of the last k packets received (fewer if less arrived).
+func (n *node) lastSizes(k int) []int {
+	n.tapMu.Lock()
+	defer n.tapMu.Unlock()
+	return append([]int(nil), n.sizes[max(0, len(n.sizes)-k):]...)
+}
+
+func (n *node) sizeCount() int {
+	n.tapMu.Lock()
+	defer n.tapMu.Unlock()
+	return len(n.sizes)
 }
 
 func newNode(t *testing.T, name string, tweak func(*config.Settings)) *node {
@@ -178,6 +200,9 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 		cfgPath = filepath.Join(dir, "config.json")
 	}
 	n.cfg = config.Open(cfgPath)
+	if persist {
+		t.Cleanup(func() { _ = n.cfg.Close() }) // runs after the engine is closed, before the directory goes
+	}
 	n.cfg.Update(func(s *config.Settings) {
 		s.Name = name
 		s.NoiseSuppress, s.AutoGain, s.Sounds = false, false, false
@@ -187,6 +212,7 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 	})
 	e, err := New(Options{
 		DataDir: dir, Config: n.cfg, Audio: audioFor(n, realAudio),
+		VoiceTap: n.tap,
 		KeyState: func(vk uint8) bool { return vk == 5 && n.ptt.Load() },
 		ClientTimings: client.Timings{
 			HandshakeTimeout: 450 * time.Millisecond, HandshakeRetransmit: 50 * time.Millisecond,
@@ -576,11 +602,11 @@ func TestRemoteReuseOfIDResets(t *testing.T) {
 	var hk [32]byte
 	rm := a.e.addRemote(5, "Old")
 	rosterWith := func(name string) []protoEntry { return []protoEntry{{ID: 5, Name: name}} }
-	a.e.reconcileRemotes(rosterWith("Old"), 0, hk)
+	a.e.reconcileRemotes(a.e.cur.Load(), rosterWith("Old"), 0, hk)
 	if a.e.remoteByID(5) != rm {
 		t.Fatal("same name must keep the buffer")
 	}
-	a.e.reconcileRemotes(rosterWith("New"), 0, hk)
+	a.e.reconcileRemotes(a.e.cur.Load(), rosterWith("New"), 0, hk)
 	if nr := a.e.remoteByID(5); nr == rm || nr.name.get() != "New" {
 		t.Fatal("reused ID must get a fresh buffer")
 	}
@@ -591,7 +617,7 @@ func TestRemoteReuseOfIDResets(t *testing.T) {
 	if a.e.nRemote > MaxRemotes {
 		t.Fatalf("remotes: %d", a.e.nRemote)
 	}
-	a.e.reconcileRemotes(nil, 0, hk)
+	a.e.reconcileRemotes(a.e.cur.Load(), nil, 0, hk)
 	time.Sleep(10 * time.Millisecond)
 }
 

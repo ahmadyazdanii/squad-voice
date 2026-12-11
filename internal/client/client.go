@@ -14,6 +14,7 @@ import (
 
 	"squadvoice/internal/invite"
 	"squadvoice/internal/proto"
+	"squadvoice/internal/udpsock"
 )
 
 // State is the connection state shown to the user.
@@ -99,6 +100,9 @@ type Config struct {
 	// lock) when state, roster, or stats change.
 	OnChange func()
 	Logger   *slog.Logger
+	// Meter, if set, counts the bytes the session sends and receives on the
+	// network (loopback excluded).
+	Meter *udpsock.Meter
 }
 
 // Errors.

@@ -14,6 +14,7 @@ import (
 	"gioui.org/widget"
 
 	"squadvoice/internal/audio"
+	"squadvoice/internal/codec"
 	"squadvoice/internal/config"
 	"squadvoice/internal/engine"
 	"squadvoice/internal/hotkey"
@@ -30,15 +31,17 @@ type settingsState struct {
 	list layout.List
 	back widget.Clickable
 
-	in, out        devSelect
-	inVol, master  widget.Float
-	thr            widget.Float
-	modeVoice      widget.Clickable
-	modePTT        widget.Clickable
-	ns, agc, sound widget.Bool
-	tray           widget.Bool
-	micTest        widget.Clickable
-	port, pubAddr  widget.Editor
+	in, out           devSelect
+	inVol, master     widget.Float
+	thr               widget.Float
+	modeVoice         widget.Clickable
+	modePTT           widget.Clickable
+	qLow, qMed, qHigh widget.Clickable
+	auto              widget.Bool
+	ns, agc, sound    widget.Bool
+	tray              widget.Bool
+	micTest           widget.Clickable
+	port, pubAddr     widget.Editor
 
 	rebind    [hotkey.NumActions]widget.Clickable
 	capturing int       // hotkey.Action+1, 0 when idle
@@ -128,7 +131,7 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 	if st.back.Clicked(gtx) {
 		a.closeSettings()
 	}
-	a.syncSettingsWidgets(gtx, s)
+	a.syncSettingsWidgets(gtx, snap, s)
 
 	a.mu.Lock()
 	devIn, devOut, devErr := a.devCap, a.devRen, a.devErr
@@ -192,6 +195,29 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 		a.section("Sending your voice", func(gtx C) D {
 			return a.gateSection(gtx, snap, s, capturing)
 		}),
+		a.section("Voice quality", func(gtx C) D { return a.qualitySection(gtx, snap, s) }),
+		a.section("Microphone test", func(gtx C) D {
+			txt, kind := "Start mic test", btnSecondary
+			if snap.MicTest {
+				txt, kind = "Stop mic test", btnDanger
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D {
+					return a.sub(gtx, "You hear your own voice as others will hear it, at the selected quality. Nobody else hears the test. Use headphones to avoid feedback.")
+				}),
+				layout.Rigid(sp(10).Layout),
+				layout.Rigid(func(gtx C) D {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return a.button(gtx, &st.micTest, txt, kind, 42)
+				}),
+				layout.Rigid(func(gtx C) D {
+					if !snap.Deafened {
+						return D{}
+					}
+					return layout.Inset{Top: 8}.Layout(gtx, func(gtx C) D { return a.sub(gtx, "You are deafened, so the test is silent. Undeafen to hear it.") })
+				}),
+			)
+		}),
 		a.section("Shortcuts", func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx C) D { return a.hotkeyRow(gtx, hotkey.ActionMute, s.Hotkeys.Mute, capturing) }),
@@ -214,28 +240,6 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 		}),
 		a.section("Window", func(gtx C) D {
 			return a.toggleRow("Keep running in the tray when closed", "Closing the window keeps you in the room. Quit from the tray icon.", &st.tray)(gtx)
-		}),
-		a.section("Microphone test", func(gtx C) D {
-			txt, kind := "Start mic test", btnSecondary
-			if snap.MicTest {
-				txt, kind = "Stop mic test", btnDanger
-			}
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx C) D {
-					return a.sub(gtx, "You hear your own processed voice. Nobody else does. Use headphones to avoid feedback.")
-				}),
-				layout.Rigid(sp(10).Layout),
-				layout.Rigid(func(gtx C) D {
-					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return a.button(gtx, &st.micTest, txt, kind, 42)
-				}),
-				layout.Rigid(func(gtx C) D {
-					if !snap.Deafened {
-						return D{}
-					}
-					return layout.Inset{Top: 8}.Layout(gtx, func(gtx C) D { return a.sub(gtx, "You are deafened, so the test is silent. Undeafen to hear it.") })
-				}),
-			)
 		}),
 		a.section("Hosting", func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -274,7 +278,7 @@ func validAddr(v string) bool {
 
 // syncSettingsWidgets applies widget input to the config and refreshes the
 // widgets from it.
-func (a *App) syncSettingsWidgets(gtx C, s config.Settings) {
+func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings) {
 	st := &a.settings
 	apply := func(f func(*config.Settings)) {
 		a.cfg.Update(f)
@@ -284,6 +288,11 @@ func (a *App) syncSettingsWidgets(gtx C, s config.Settings) {
 		st.togglesIn = true
 		st.ns.Value, st.agc.Value, st.sound.Value = s.NoiseSuppress, s.AutoGain, s.Sounds
 		st.tray.Value = s.KeepInTray
+	}
+	if st.auto.Update(gtx) {
+		apply(autoSensitivityChange(st.auto.Value, snap.ThresholdDB))
+	} else {
+		st.auto.Value = s.AutoSensitivity
 	}
 	if st.ns.Update(gtx) {
 		apply(func(c *config.Settings) { c.NoiseSuppress = st.ns.Value })
@@ -311,9 +320,15 @@ func (a *App) syncSettingsWidgets(gtx C, s config.Settings) {
 		db := math.Round(-80 + 80*float64(st.thr.Value))
 		db = math.Min(-10, db)
 		st.thr.Value = float32((db + 80) / 80)
-		apply(func(c *config.Settings) { c.GateThresholdDB = db })
+		// Dragging the marker takes over from the automatic threshold.
+		apply(manualThreshold(db))
+		st.auto.Value = false
 	} else if !st.thr.Dragging() {
-		st.thr.Value = float32((s.GateThresholdDB + 80) / 80)
+		v := s.GateThresholdDB
+		if s.AutoSensitivity {
+			v = snap.ThresholdDB // read-only: it follows the noise floor
+		}
+		st.thr.Value = float32((math.Min(-10, math.Max(-80, v)) + 80) / 80)
 	}
 	if !st.inVol.Dragging() {
 		st.inVol.Value = float32(s.InputVolume / 2)
@@ -326,6 +341,14 @@ func (a *App) syncSettingsWidgets(gtx C, s config.Settings) {
 	}
 	if st.modePTT.Clicked(gtx) {
 		apply(func(c *config.Settings) { c.GateMode = config.GatePTT })
+	}
+	for _, q := range []struct {
+		b *widget.Clickable
+		v string
+	}{{&st.qLow, config.QualityLow}, {&st.qMed, config.QualityMedium}, {&st.qHigh, config.QualityHigh}} {
+		if q.b.Clicked(gtx) {
+			apply(func(c *config.Settings) { c.VoiceQuality = q.v })
+		}
 	}
 	if st.micTest.Clicked(gtx) {
 		a.setMicTest(!a.be.Snapshot().MicTest)
@@ -424,9 +447,17 @@ func (a *App) gateSection(gtx C, snap engine.Snapshot, s config.Settings, captur
 		layout.Rigid(sp(12).Layout),
 	}
 	if voice {
+		thr := s.GateThresholdDB
+		desc := "Sensitivity: you are heard above %.0f dB. Drag the marker to the right of your background noise."
+		if s.AutoSensitivity {
+			thr = snap.ThresholdDB
+			desc = "Sensitivity is automatic: you are heard above %.0f dB, set from your background noise. Drag the marker to set it yourself."
+		}
 		kids = append(kids,
+			layout.Rigid(a.toggleRow("Automatic sensitivity", "Follows your background noise, such as a fan, so only your voice is sent.", &st.auto)),
+			layout.Rigid(sp(10).Layout),
 			layout.Rigid(func(gtx C) D {
-				return a.sub(gtx, fmt.Sprintf("Sensitivity: you are heard above %.0f dB. Drag the marker to the right of your background noise.", s.GateThresholdDB))
+				return a.sub(gtx, fmt.Sprintf(desc, thr))
 			}),
 			layout.Rigid(sp(10).Layout),
 			layout.Rigid(func(gtx C) D {
@@ -531,4 +562,95 @@ func (a *App) deviceSelect(gtx C, d *devSelect, cur string, devs []audio.DeviceI
 		}
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
+}
+
+// qualityOption is one of the voice quality choices.
+type qualityOption struct {
+	name, tag string
+	value     string
+	q         codec.Quality
+}
+
+var qualityOptions = [...]qualityOption{
+	{"Low", "uses the least data", config.QualityLow, codec.QualityLow},
+	{"Medium", "recommended", config.QualityMedium, codec.QualityMedium},
+	{"High", "best sound", config.QualityHigh, codec.QualityHigh},
+}
+
+// qualityLine describes an option for the selected line, with the real wire
+// rate of the stream.
+func qualityLine(o qualityOption) string {
+	return fmt.Sprintf("%s: %s, about %.0f kbit/s while you talk", o.name, o.tag, engine.VoiceWireKbps(o.q))
+}
+
+func (a *App) qualitySection(gtx C, snap engine.Snapshot, s config.Settings) D {
+	st := &a.settings
+	cur := codec.ParseQuality(s.VoiceQuality)
+	btns := [...]*widget.Clickable{&st.qLow, &st.qMed, &st.qHigh}
+	row := make([]layout.FlexChild, 0, 5)
+	var sel qualityOption
+	for i, o := range qualityOptions {
+		i, o := i, o
+		kind := btnSecondary
+		if o.q == cur {
+			kind, sel = btnPrimary, o
+		}
+		if i > 0 {
+			row = append(row, layout.Rigid(spx(8).Layout))
+		}
+		row = append(row, layout.Flexed(1, func(gtx C) D {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return a.button(gtx, btns[i], o.name, kind, 40)
+		}))
+	}
+	kids := []layout.FlexChild{
+		layout.Rigid(func(gtx C) D { return layout.Flex{}.Layout(gtx, row...) }),
+		layout.Rigid(sp(10).Layout),
+		layout.Rigid(func(gtx C) D { return a.label(gtx, qualityLine(sel), 13.5, colText) }),
+		layout.Rigid(sp(6).Layout),
+		layout.Rigid(func(gtx C) D {
+			return a.sub(gtx, "This sets what you send. What you receive depends on the others. If you host, you also send everyone's voice to everyone else.")
+		}),
+	}
+	if snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting {
+		kids = append(kids, layout.Rigid(sp(10).Layout), layout.Rigid(func(gtx C) D {
+			return a.label(gtx, dataLine(snap.Data), 13, colSub)
+		}))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
+}
+
+// dataLine is the network use shown under the quality choice.
+func dataLine(d engine.DataView) string {
+	return fmt.Sprintf("Now: up %.0f kbit/s, down %.0f kbit/s. This session: %s.", d.UpKbps, d.DownKbps, formatBytes(d.UpBytes+d.DownBytes))
+}
+
+// formatBytes shows a byte count in decimal megabytes, as network use is
+// usually quoted.
+func formatBytes(n uint64) string {
+	switch {
+	case n < 50_000:
+		return "less than 0.1 MB"
+	case n < 1_000_000_000:
+		return fmt.Sprintf("%.1f MB", float64(n)/1e6)
+	}
+	return fmt.Sprintf("%.2f GB", float64(n)/1e9)
+}
+
+// autoSensitivityChange is the settings change for the "Automatic sensitivity"
+// switch. Turning it off keeps the threshold that was in effect, so the sound
+// does not jump.
+func autoSensitivityChange(on bool, liveDB float64) func(*config.Settings) {
+	return func(c *config.Settings) {
+		c.AutoSensitivity = on
+		if !on {
+			c.GateThresholdDB = math.Min(-10, math.Max(-80, math.Round(liveDB)))
+		}
+	}
+}
+
+// manualThreshold is the settings change for dragging the marker: the dragged
+// value becomes the manual threshold and the automatic mode ends.
+func manualThreshold(db float64) func(*config.Settings) {
+	return func(c *config.Settings) { c.GateThresholdDB, c.AutoSensitivity = db, false }
 }

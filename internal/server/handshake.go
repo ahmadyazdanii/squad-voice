@@ -19,7 +19,9 @@ func (s *Server) handshakeWorker() {
 }
 
 func (s *Server) writeTo(job *initJob, b []byte) {
-	_, _ = job.conn.WriteToUDPAddrPort(b, job.from)
+	if _, err := job.conn.WriteToUDPAddrPort(b, job.from); err == nil {
+		s.meter.Sent(job.from.Addr(), len(b))
+	}
 }
 
 // approvedLocked reports whether key may join without the waiting room.

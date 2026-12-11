@@ -29,6 +29,8 @@ type capSettings struct {
 	ns, agc   bool
 	ptt       bool
 	threshold float64
+	autoSens  bool
+	quality   codec.Quality
 }
 
 // remote is one other user's playback state.
@@ -47,15 +49,23 @@ func (r *remote) setGain(g float32) { r.gain.Store(math.Float32bits(g)) }
 
 // captureState is owned by the capture thread.
 type captureState struct {
-	chain   *dsp.CaptureChain
-	enc     *codec.Encoder
-	applied *capSettings
-	gainLin float32
-	seq     uint16
-	talking bool
-	peak    float64
-	pkt     [codec.MaxPacketBytes]byte
-	zero    [frameSamples]float32
+	chain *dsp.CaptureChain
+	enc   *codec.Encoder
+	// The mic test runs the voice through its own Opus pair so it sounds like
+	// the selected quality and leaves enc and seq alone.
+	testEnc     *codec.Encoder
+	testDec     *codec.Decoder
+	testTalking bool
+	testOut     [frameSamples]float32
+	applied     *capSettings
+	gainLin     float32
+	seq         uint16
+	talking     bool
+	fec         codec.FECController
+	peak        float64
+	pkt         [codec.MaxPacketBytes]byte
+	pkt2        [codec.MaxPacketBytes]byte
+	zero        [frameSamples]float32
 }
 
 func (c *captureState) apply(s *capSettings) {
@@ -70,6 +80,7 @@ func (c *captureState) apply(s *capSettings) {
 		c.chain.Gate.SetMode(dsp.GateVoice)
 	}
 	c.chain.Gate.SetThreshold(s.threshold)
+	c.chain.AutoSens = s.autoSens
 }
 
 // renderState is owned by the render thread.
@@ -124,6 +135,9 @@ func (e *Engine) onCapture(frame []float32) {
 	if len(frame) != frameSamples {
 		return
 	}
+	// Adaptive FEC: the controller runs every frame so its 30 s hold-off
+	// passes in real time even while nothing is sent.
+	fecOn, fecHint := c.fec.Update(time.Now(), int(max(e.peerLoss.Load(), e.testLoss.Load())))
 	micTest := e.micTest.Load()
 	muted := e.muted.Load() || e.deaf.Load()
 	sess := e.cur.Load()
@@ -144,8 +158,12 @@ func (e *Engine) onCapture(frame []float32) {
 
 	send, last := c.chain.Process(frame, e.ptt.Load())
 	e.storeLevel(c.chain.LevelDB)
+	e.thrBits.Store(f64bits(c.chain.ThresholdDB))
 	if micTest && send {
-		e.loop.write(frame)
+		e.loop.write(c.throughCodec(frame))
+	}
+	if !send {
+		c.testTalking = false
 	}
 
 	if muted || !canSend {
@@ -166,6 +184,7 @@ func (e *Engine) onCapture(frame []float32) {
 		c.enc.Reset()
 		c.talking = true
 	}
+	_ = c.enc.Apply(c.applied.quality.Settings(fecOn, fecHint))
 	n, err := c.enc.Encode(frame, c.pkt[:])
 	if err == nil {
 		var flags byte
@@ -265,3 +284,24 @@ func (a *atomicString) get() string {
 }
 
 func (a *atomicString) set(s string) { a.p.Store(&s) }
+
+// throughCodec returns frame after a round trip through the real Opus path at
+// the selected quality (FEC off), for the mic test. It uses only the test
+// encoder and decoder, never touches the network, and does not allocate. If
+// the codec fails it returns the frame unchanged.
+func (c *captureState) throughCodec(frame []float32) []float32 {
+	if c.testEnc == nil || c.testDec == nil {
+		return frame
+	}
+	if !c.testTalking {
+		c.testEnc.Reset()
+		c.testDec.Reset()
+		c.testTalking = true
+	}
+	_ = c.testEnc.Apply(c.applied.quality.Settings(false, 0))
+	n, err := c.testEnc.Encode(frame, c.pkt2[:])
+	if err != nil || c.testDec.Decode(c.pkt2[:n], c.testOut[:]) != nil {
+		return frame
+	}
+	return c.testOut[:]
+}

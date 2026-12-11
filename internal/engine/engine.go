@@ -26,6 +26,7 @@ import (
 	"squadvoice/internal/members"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/server"
+	"squadvoice/internal/udpsock"
 )
 
 // AudioFactory creates the audio streams. The default uses WASAPI; tests
@@ -57,9 +58,11 @@ type Options struct {
 	Logger   *slog.Logger
 
 	// Test hooks.
-	ServerHook     func(*server.Config)
-	ClientTimings  client.Timings
-	ClientBind4    string
+	ServerHook    func(*server.Config)
+	ClientTimings client.Timings
+	ClientBind4   string
+	// VoiceTap, if set, sees every relayed voice packet before it is queued.
+	VoiceTap       func(user uint8, seq uint16, flags byte, opusBytes int)
 	DisableHotkeys bool
 }
 
@@ -127,6 +130,11 @@ type Engine struct {
 	selfTalking atomic.Bool
 	master      atomic.Uint32
 	levelBits   atomic.Uint64
+	thrBits     atomic.Uint64 // gate threshold in effect, dBFS (float64 bits)
+	autoSens    atomic.Bool
+	peerLoss    atomic.Int32                  // worst loss percent the other users report
+	testLoss    atomic.Int32                  // tests only: loss as if a peer had reported it
+	meter       atomic.Pointer[udpsock.Meter] // network use of the current session
 	peakBits    atomic.Uint64
 	cueReq      atomic.Uint32
 	audioRun    atomic.Bool
@@ -163,10 +171,19 @@ func New(opt Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.cap = captureState{chain: dsp.NewCaptureChain(), enc: enc}
+	tenc, err := codec.NewEncoder()
+	if err != nil {
+		return nil, err
+	}
+	tdec, err := codec.NewDecoder()
+	if err != nil {
+		return nil, err
+	}
+	e.cap = captureState{chain: dsp.NewCaptureChain(), enc: enc, testEnc: tenc, testDec: tdec}
 	e.ren.lim = dsp.NewSoftLimiter()
 	e.levelBits.Store(f64bits(dsp.FloorDB))
 	e.peakBits.Store(f64bits(dsp.FloorDB))
+	e.thrBits.Store(f64bits(e.cfg.Get().GateThresholdDB))
 	e.selfID.Store(-1)
 	e.loadRooms()
 	e.ApplyConfig()
@@ -222,7 +239,12 @@ func (e *Engine) ApplyConfig() {
 	e.capSet.Store(&capSettings{
 		gainDB: gain, ns: s.NoiseSuppress, agc: s.AutoGain,
 		ptt: s.GateMode == config.GatePTT, threshold: s.GateThresholdDB,
+		autoSens: s.AutoSensitivity, quality: codec.ParseQuality(s.VoiceQuality),
 	})
+	e.autoSens.Store(s.AutoSensitivity)
+	if !s.AutoSensitivity {
+		e.thrBits.Store(f64bits(s.GateThresholdDB))
+	}
 	e.master.Store(math.Float32bits(float32(s.MasterVolume)))
 	e.sounds.Store(s.Sounds)
 	if e.hk != nil {
@@ -295,12 +317,12 @@ func (e *Engine) userName() string {
 	return n
 }
 
-func (e *Engine) newSession(key proto.Keypair, rooms *client.RoomStore) *client.Session {
+func (e *Engine) newSession(key proto.Keypair, rooms *client.RoomStore, m *udpsock.Meter) *client.Session {
 	var s *client.Session
 	cc := client.Config{
 		Key: key, Name: e.userName(), Rooms: rooms, Timings: e.opt.ClientTimings,
 		Bind4: e.opt.ClientBind4, Logger: e.log,
-		OnVoice: e.onVoice,
+		OnVoice: e.onVoice, Meter: m,
 	}
 	cc.OnChange = func() { e.onClientChange(s) }
 	s = client.New(cc)
@@ -335,12 +357,13 @@ func (e *Engine) Host() error {
 	if err != nil {
 		return err
 	}
+	m := new(udpsock.Meter)
 	st := e.cfg.Get()
 	sc := server.Config{
 		Identity: ident, HostClientKey: hostKey.Public, Members: e.mem,
 		Listen4:  fmt.Sprintf("0.0.0.0:%d", st.Port),
 		NAT:      server.NATConfig{ManualAddr: st.PublicAddr},
-		OnChange: e.onServerChange, Logger: e.log,
+		OnChange: e.onServerChange, Logger: e.log, Meter: m,
 	}
 	if e.opt.ServerHook != nil {
 		e.opt.ServerHook(&sc)
@@ -349,9 +372,9 @@ func (e *Engine) Host() error {
 	if err != nil {
 		return fmt.Errorf("Could not start hosting on UDP port %d. Is another program using it? (%w)", st.Port, err)
 	}
-	sess := e.newSession(hostKey, nil)
+	sess := e.newSession(hostKey, nil, m)
 	addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), srv.Addr().Port())
-	e.beginLocked(sess, srv, ident.Public)
+	e.beginLocked(sess, srv, ident.Public, m)
 	if err := sess.ConnectDirect(ident.Public, addr); err != nil {
 		e.abortUnlocked()
 		return err
@@ -376,8 +399,9 @@ func (e *Engine) Join(code string) error {
 	if err != nil {
 		return err
 	}
-	sess := e.newSession(ident, e.rooms)
-	e.beginLocked(sess, nil, inv.HostKey)
+	m := new(udpsock.Meter)
+	sess := e.newSession(ident, e.rooms, m)
+	e.beginLocked(sess, nil, inv.HostKey, m)
 	if err := sess.ConnectInvite(code); err != nil {
 		e.abortUnlocked()
 		return ErrBadInvite
@@ -409,8 +433,9 @@ func (e *Engine) JoinRoom(id string) error {
 	if err != nil {
 		return err
 	}
-	sess := e.newSession(ident, e.rooms)
-	e.beginLocked(sess, nil, room.HostKey)
+	m := new(udpsock.Meter)
+	sess := e.newSession(ident, e.rooms, m)
+	e.beginLocked(sess, nil, room.HostKey, m)
 	if err := sess.ConnectRoom(*room); err != nil {
 		e.abortUnlocked()
 		return err
@@ -432,9 +457,11 @@ func (e *Engine) RemoveRoom(id string) {
 }
 
 // beginLocked installs a new session. e.mu must be held.
-func (e *Engine) beginLocked(sess *client.Session, srv *server.Server, hostKey [32]byte) {
+func (e *Engine) beginLocked(sess *client.Session, srv *server.Server, hostKey [32]byte, meter *udpsock.Meter) {
 	e.gen++
 	e.sess, e.srv, e.hostKey = sess, srv, hostKey
+	e.meter.Store(meter)
+	e.peerLoss.Store(0)
 	e.endReason = client.ReasonNone
 	e.prevRoster, e.rosterInit, e.labelSaved = nil, false, false
 	e.seenPending = map[uint32]bool{}
@@ -494,6 +521,8 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 	}
 	sess, srv := e.sess, e.srv
 	e.sess, e.srv = nil, nil
+	e.meter.Store(nil)
+	e.peerLoss.Store(0)
 	if e.dismissGen == e.gen {
 		reason = client.ReasonNone // the user already dismissed this end
 	}
@@ -569,6 +598,11 @@ func (e *Engine) onClientChange(s *client.Session) {
 			serverMuted = true
 		}
 	}
+	worst := 0
+	if st.State == client.StateConnected {
+		worst = worstPeerLoss(st.Roster, self)
+	}
+	e.peerLoss.Store(int32(worst))
 	e.canSend.Store(st.State == client.StateConnected && !serverMuted)
 	if st.State == client.StateConnected {
 		// Announce the current mute and deafen state again on every (re)connect.
@@ -583,7 +617,7 @@ func (e *Engine) onClientChange(s *client.Session) {
 	e.mu.Unlock()
 
 	if st.State == client.StateConnected {
-		e.reconcileRemotes(st.Roster, self, hostKey)
+		e.reconcileRemotes(s, st.Roster, self, hostKey)
 	}
 	for _, c := range cues {
 		e.PlayCue(c)
@@ -644,6 +678,9 @@ func (e *Engine) saveLabelLocked(roster []proto.RosterEntry) {
 
 // onVoice runs on the client's receive goroutine.
 func (e *Engine) onVoice(user uint8, seq uint16, flags byte, opus []byte) {
+	if t := e.opt.VoiceTap; t != nil {
+		t(user, seq, flags, len(opus))
+	}
 	rm := e.remotes[user].Load()
 	if rm == nil {
 		rm = e.addRemote(user, "")
@@ -700,9 +737,12 @@ func (e *Engine) clearRemotes() {
 
 // reconcileRemotes aligns playback state with the roster: users who left are
 // dropped and an ID reused by another name starts with a fresh buffer.
-func (e *Engine) reconcileRemotes(roster []proto.RosterEntry, self int, hostKey [32]byte) {
+func (e *Engine) reconcileRemotes(sess *client.Session, roster []proto.RosterEntry, self int, hostKey [32]byte) {
 	e.rmu.Lock()
 	defer e.rmu.Unlock()
+	if e.cur.Load() != sess {
+		return // a stale notification of a session that ended
+	}
 	inRoster := [256]bool{}
 	for _, u := range roster {
 		if int(u.ID) == self {
@@ -753,20 +793,49 @@ func (e *Engine) remoteByID(id uint8) *remote { return e.remotes[id].Load() }
 // SetUserVolume sets a remote user's local playback volume in percent (0-200).
 func (e *Engine) SetUserVolume(id uint8, percent int) {
 	percent = min(200, max(0, percent))
-	if rm := e.remoteByID(id); rm != nil {
-		rm.setGain(float32(percent) / 100)
-		e.saveUserPref(rm)
-	}
+	e.setUserPref(id, func(p *config.UserPref) { p.Percent = percent }, func(rm *remote) { rm.setGain(float32(percent) / 100) })
 	e.notify()
 }
 
 // SetUserMuted mutes a remote user for this listener only.
 func (e *Engine) SetUserMuted(id uint8, muted bool) {
-	if rm := e.remoteByID(id); rm != nil {
-		rm.muted.Store(muted)
-		e.saveUserPref(rm)
-	}
+	e.setUserPref(id, func(p *config.UserPref) { p.Muted = muted }, func(rm *remote) { rm.muted.Store(muted) })
 	e.notify()
+}
+
+// setUserPref changes a playback preference of the user with this ID. The UI
+// lists users from the roster, which can be ahead of the playback state, so
+// when there is no remote yet the preference is stored by name and applied when
+// the remote appears. It runs under rmu, like the creation of remotes, so a
+// remote created at the same moment cannot miss it.
+func (e *Engine) setUserPref(id uint8, edit func(*config.UserPref), live func(*remote)) {
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	if rm := e.remotes[id].Load(); rm != nil {
+		live(rm)
+		e.saveUserPref(rm)
+		return
+	}
+	sess := e.cur.Load()
+	if sess == nil {
+		return
+	}
+	name := ""
+	for _, u := range sess.Status().Roster {
+		if u.ID == id {
+			name = u.Name
+		}
+	}
+	if name == "" {
+		return
+	}
+	e.mu.Lock()
+	hk := e.hostKey
+	e.mu.Unlock()
+	key := config.UserKey(hk, name)
+	p := e.cfg.Get().User(key)
+	edit(&p)
+	e.cfg.SetUser(key, p)
 }
 
 func (e *Engine) saveUserPref(rm *remote) {
@@ -863,6 +932,8 @@ func (e *Engine) updateAudio() {
 		e.lastCfgDev = [2]string{s.InputDevice, s.OutputDevice}
 		e.cap.seq, e.cap.talking = 0, false
 		e.cap.chain.Gate.Reset()
+		e.cap.chain.Floor.Reset(true)
+		e.cap.fec.Reset()
 		e.loop.clear()
 		e.stMu.Lock()
 		e.capState, e.renState = audio.State{}, audio.State{}
@@ -1001,4 +1072,16 @@ func (e *Engine) RemoveMember(key [32]byte) error {
 	}
 	defer e.notify()
 	return srv.RemoveMember(key)
+}
+
+// worstPeerLoss is the highest loss percentage any other user reports in the
+// roster. It is what the adaptive FEC reacts to.
+func worstPeerLoss(roster []proto.RosterEntry, self int) int {
+	worst := 0
+	for _, u := range roster {
+		if int(u.ID) != self {
+			worst = max(worst, int(u.Loss))
+		}
+	}
+	return worst
 }

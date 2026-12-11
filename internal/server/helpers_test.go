@@ -12,6 +12,7 @@ import (
 	"squadvoice/internal/invite"
 	"squadvoice/internal/members"
 	"squadvoice/internal/proto"
+	"squadvoice/internal/udpsock"
 )
 
 func kp(t testing.TB) proto.Keypair {
@@ -56,6 +57,7 @@ type hostOpts struct {
 	ident   *proto.Keypair
 	memPath string
 	listen  string
+	meter   *udpsock.Meter
 }
 
 // newHost starts a server on 127.0.0.1 and the hosting user's own client.
@@ -86,7 +88,7 @@ func newHost(t testing.TB, o hostOpts) *host {
 	// no other test can grab the port in between.
 	h.srv, err = Start(Config{
 		Identity: ident, HostClientKey: h.hostKey.Public, Members: mem,
-		Listen4: listen, DisableIPv6: true, Candidates: []netip.AddrPort{}, Timings: srvTimings(),
+		Listen4: listen, DisableIPv6: true, Candidates: []netip.AddrPort{}, Timings: srvTimings(), Meter: o.meter,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -36,6 +36,7 @@ func (r *reader) loop() {
 			continue
 		}
 		fails = 0
+		r.s.meter.Received(from.Addr(), n)
 		r.handle(buf[:n], from)
 	}
 }
@@ -144,7 +145,9 @@ func (r *reader) voice(sc *sess, pl []byte, now int64) {
 		if err != nil {
 			continue
 		}
-		_, _ = ep.conn.WriteToUDPAddrPort(dg, ep.addr)
+		if _, err := ep.conn.WriteToUDPAddrPort(dg, ep.addr); err == nil {
+			r.s.meter.Sent(ep.addr.Addr(), len(dg))
+		}
 	}
 }
 
@@ -165,6 +168,8 @@ func (r *reader) ping(sc *sess, pl []byte) {
 	r.out = proto.AppendPong(r.out[:0], p.TimestampMs)
 	ep := sc.loc.Load()
 	if dg, err := sc.ps.AppendData(r.dg[:0], r.out); err == nil {
-		_, _ = ep.conn.WriteToUDPAddrPort(dg, ep.addr)
+		if _, err := ep.conn.WriteToUDPAddrPort(dg, ep.addr); err == nil {
+			r.s.meter.Sent(ep.addr.Addr(), len(dg))
+		}
 	}
 }

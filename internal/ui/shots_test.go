@@ -23,13 +23,14 @@ import (
 )
 
 type fakeBackend struct {
-	snap  engine.Snapshot
-	rooms []client.Room
+	snap   engine.Snapshot
+	rooms  []client.Room
+	detail bool
 }
 
 func (f *fakeBackend) Snapshot() engine.Snapshot                       { return f.snap }
 func (f *fakeBackend) Activity() uint64                                { return 0 }
-func (f *fakeBackend) SetMeterDetail(bool)                             {}
+func (f *fakeBackend) SetMeterDetail(on bool)                          { f.detail = on }
 func (f *fakeBackend) Changes() <-chan struct{}                        { return nil }
 func (f *fakeBackend) Rooms() []client.Room                            { return f.rooms }
 func (f *fakeBackend) Host() error                                     { return nil }
@@ -57,6 +58,8 @@ func (f *fakeBackend) ApplyConfig()                                    {}
 func roomSnap() engine.Snapshot {
 	return engine.Snapshot{
 		Phase: engine.PhaseConnected, Hosting: true, AudioRunning: true, MicLevelDB: -38, MicPeakDB: -30,
+		ThresholdDB: -52,
+		Data:        engine.DataView{UpKbps: 51.2, DownKbps: 102.4, UpBytes: 6_100_000, DownBytes: 6_200_000},
 		Users: []engine.UserView{
 			{ID: 1, Name: "Alex", Self: true, Host: true, PingMs: 1, Speaking: true},
 			{ID: 2, Name: "Sara", PingMs: 34, VolumePct: 100, Speaking: true},
@@ -283,5 +286,5 @@ func TestDocScreenshots(t *testing.T) {
 
 	st := newShotApp(&fakeBackend{snap: roomSnap()})
 	st.settings.open = true
-	shotCrop(t, dir, "settings", 420, 1700, 772, st)
+	shotCrop(t, dir, "settings", 420, 1700, 1030, st)
 }

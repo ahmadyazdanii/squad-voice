@@ -102,7 +102,9 @@ func (l *link) sendInit() {
 	for _, c := range l.cands {
 		for _, sk := range l.socks {
 			if sk.v6 == c.Addr().Is6() {
-				_, _ = sk.conn.WriteToUDPAddrPort(d, c)
+				if _, err := sk.conn.WriteToUDPAddrPort(d, c); err == nil {
+					l.s.cfg.Meter.Sent(c.Addr(), len(d))
+				}
 			}
 		}
 	}
@@ -132,6 +134,7 @@ func (l *link) readLoop(sk *sock) {
 			continue
 		}
 		fails = 0
+		l.s.cfg.Meter.Received(from.Addr(), n)
 		if n == 0 || n > proto.MaxDatagram {
 			continue
 		}
@@ -319,6 +322,9 @@ func (l *link) sendPayload(pl []byte) error {
 		return err
 	}
 	_, err = ep.sock.conn.WriteToUDPAddrPort(dg, ep.addr)
+	if err == nil {
+		l.s.cfg.Meter.Sent(ep.addr.Addr(), len(dg))
+	}
 	return err
 }
 
@@ -336,6 +342,9 @@ func (l *link) sendVoice(seq uint16, flags byte, opus []byte) error {
 		return err
 	}
 	_, err = ep.sock.conn.WriteToUDPAddrPort(dg, ep.addr)
+	if err == nil {
+		l.s.cfg.Meter.Sent(ep.addr.Addr(), len(dg))
+	}
 	return err
 }
 
