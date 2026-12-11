@@ -151,3 +151,30 @@ func TestFreshBindingWaitsForRelease(t *testing.T) {
 		t.Fatal("unchanged bindings must keep state")
 	}
 }
+
+func TestShareActionFiresAndIsUnboundByDefault(t *testing.T) {
+	var tr Tracker
+	// Unbound (the zero Binding) never fires, whatever is held.
+	tr.SetBindings([NumActions]Binding{ActionMute: DefaultMute})
+	if ev := tr.Poll(keys(0x53, VKControl, VKShift, VKMenu)); len(ev) != 0 {
+		t.Fatalf("unbound share fired: %v", ev)
+	}
+	tr.SetBindings([NumActions]Binding{ActionShare: {Key: 'S', Mods: ModCtrl | ModAlt}})
+	if ev := tr.Poll(keys()); len(ev) != 0 { // release first (suppress), then press
+		t.Fatalf("idle: %v", ev)
+	}
+	if ev := tr.Poll(keys('S', VKControl)); len(ev) != 0 {
+		t.Fatalf("missing modifier fired: %v", ev)
+	}
+	ev := tr.Poll(keys('S', VKControl, VKMenu))
+	if len(ev) != 1 || ev[0] != (Event{ActionShare, true}) {
+		t.Fatalf("press: %v", ev)
+	}
+	ev = tr.Poll(keys())
+	if len(ev) != 1 || ev[0] != (Event{ActionShare, false}) {
+		t.Fatalf("release: %v", ev)
+	}
+	if ActionShare.String() == "?" || NumActions != 4 {
+		t.Fatalf("action table: %q, %d actions", ActionShare.String(), NumActions)
+	}
+}

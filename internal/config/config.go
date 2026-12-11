@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -53,6 +54,59 @@ const (
 	QualityHigh   = "high"
 )
 
+// ShareQuality is the screen-share quality preset as stored in the file. Like
+// NoiseMode it never fails to decode: what is not a known value reads as ""
+// and clamp replaces it by the default.
+type ShareQuality string
+
+// Screen-share quality presets.
+const (
+	ShareAuto   ShareQuality = "auto"
+	ShareLow    ShareQuality = "low"
+	ShareMedium ShareQuality = "medium"
+	ShareHigh   ShareQuality = "high"
+)
+
+// UnmarshalJSON never fails: a value that is not a string reads as "".
+func (q *ShareQuality) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) != nil {
+		s = ""
+	}
+	*q = ShareQuality(s)
+	return nil
+}
+
+func (q ShareQuality) valid() bool {
+	return q == ShareAuto || q == ShareLow || q == ShareMedium || q == ShareHigh
+}
+
+// SharePolicy says who may share their screen in a room this user hosts, as
+// stored in the file. Unknown values read as "" and clamp to everyone.
+type SharePolicy string
+
+// Share policies.
+const (
+	PolicyEveryone SharePolicy = "everyone"
+	PolicyHost     SharePolicy = "host"
+	PolicyNobody   SharePolicy = "nobody"
+)
+
+// UnmarshalJSON never fails: a value that is not a string reads as "".
+func (p *SharePolicy) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) != nil {
+		s = ""
+	}
+	*p = SharePolicy(s)
+	return nil
+}
+
+func (p SharePolicy) valid() bool { return p == PolicyEveryone || p == PolicyHost || p == PolicyNobody }
+
+// ShareUploadLimits are the allowed values of ShareUploadLimitKbps (0 = auto).
+var ShareUploadLimits = []int{0, 3000, 6000, 10000, 20000}
+
 // DefaultPort is the UDP port used when hosting.
 const DefaultPort = 7788
 
@@ -66,11 +120,13 @@ type UserPref struct {
 	Muted   bool `json:"muted,omitempty"`
 }
 
-// Hotkeys are the three bindings.
+// Hotkeys are the bindings. Share is unbound by default; every binding is
+// written in full (no omitempty), so one the user cleared stays cleared.
 type Hotkeys struct {
 	PTT    hotkey.Binding `json:"ptt"`
 	Mute   hotkey.Binding `json:"mute"`
 	Deafen hotkey.Binding `json:"deafen"`
+	Share  hotkey.Binding `json:"share"`
 }
 
 // Settings is the content of config.json.
@@ -106,6 +162,15 @@ type Settings struct {
 
 	Hotkeys Hotkeys `json:"hotkeys"`
 
+	// ShareQuality is the screen-share preset, ShareCursor whether the mouse
+	// cursor is part of the picture. SharePolicy and ShareUploadLimitKbps are
+	// host settings: who may share, and the cap on the video the host relays
+	// (0 = automatic). The chosen source is never stored.
+	ShareQuality         ShareQuality `json:"shareQuality"`
+	ShareCursor          bool         `json:"shareCursor"`
+	SharePolicy          SharePolicy  `json:"sharePolicy"`
+	ShareUploadLimitKbps int          `json:"shareUploadLimitKbps"`
+
 	// Users holds per-user playback preferences keyed by UserKey.
 	Users map[string]UserPref `json:"users,omitempty"`
 }
@@ -116,7 +181,8 @@ func Default() Settings {
 		InputVolume: 1, MasterVolume: 1,
 		GateMode: GateVoice, GateThresholdDB: -45, AutoSensitivity: true, VoiceQuality: QualityMedium,
 		NoiseMode: NoiseAI, AutoGain: true, Sounds: true, KeepInTray: true,
-		Port: DefaultPort,
+		Port:         DefaultPort,
+		ShareQuality: ShareAuto, ShareCursor: true, SharePolicy: PolicyEveryone,
 		Hotkeys: Hotkeys{
 			PTT: hotkey.DefaultPTT, Mute: hotkey.DefaultMute, Deafen: hotkey.DefaultDeafen,
 		},
@@ -152,6 +218,15 @@ func (s *Settings) clamp() {
 	case QualityLow, QualityHigh:
 	default:
 		s.VoiceQuality = QualityMedium
+	}
+	if !s.ShareQuality.valid() {
+		s.ShareQuality = ShareAuto
+	}
+	if !s.SharePolicy.valid() {
+		s.SharePolicy = PolicyEveryone
+	}
+	if !slices.Contains(ShareUploadLimits, s.ShareUploadLimitKbps) {
+		s.ShareUploadLimitKbps = 0
 	}
 	if s.Port < 1024 || s.Port > 65535 {
 		s.Port = DefaultPort

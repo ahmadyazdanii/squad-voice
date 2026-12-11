@@ -1,0 +1,143 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"squadvoice/internal/hotkey"
+)
+
+func TestShareDefaults(t *testing.T) {
+	s := Open(filepath.Join(t.TempDir(), "config.json")).Get()
+	if s.ShareQuality != ShareAuto || !s.ShareCursor || s.SharePolicy != PolicyEveryone || s.ShareUploadLimitKbps != 0 {
+		t.Fatalf("share defaults: %+v", s)
+	}
+	if !s.Hotkeys.Share.IsZero() {
+		t.Fatalf("share hotkey must be unbound by default: %+v", s.Hotkeys.Share)
+	}
+	if d := Default(); d.ShareQuality != ShareAuto || !d.ShareCursor {
+		t.Fatalf("Default(): %+v", d)
+	}
+}
+
+func TestShareRoundTrip(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	st := Open(p)
+	st.Update(func(s *Settings) {
+		s.ShareQuality, s.ShareCursor, s.SharePolicy, s.ShareUploadLimitKbps = ShareHigh, false, PolicyHost, 6000
+		s.Hotkeys.Share = hotkey.Binding{Key: 'S', Mods: hotkey.ModCtrl | hotkey.ModAlt}
+	})
+	want := st.Get()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := Open(p).Get()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("round trip differs:\n got %+v\nwant %+v", got, want)
+	}
+	if got.ShareQuality != ShareHigh || got.ShareCursor || got.SharePolicy != PolicyHost || got.ShareUploadLimitKbps != 6000 ||
+		got.Hotkeys.Share != (hotkey.Binding{Key: 'S', Mods: hotkey.ModCtrl | hotkey.ModAlt}) {
+		t.Fatalf("share settings lost: %+v", got)
+	}
+}
+
+func TestShareValuesClamp(t *testing.T) {
+	st := Open("")
+	st.Update(func(s *Settings) {
+		s.ShareQuality, s.SharePolicy, s.ShareUploadLimitKbps = "ultra", "everybody", 1234
+	})
+	s := st.Get()
+	if s.ShareQuality != ShareAuto || s.SharePolicy != PolicyEveryone || s.ShareUploadLimitKbps != 0 {
+		t.Fatalf("not clamped: %+v", s)
+	}
+	for _, kbps := range ShareUploadLimits {
+		st.Update(func(s *Settings) { s.ShareUploadLimitKbps = kbps })
+		if got := st.Get().ShareUploadLimitKbps; got != kbps {
+			t.Fatalf("allowed limit %d became %d", kbps, got)
+		}
+	}
+	for _, kbps := range []int{-5, 1, 2999, 3001, 20001, 1 << 30} {
+		st.Update(func(s *Settings) { s.ShareUploadLimitKbps = kbps })
+		if got := st.Get().ShareUploadLimitKbps; got != 0 {
+			t.Fatalf("limit %d became %d, want 0", kbps, got)
+		}
+	}
+}
+
+func TestShareUnknownValuesInFileClamp(t *testing.T) {
+	for name, body := range map[string]string{
+		"unknown strings": `{"shareQuality":"max","sharePolicy":"admins","shareUploadLimitKbps":7}`,
+		"wrong types":     `{"shareQuality":3,"sharePolicy":{"a":1}}`,
+		"empty strings":   `{"shareQuality":"","sharePolicy":""}`,
+	} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		os.WriteFile(p, []byte(body), 0o600)
+		st := Open(p)
+		s := st.Get()
+		if st.Note() != "" {
+			t.Fatalf("%s: file treated as damaged: %s", name, st.Note())
+		}
+		if s.ShareQuality != ShareAuto || s.SharePolicy != PolicyEveryone || s.ShareUploadLimitKbps != 0 {
+			t.Fatalf("%s: %+v", name, s)
+		}
+	}
+}
+
+func TestOldFileWithoutShareFieldsLoads(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	old := `{"name":"Old","inputVolume":1,"masterVolume":1,"gateMode":"voice","gateThresholdDb":-45,
+	"autoSensitivity":true,"voiceQuality":"high","noiseMode":"ai","autoGain":true,"sounds":true,"keepInTray":true,
+	"port":7788,"hotkeys":{"ptt":{"key":5,"mods":0},"mute":{"key":77,"mods":3},"deafen":{"key":68,"mods":3}}}`
+	os.WriteFile(p, []byte(old), 0o600)
+	st := Open(p)
+	if st.Note() != "" {
+		t.Fatal(st.Note())
+	}
+	s := st.Get()
+	if s.Name != "Old" || s.VoiceQuality != QualityHigh || s.Hotkeys.Mute.Key != 77 {
+		t.Fatalf("old settings lost: %+v", s)
+	}
+	if s.ShareQuality != ShareAuto || !s.ShareCursor || s.SharePolicy != PolicyEveryone || s.ShareUploadLimitKbps != 0 || !s.Hotkeys.Share.IsZero() {
+		t.Fatalf("share defaults missing: %+v", s)
+	}
+	// An explicit false stays false (the default is true).
+	os.WriteFile(p, []byte(`{"shareCursor":false}`), 0o600)
+	if Open(p).Get().ShareCursor {
+		t.Fatal("explicit shareCursor=false replaced by the default")
+	}
+}
+
+func TestClearedShareHotkeyStaysCleared(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	st := Open(p)
+	st.Update(func(s *Settings) { s.Hotkeys.Share = hotkey.Binding{Key: 'P'} })
+	st.Close()
+	st = Open(p)
+	if st.Get().Hotkeys.Share.Key != 'P' {
+		t.Fatal("binding not saved")
+	}
+	st.Update(func(s *Settings) { s.Hotkeys.Share = hotkey.Binding{} }) // the user cleared it
+	st.Close()
+	if got := Open(p).Get().Hotkeys.Share; !got.IsZero() {
+		t.Fatalf("cleared share hotkey came back: %+v", got)
+	}
+	// ... and clearing the other bindings does not bring any default back
+	// either, while the share binding set earlier survives their edits.
+	st = Open(p)
+	st.Update(func(s *Settings) {
+		s.Hotkeys.Share = hotkey.Binding{Key: 'K', Mods: hotkey.ModShift}
+		s.Hotkeys.Mute, s.Hotkeys.Deafen = hotkey.Binding{}, hotkey.Binding{}
+	})
+	st.Close()
+	got := Open(p).Get().Hotkeys
+	if got.Share != (hotkey.Binding{Key: 'K', Mods: hotkey.ModShift}) || !got.Mute.IsZero() || !got.Deafen.IsZero() {
+		t.Fatalf("hotkeys %+v", got)
+	}
+	// A file that never mentions the share hotkey keeps it unbound.
+	os.WriteFile(p, []byte(`{"hotkeys":{"ptt":{"key":5,"mods":0}}}`), 0o600)
+	if !Open(p).Get().Hotkeys.Share.IsZero() {
+		t.Fatal("absent share hotkey got a value")
+	}
+}

@@ -7,6 +7,7 @@ import (
 
 	"squadvoice/internal/audio"
 	"squadvoice/internal/client"
+	"squadvoice/internal/config"
 	"squadvoice/internal/dsp"
 	"squadvoice/internal/invite"
 	"squadvoice/internal/proto"
@@ -46,6 +47,10 @@ type UserView struct {
 	UpLossPct, DownLossPct int
 	LinkKnown              bool
 	Speaking               bool
+	// Sharing and SharePaused: the user shares their screen (from the
+	// roster). Watching: the user watches at least one share. Viewing: this
+	// client has a viewer open for the user (see Engine.Watch).
+	Sharing, SharePaused, Watching, Viewing bool
 	// Local playback settings (not for Self).
 	VolumePct  int
 	LocalMuted bool
@@ -58,6 +63,10 @@ type HostView struct {
 	Members []server.MemberInfo
 	Locked  bool
 	Network server.NetworkStatus
+	// SharePolicy says who may share their screen; ShareUploadLimitKbps caps
+	// the video the host relays (0 = automatic).
+	SharePolicy          config.SharePolicy
+	ShareUploadLimitKbps int
 }
 
 // DataView is the network use of the session since it began: UDP payload plus
@@ -66,6 +75,11 @@ type HostView struct {
 type DataView struct {
 	UpKbps, DownKbps   float64
 	UpBytes, DownBytes uint64
+	// VideoUpBytes and VideoDownBytes are the screen-share video this client
+	// sent and received, counted separately (headers included). They are
+	// counted on this client's own link, so for the host they pass over
+	// loopback; what the host's server relays to viewers is in Up above.
+	VideoUpBytes, VideoDownBytes uint64
 }
 
 // Snapshot is a consistent view for the UI.
@@ -98,6 +112,14 @@ type Snapshot struct {
 	Data DataView
 
 	Host *HostView
+
+	// ShareCaps says whether this room supports screen sharing and lets this
+	// user share now; MyShare describes this user's own share.
+	ShareCaps ShareCapsView
+	MyShare   MyShareView
+	// SharePickerRequests grows each time the share hotkey wants the source
+	// picker (see Engine.SharePickerRequests).
+	SharePickerRequests uint64
 }
 
 // ReasonText turns an end reason into a message for the user.
@@ -154,6 +176,10 @@ func (e *Engine) Snapshot() Snapshot {
 		s.Data.UpKbps, s.Data.DownKbps = meter.Rates(time.Now())
 		s.Data.UpBytes, s.Data.DownBytes = meter.Totals()
 	}
+	s.SharePickerRequests = e.sh.picker.Load()
+	s.MyShare = e.myShareView()
+	s.Data.VideoUpBytes, s.Data.VideoDownBytes = sess.VideoBytes()
+	s.ShareCaps = e.shareCapsView(sess)
 	s.SafetyCode = st.SafetyCode
 	switch st.State {
 	case client.StateConnecting:
@@ -179,6 +205,8 @@ func (e *Engine) Snapshot() Snapshot {
 				Muted: u.Flags&proto.FlagMuted != 0, Deafened: u.Flags&proto.FlagDeafened != 0,
 				ServerMuted: u.Flags&proto.FlagServerMuted != 0,
 				PingMs:      int(u.Ping), LossPct: int(u.Loss), VolumePct: 100,
+				Sharing: u.Flags&proto.FlagSharing != 0, SharePaused: u.Flags&proto.FlagSharePaused != 0,
+				Watching: u.Flags&proto.FlagWatching != 0, Viewing: e.viewing(u.ID),
 			}
 			if u.ID == st.UserID {
 				v.Self = true
@@ -207,6 +235,7 @@ func (e *Engine) Snapshot() Snapshot {
 		s.Host = &HostView{
 			Pending: srv.Pending(), Invites: srv.Invites(), Members: srv.Members(),
 			Locked: srv.Locked(), Network: srv.Status(),
+			SharePolicy: policyName(srv.SharePolicy()), ShareUploadLimitKbps: srv.ShareUploadLimit(),
 		}
 	}
 	return s
