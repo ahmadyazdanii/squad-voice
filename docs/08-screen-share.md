@@ -103,7 +103,7 @@ The target is always kept between 250 kbps and the lower of the preset cap and t
 ### Ladder changes
 
 - The ladder step (resolution and frame rate) is chosen from the target. The choice uses hysteresis, so the step does not flap.
-- A resolution change restarts the encoder. It starts a new stream epoch and a keyframe. A resolution change happens at most every 10 s.
+- A resolution change restarts the encoder. It starts a new stream epoch and a keyframe. A resolution change happens at most every 10 s. The only exception is a change of the captured source's own size, which restarts the encoder at once.
 - A frame rate change can happen at any time.
 
 ### Why voice keeps priority
@@ -234,7 +234,7 @@ The largest VideoS2C payload is 16 + 1100 = 1116 bytes. This fits the 1175-byte 
 
 ### ViewerFeedback (0x0E)
 
-Client to server. Sent every 500 ms while watching. Also sent at once, batched for up to 10 ms, when there are new NACKs or a keyframe request.
+Client to server. Sent every 500 ms while watching. Also sent at once when there are new NACKs or a keyframe request, but no more often than every 20 ms (at most 50 per second).
 
 | Field | Size | Notes |
 |-------|------|-------|
@@ -333,9 +333,9 @@ The video pacer is one goroutine that owns one queue per viewer.
 | Maximum concurrent sharers | 2 |
 | Video packets from a sharer | 1500 packets/s, burst 600. Video from a user who is not a sharer is dropped |
 | ViewerFeedback | 50/s, burst 50. Has its own bucket |
-| Retransmissions to one viewer | 300 packets/s, total |
+| Retransmissions to one viewer | 300 packets/s per viewer |
 | Ring cache per stream | 1024 packets (about 1.2 MB per sharer) |
-| Viewer queue | 300 ms of data or 512 packets, whichever is reached first |
+| Viewer queue | 300 ms of data (never less than 64 KiB) or 512 packets, whichever is reached first |
 | Queue overflow | Drop the oldest queued packets of that viewer, then request a keyframe for that stream |
 | Keyframe requests | At most 1 per second per stream |
 | Uplink NACKs | At most 2 per seq. At most 64 seqs per SharerFeedback |
@@ -488,14 +488,14 @@ The UI is in Gio. It is designed to stay out of the way.
 
 | Place | Behaviour |
 |-------|-----------|
-| Bottom bar | A small screen icon next to mute and deafen. Grey when idle. Red with a LIVE dot when sharing. Dimmed when the host does not support sharing or the user is not allowed; a tooltip shows the reason |
-| Picker panel | Opens in the main window as an overlay sheet. Tabs for Windows and Screens. A list of sources, a quality select (Auto, Low, Medium, High), a "Show cursor" option, and a Start button |
-| Status panel | Shown when the share button is pressed while sharing. Shows the source, resolution, fps, kbps, viewers, encoder, and buttons for Pause and Stop |
-| Roster | A `LIVE` chip next to a sharer. It shows `PAUSED` when paused. Clicking the chip opens or closes the viewer window. A small eye icon marks users who are watching |
-| Viewer window | A separate window for each watched sharer, titled "<name> — screen". Resizable. The video is letterboxed. Hovering shows an overlay with the name, resolution, fps, kbps, and buttons for fullscreen and close. Double-click or F11 toggles fullscreen. Esc leaves fullscreen |
-| Viewer states | Waiting for picture, Paused, Poor connection, and Stopped sharing. The window closes 3 s after Stopped sharing |
-| Tray | A "Stop sharing" menu item. The tooltip shows the share state while sharing |
-| Host tab | A "Stop sharing" action for each sharer |
+| Share button | A round screen button at the left end of the status line, below the mute and deafen row. Grey when idle. Red with a LIVE dot when sharing, amber when paused. Dimmed when the host does not support sharing or the user is not allowed; clicking it shows the reason in a short message |
+| Picker panel | Opens in the main window as an overlay sheet titled "Share your screen". Tabs for Windows and Screens. A list of sources, a quality choice (Auto, Low, Medium, High), a "Show cursor" option, and a "Start sharing" button |
+| Status panel | Shown when the share button is pressed while sharing. Titled "Sharing your screen". Shows the source, resolution, fps, kbps, viewers, and encoder, and buttons for Pause (Resume while paused) and Stop sharing |
+| Roster | A `LIVE` chip next to a sharer. It shows `PAUSED` when paused. For other users, clicking the chip starts or stops watching; a filled chip means you are watching. A small eye icon marks users who are watching a share |
+| Viewer window | A separate window for each watched sharer, titled "<name> — screen". Resizable. The picture is letterboxed. Moving the mouse or pressing a key shows a top bar with the name, picture information (resolution, fps, kbps), and buttons for fullscreen and close. The top bar hides after 2 s without activity. Double-click or F11 toggles fullscreen. Esc leaves fullscreen |
+| Viewer states | "Waiting for picture…", "Paused", and "Stopped sharing" are shown in the centre of the window. "Poor connection" is a badge at the bottom, shown when no new picture arrives for 2 s or loss is high. The window closes 3 s after Stopped sharing |
+| Tray | A "Stop sharing" menu item, shown while sharing. The tooltip ends with "Sharing screen" |
+| User list (host) | When you expand the row of a user who is sharing, a "Stop sharing" button ends that share |
 
 The main window and viewer windows are excluded from capture (`WDA_EXCLUDEFROMCAPTURE`).
 
@@ -516,7 +516,7 @@ Unknown values are clamped to the defaults. Old config files load without change
 ### Settings screen
 
 - A collapsed "Screen share" section holds the quality select, the cursor option, and the share hotkey.
-- The host also sees "who can share" (the policy) and the upload limit. The upload limit choices are Auto, 3, 6, 10, and 20 Mbps.
+- The host also sees "Who can share" (labels Everyone, Only me, and Nobody, for the values `everyone`, `host`, and `nobody`) and "Upload limit for video (Mbit/s)". The upload limit choices are Auto, 3, 6, 10, and 20 Mbit/s.
 
 ### Share hotkey
 
@@ -546,7 +546,7 @@ This package has no Windows dependencies. It is fully tested.
 
 ### Diagnostic command
 
-`go test -run TestDiag -v` runs only when the environment variable `SQUADVOICE_DIAG=1` is set. It captures the primary monitor for 5 s at 1080p30 and at 720p30. It reports:
+`go test -run TestDiag -v` runs only when the environment variable `SQUADVOICE_DIAG=1` is set. It captures the primary monitor for 5 s at 1080p30 and 720p30, and encodes 720p30 again with the software encoder. It reports:
 
 - the encoder in use,
 - capture frame rate,

@@ -6,7 +6,7 @@ This document describes the security design of SquadVoice: threat model, join fl
 
 | Party | Trust |
 |-------|-------|
-| Host | Trusted to relay. The host can technically access all audio (see 7.6). |
+| Host | Trusted to relay. The host can technically access all audio and shared screens (see 7.6). |
 | Admitted participants | Trusted to be who their approved key says. They cannot impersonate each other. |
 | Strangers on the internet | Untrusted. They can send datagrams to the UDP port; they must not get a reply or a session without a valid invite or membership. |
 | Holder of a leaked invite | Can attempt to join until the invite is used, expired, or revoked. Stopped by approval (7.2). |
@@ -80,6 +80,8 @@ Items to verify before a release:
 - [ ] Identity private key is stored only in DPAPI-protected form
 - [ ] The server sets the sender user ID; clients cannot impersonate each other
 - [ ] Voice rate limit (100 packets/s per user) and size limit (400-byte Opus) are enforced
+- [ ] Video limits are enforced: 1500 packets/s per sharer, 300 retransmissions/s per viewer, one keyframe request per second per stream, and at most two sharers
+- [ ] Video fragment, frame, and picture size bounds are enforced (1100-byte fragments, 1024 per frame, pictures from 16 x 16 to 1920 x 1088)
 - [ ] Opus is CBR at the selected quality (20, 28 or 40 kbps), so packet sizes do not reveal speech level (RFC 6562); packet sizes change only when adaptive FEC switches, which reveals network conditions only
 - [ ] Voice gate hang time uses random exponential overhang per RFC 6562
 - [ ] Names are sanitized as in 02-protocol.md 2.9.5
@@ -94,9 +96,56 @@ Items to verify before a release:
 
 ## 7.6 Known limits
 
-- **The host can access all audio.** The host relays audio, so the host sees decrypted content. Encryption is hop-by-hop, like DTLS-SRTP SFUs. Participants do not get end-to-end encryption from each other.
+- **The host can access all audio and shared screens.** The host relays audio and screen shares, so the host sees decrypted content. Encryption is hop-by-hop, like DTLS-SRTP SFUs. Participants do not get end-to-end encryption from each other.
 - **Participants see the host's IP address.** The invite contains the host's candidate addresses.
 - **Metadata is visible.** Encryption hides content, not who talks when. Packet timing and sizes are observable.
 - **Malware on a participant's PC is not protected against.**
 - **No mid-session rekey.** Keys last one session.
 - **Unsigned executable.** Windows SmartScreen warns on first run.
+
+## 7.7 Screen sharing
+
+Screen sharing runs inside the same encrypted session as voice, and the host controls it the same way. The design is in [08-screen-share.md](08-screen-share.md) section 8.8.
+
+Encryption and identity:
+
+- Video uses the existing Noise session and AES-256-GCM. It adds no keys, ports, or handshakes.
+- The server sets the sender's user ID on every video packet. A client cannot send video as another user.
+
+Host control:
+
+- The host chooses who may share: everyone, only the host, or nobody.
+- The host can stop any share at any time. A user who is muted by the host cannot share.
+- The server allows at most two sharers at a time.
+
+Viewing is opt-in:
+
+- The server sends a share only to users who chose to watch it. It never sends video to the sharer.
+- A viewer decodes nothing until the user watches a share.
+
+Decoder and parser bounds:
+
+- A fragment is at most 1100 bytes, and a frame has at most 1024 fragments.
+- The viewer holds at most 64 frames and 4 MiB of incomplete frames.
+- The decoder refuses pictures larger than 1920 x 1088 or smaller than 16 x 16, and rebuilds itself.
+- The server never parses H.264. It checks only the headers and the bounds.
+
+Rate limits and no amplification:
+
+- A sharer may send 1500 video packets per second, with bursts of 600. Packets above the limit are dropped.
+- A viewer may send 50 feedback messages per second. ShareState and Watch use the control limit of 10 per second, with bursts of 20.
+- A viewer may ask for at most 300 retransmitted packets per second. Retransmissions go only to that viewer.
+- Keyframe requests are limited to one per second for each stream.
+- Each viewer has its own send queue, so a slow viewer does not hold up other viewers or voice.
+
+Privacy indicators:
+
+- While sharing, the share button is red with a LIVE dot. The tray has a "Stop sharing" item, and its tooltip says "Sharing screen".
+- Windows draws a yellow border around the window or monitor being shared. SquadVoice leaves it on.
+- SquadVoice's own windows are excluded from capture.
+- Nothing starts automatically. The chosen source is not saved.
+
+Metadata and host access:
+
+- The host relays the picture, so the host can see it, in the same way the host can hear voice (see 7.6).
+- Packet sizes and timing show that a share is running, as they do for voice.

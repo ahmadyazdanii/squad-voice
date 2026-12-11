@@ -54,6 +54,7 @@ Anyone with a valid invite must still be approved by the host. Share invites onl
 | Push-to-talk | Mouse4 (XBUTTON1) | yes |
 | Mute | Ctrl+Shift+M | yes |
 | Deafen (also mutes) | Ctrl+Shift+D | yes |
+| Start or stop screen sharing | not set | yes |
 
 - Hotkeys are read by polling the key state every 15 ms. They are not low-level input hooks and do not register system-wide hotkeys, so the game does not lose the key.
 - If the game runs as administrator, run SquadVoice as administrator too. Otherwise the hotkeys do not reach the game.
@@ -72,6 +73,7 @@ Available settings:
 - Master volume and mic volume
 - Join, leave, and mute sounds on or off
 - Hotkey bindings
+- Screen share quality, cursor, and share hotkey (see section 5.11)
 
 Tip for noisy rooms: keep noise suppression on **AI**. For a very noisy room, use **push-to-talk**, which sends only while you hold the key.
 
@@ -97,6 +99,11 @@ The mic test lets you hear your own microphone through your output device so you
 | Kicked friend cannot rejoin | Kick blocks the device until the host restarts the server | Restart the server, then send a new invite and approve. |
 | Connection drops and returns | Network instability | SquadVoice reconnects automatically after 5 s of silence. Retries start at 0.5 s and are capped at 5 s. |
 | Voice has gaps | Packet loss | Opus FEC and concealment fill short gaps. Sustained loss remains audible. |
+| The share button is dimmed | The host runs a version older than 1.2, or the host does not allow you to share | Ask the host to update SquadVoice, or ask whether you may share. Click the button to see the reason |
+| "Two people are already sharing" | Two people share at once, the maximum | Wait until one of them stops |
+| Shared picture is black in a game | The game runs in exclusive full-screen | Run the game in borderless windowed mode |
+| Screen sharing does not work on Windows N | The Media Feature Pack is missing | Install the Media Feature Pack for Windows N |
+| "Poor connection" in a viewer window | Loss or a slow connection | The sharer lowers the quality on its own. A wired connection helps |
 | SmartScreen warning on first run | The executable is unsigned | Confirm you downloaded it from the source you trust, then continue. |
 
 Connectivity notes:
@@ -142,3 +149,81 @@ To reduce loss:
 - Use a wired cable instead of Wi-Fi. This matters most for the host.
 - Turn off a VPN.
 - Avoid heavy uploads or downloads while you are in a room.
+
+## 5.11 Screen sharing
+
+Screen sharing sends one window or one monitor to the room as video. It is a secondary feature. Game and system audio are not shared. Up to two people can share at once, and you can watch up to two shares at once.
+
+Requirements:
+
+- The host runs SquadVoice 1.2 or newer. With an older host, the share button is dimmed.
+- Windows. On Windows N editions, install the Media Feature Pack first.
+
+### Start a share
+
+1. Click the screen button at the left end of the status line, below the mute and deafen buttons.
+2. In the picker, choose **Windows** to share one window, or **Screens** to share a whole monitor. Select the source in the list.
+3. Choose a quality: **Auto**, **Low**, **Medium**, or **High**. See "Data use" below.
+4. Turn **Show cursor** on or off. When it is on, others see your mouse pointer.
+5. Click **Start sharing**.
+
+The button turns red with a LIVE dot while you share.
+
+### Pause and stop
+
+- Click the button while you share to open the status panel. It shows the picture size, frame rate, kbit/s, the number of viewers, and the encoder in use.
+- **Pause** stops the picture. The button turns amber and the chip shows PAUSED. Viewers see "Paused". Click **Resume** to continue.
+- **Stop sharing** in the status panel, the tray menu, or the share hotkey ends the share.
+- The share also ends if the window you share is closed.
+
+The share hotkey is not set by default. You can set it in Settings, under **Screen share**. It works like this:
+
+1. If you are sharing, it stops the share.
+2. Otherwise, if you chose a source since SquadVoice started and that source still exists, it starts sharing that source.
+3. Otherwise, it opens the picker.
+
+### Privacy indicators
+
+- Nothing starts on its own. A share starts only when you click **Start sharing** or press the hotkey.
+- While you share, the button is red with a LIVE dot, and the tray tooltip ends with "Sharing screen".
+- Windows draws a yellow border around the window or monitor you share. SquadVoice leaves it on on purpose, so you always see what is being shared.
+- SquadVoice's own windows are not part of the share.
+- SquadVoice does not save the source you chose when it closes.
+
+### Watch a share
+
+- A sharer shows a **LIVE** chip next to their name in the user list.
+- Click the chip to open the viewer window. Click it again to close the window and stop watching. A filled chip means you are watching.
+- An eye icon next to a name means that person is watching a share.
+- Nothing is decoded until you watch a share.
+
+The viewer window has these controls:
+
+- Move the mouse or press a key to show the top bar. It shows the name, the picture size, frame rate, and kbit/s, and buttons for fullscreen and close. The top bar hides after 2 s without activity.
+- Double-click the picture, or press **F11**, to switch fullscreen on or off. Press **Esc** to leave fullscreen.
+- The message "Waiting for picture…" shows until the first picture arrives. "Paused" shows while the sharer is paused. "Poor connection" appears at the bottom when pictures stop arriving or many packets are lost.
+- "Stopped sharing" shows when the share ends. The window then closes after 3 s.
+
+### Data use
+
+- You upload one copy of the picture to each viewer. With two viewers, a share at **High** can use up to 8 Mbit/s of upload.
+- The upper limits per viewer are:
+  - **High**: up to 4 Mbit/s, at 1080p and 30 fps at most.
+  - **Medium**: up to 2 Mbit/s, at 720p and 30 fps at most.
+  - **Low**: up to 1 Mbit/s, at 720p and 15 fps at most.
+  - **Auto**: up to 4 Mbit/s. It starts at about 1.5 Mbit/s and changes the size and frame rate to suit your connection.
+- On a weak connection, the sharer lowers the resolution, the frame rate, and the bitrate on its own.
+- The host can set a limit on the total video upload. See "Host settings" below.
+
+### Tips for games
+
+- Run the game in **borderless windowed** mode to share it. In exclusive full-screen mode, the shared picture can be black.
+- Sharing uses some CPU and upload. A lower quality uses less of both.
+
+### Host settings
+
+These settings appear in Settings, under **Screen share**, when you host a room.
+
+- **Who can share**: **Everyone** (default), **Only me**, or **Nobody**. Changing it to **Only me** or **Nobody** ends the shares of other people at once.
+- **Upload limit for video (Mbit/s)**: **Auto** (default, no fixed limit), 3, 6, 10, or 20. This limits the total video your PC sends for all viewers together. With a 10 Mbit/s limit and four viewers, each viewer gets at most 2.5 Mbit/s.
+- **Stop someone's share**: expand the row of the user in the user list. When that user is sharing, a **Stop sharing** button appears. The sharer sees "The host stopped your screen share."

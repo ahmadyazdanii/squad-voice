@@ -169,6 +169,15 @@ The first byte of the decrypted payload is the message type.
 | `0x06` | Bye | both |
 | `0x07` | Status | server to client |
 | `0x08` | LinkStats | server to client |
+| `0x09` | Caps | server to client |
+| `0x0A` | ShareState | client to server |
+| `0x0B` | Watch | client to server |
+| `0x0C` | VideoC2S | client to server |
+| `0x0D` | VideoS2C | server to client |
+| `0x0E` | ViewerFeedback | client to server |
+| `0x0F` | SharerFeedback | server to client |
+
+Types `0x09` to `0x0F` are screen sharing. They were added after v1.1.0, and older peers ignore them. The design is in [08-screen-share.md](08-screen-share.md).
 
 #### Voice c2s (0x01)
 
@@ -233,7 +242,7 @@ Per user entry (repeated `count` times):
 | Field | Size | Notes |
 |-------|------|-------|
 | user ID | 1 (u8) | |
-| flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = server-muted, bit 3 = host |
+| flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = server-muted, bit 3 = host, bit 4 = sharing the screen, bit 5 = share paused, bit 6 = watching at least one share. Bits 4 to 6 were added with screen sharing; older clients ignore them |
 | ping | 2 (u16) | milliseconds |
 | loss | 1 (u8) | percent. That user's own connection: the larger of the uplink loss measured by the server and the downlink loss reported by the client (only if Ping state flags bit 2 is set) |
 | name length | 1 (u8) | |
@@ -273,6 +282,110 @@ Sent in either direction, **3 times**.
 
 Payload size: 2 bytes. Denied and kicked clients do not reconnect automatically.
 
+#### Caps s2c (0x09)
+
+Sent after every roster send to that user, and at once when that user's permission to share changes.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x09` |
+| caps | 4 (u32) | Bit 0: the server supports screen sharing. Bit 1: this user may start a share now |
+| reason | 1 (u8) | Why bit 1 is clear: `0` ok, `1` not allowed by host policy, `2` room busy (two sharers already), `3` stopped by host (until the user sends an inactive ShareState), `4` server-muted |
+
+Payload size: 6 bytes. A client that never receives Caps treats screen sharing as unsupported. This is the case for an old server.
+
+#### ShareState c2s (0x0A)
+
+Sent every **1 s** while sharing, and at once on any change. When sharing stops, it is sent **3 times** with flags 0.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x0A` |
+| flags | 1 | Bit 0: active. Bit 1: paused |
+| stream | 1 (u8) | Stream epoch, chosen by the sharer. Changes on every share start and every encoder restart. Video of other epochs is dropped |
+| width | 2 (u16) | Encoded width. Even, 16 to 1920 |
+| height | 2 (u16) | Encoded height. Even, 16 to 1088 |
+| fps | 1 (u8) | Target frame rate, 1 to 30 |
+| quality | 1 (u8) | `0` auto, `1` low, `2` medium, `3` high. Informative only |
+
+Payload size: 9 bytes. Out-of-range width, height, or fps values are ignored. A share expires **3 s** after its last active ShareState. Only admitted users who are not server-muted may share, and at most **2** users share at once.
+
+#### Watch c2s (0x0B)
+
+Sent every **1 s** while watching.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x0B` |
+| sharer | 1 (u8) | User ID of the sharer |
+| on | 1 (u8) | `1` watch, `0` stop. Other values are malformed |
+
+Payload size: 3 bytes. A watch expires **3 s** after its last refresh. Watching yourself, or a user who is not sharing, is ignored.
+
+#### VideoC2S (0x0C)
+
+Sent by the sharer. One fragment of one encoded H.264 access unit (Annex B).
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x0C` |
+| stream | 1 (u8) | Stream epoch |
+| seq | 2 (u16) | Per-stream packet sequence number. Wraps |
+| frame | 2 (u16) | Per-stream frame number. Wraps |
+| frag | 2 (u16) | Index of this fragment in the frame |
+| frags | 2 (u16) | Fragments in the frame, 1 to 1024. `frag < frags` |
+| flags | 1 | Bit 0: keyframe (set on every fragment of an IDR frame). Bit 1: retransmit (a repair copy) |
+| ts | 4 (u32) | Sharer capture time in ms (mod 2^32). Used for playout and latency statistics |
+| data | 1 to 1100 | Annex-B H.264 bytes |
+
+Payload size: 15 + N bytes, N from 1 to 1100.
+
+#### VideoS2C (0x0D)
+
+Sent by the server to each watcher of the share. The same as VideoC2S, with one extra field after the message type.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x0D` |
+| sharer | 1 (u8) | Set by the server from the session. Never taken from the client |
+| stream through data | as VideoC2S | Same layout as VideoC2S |
+
+Payload size: 16 + N bytes, N from 1 to 1100. The largest is 1116 bytes, which fits the 1175-byte plaintext limit in section 2.9.1.
+
+#### ViewerFeedback c2s (0x0E)
+
+Sent every **500 ms** while watching. Also sent at once when there are new NACKs or a keyframe request, but no more often than every 20 ms.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x0E` |
+| sharer | 1 (u8) | The sharer of the stream |
+| stream | 1 (u8) | Stream epoch |
+| flags | 1 | Bit 0: keyframe request |
+| loss | 1 (u8) | Percent of this stream's packets lost before repair, over the last 2 s. `255` = unknown |
+| recvKbps | 2 (u16) | Received video rate |
+| n | 1 (u8) | Number of NACKed sequence numbers. At most 64 |
+| seq | 2 (u16) x n | NACKed sequence numbers |
+
+Payload size: 8 + 2n bytes.
+
+#### SharerFeedback s2c (0x0F)
+
+Sent every **500 ms** to an active sharer. Also sent at once for keyframe requests or NACKs.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x0F` |
+| stream | 1 (u8) | Stream epoch |
+| flags | 1 | Bit 0: send a keyframe now |
+| viewers | 1 (u8) | Current watcher count |
+| worstLoss | 1 (u8) | The larger of the uplink loss measured by the server and the loss the viewers report. `255` = unknown |
+| budgetKbps | 2 (u16) | Highest bitrate the host can relay to each viewer (host upload limit divided by viewers). `0` = no limit |
+| n | 1 (u8) | Number of uplink NACKs. At most 64 |
+| seq | 2 (u16) x n | Sequence numbers the server did not get from the sharer |
+
+Payload size: 8 + 2n bytes.
+
 ### 2.9.3 Relay rules
 
 - Voice is forwarded to every admitted user except the sender and except deafened users.
@@ -281,6 +394,19 @@ Payload size: 2 bytes. Denied and kicked clients do not reconnect automatically.
 - Voice packets with Opus payload larger than **400 bytes** are dropped.
 - The server drops a user after **10 s** without received packets.
 - The client reconnects after **5 s** of silence. Backoff starts at 0.5 s, doubles on each attempt, and is capped at 5 s.
+
+#### Video relay (screen sharing)
+
+- Video is accepted only from an admitted user who is sharing now, and only with the stream epoch of the current share. Other video is dropped.
+- Video goes only to users who are watching that share. It is never sent back to the sharer.
+- At most **2** sharers at a time. Another user who tries gets Caps with reason `2`.
+- Video from one sharer is limited to **1500 packets/s**, with bursts of up to 600. ViewerFeedback from one user has its own limit of **50/s**. ShareState and Watch use the control limit (10/s, burst 20).
+- The server keeps the last **1024** VideoS2C packets of each stream. A viewer's NACK is answered from this cache, with the retransmit flag set, and only to that viewer. Retransmissions are limited to **300 packets/s per viewer**. A NACK for a packet that is not in the cache is ignored.
+- The server NACKs the sharer for uplink gaps. Each sequence number is NACKed at most twice, and at most 64 are listed in one SharerFeedback.
+- Keyframe requests reach the sharer at most once per second for each stream.
+- Each viewer has its own queue per stream. The queue drains at `max(1.5 x the stream's input rate, 600 kbit/s)`. If the host sets an upload limit, all video together stays within it. A queue holds 300 ms of data (never less than 64 KiB) or 512 packets. On overflow the oldest packets are dropped and a keyframe is requested.
+- Voice never waits behind video queues.
+- The design and the reasons are in [08-screen-share.md](08-screen-share.md), sections 8.4 and 8.5.
 
 ### 2.9.4 Waiting room and safety code
 
@@ -297,6 +423,8 @@ Payload size: 2 bytes. Denied and kicked clients do not reconnect automatically.
 ### 2.9.6 State synchronization
 
 There is no reliable stream. State is resent periodically as full snapshots (Roster at once on a real change, otherwise every 3 s or 5 s; Ping every 1 s; LinkStats every 3 s; Status every 1 s while waiting). Packet loss self-heals, and there is no head-of-line blocking.
+
+Screen sharing state is soft state too. A share (ShareState) is sent every **1 s**, and the server drops it **3 s** after its last refresh. A watch (Watch) is sent every **1 s** and expires **3 s** after its last refresh. Feedback (ViewerFeedback, SharerFeedback) is sent every **500 ms**, and each message replaces the one before. A lost message is repaired by the next one.
 
 ## 2.10 Invite code
 

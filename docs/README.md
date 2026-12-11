@@ -1,6 +1,6 @@
 # SquadVoice Documentation
 
-SquadVoice is a voice-only chat application for friends who play games. It is a single Windows executable with both roles: one user clicks **Host**, and the others paste an invite and **join**. The host approves each newcomer with a safety-code check. All audio goes through the host, which forwards Opus packets without mixing or transcoding them. The priority is minimal impact on game FPS and ping. Up to 16 users are supported.
+SquadVoice is a voice chat application for friends who play games, with screen sharing as a secondary feature. It is a single Windows executable with both roles: one user clicks **Host**, and the others paste an invite and **join**. The host approves each newcomer with a safety-code check. All audio goes through the host, which forwards Opus packets without mixing or transcoding them. The priority is minimal impact on game FPS and ping. Up to 16 users are supported.
 
 ## Contents
 
@@ -12,4 +12,5 @@ SquadVoice is a voice-only chat application for friends who play games. It is a 
 | [04-implementation-plan.md](04-implementation-plan.md) | Implementation phases with checkboxes |
 | [05-user-guide.md](05-user-guide.md) | Hosting, joining, approval, hotkeys, connectivity, troubleshooting |
 | [06-development.md](06-development.md) | Build, test, and coding conventions |
-| [07-security.md](07-security.md) | Threat model, identity, join flow, cryptography, hardening checklist, known limits |
+| [07-security.md](07-security.md) | Threat model, identity, join flow, cryptography, hardening checklist, known limits, screen sharing security |
+| [08-screen-share.md](08-screen-share.md) | Screen sharing design: quality control, video messages, relay, loss repair, capture and codec, UI, settings |
