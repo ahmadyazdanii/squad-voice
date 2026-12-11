@@ -1,0 +1,29 @@
+name: Question
+description: Ask how to use SquadVoice.
+title: "question: "
+labels: ["question", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check the README and the docs first. Do not include invite codes or IP addresses.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: What have you tried?
+      description: Include your SquadVoice and Windows versions if relevant.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and the docs.
+          required: true
+        - label: I removed all invite codes and IP addresses from this question.
+          required: true

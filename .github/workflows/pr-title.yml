@@ -1,0 +1,35 @@
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  pr-title:
+    name: pr-title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the title is a Conventional Commit
+        shell: bash
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|perf|security|docs|ci|chore|style|test|refactor|build)(\([a-z0-9][a-z0-9._/,-]*\))?!?: [^[:space:]].*$'
+          if [ "${#TITLE}" -gt 100 ]; then
+            echo "::error title=PR title too long::The title has ${#TITLE} characters; the limit is 100."
+            exit 1
+          fi
+          if ! [[ "$TITLE" =~ $pattern ]]; then
+            {
+              echo "::error title=PR title is not a Conventional Commit::Use 'type(scope): description' or 'type: description'."
+              echo "Allowed types: feat, fix, perf, security, docs, ci, chore, style, test, refactor, build."
+              echo "The scope is optional; add '!' before the colon for a breaking change."
+              echo "Examples: 'feat(ui): show the version in settings', 'fix: keep a dismissed end message dismissed', 'chore(deps): bump x from 1 to 2'."
+              echo "The PR title becomes the squash-commit subject and the changelog entry."
+            } >&2
+            exit 1
+          fi
+          echo "PR title is valid."

@@ -133,6 +133,10 @@ All documentation is in [docs/](docs/):
 - [06-development.md](docs/06-development.md): build, test, conventions, releasing
 - [07-security.md](docs/07-security.md): threat model, cryptography, known limits
 
+## Contributing
+
+Bug reports and feature requests go through the [issue chooser](https://github.com/ahmadyazdanii/squad-voice/issues/new/choose). To contribute code, read [CONTRIBUTING.md](CONTRIBUTING.md). Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Everyone taking part must follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## License and disclaimer
 
 SquadVoice is free for **personal and other noncommercial use** under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may use, modify, and share it for any noncommercial purpose.

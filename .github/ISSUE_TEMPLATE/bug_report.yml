@@ -1,0 +1,91 @@
+name: Bug report
+description: Something in SquadVoice does not work as expected.
+title: "bug: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please do not include invite codes or IP addresses anywhere in this issue, including screenshots.
+        To report a security vulnerability, use the private link on the issue chooser page instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open SquadVoice
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SquadVoice version
+      description: Shown at the bottom of Settings.
+      placeholder: e.g. 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: For example Windows 11 24H2 (press Win+R and run `winver`).
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Were you the host or a guest?
+      options:
+        - Host
+        - Guest
+        - Not applicable
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Connection
+        - Audio
+        - UI
+        - Hotkeys
+        - Tray
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: network-message
+    attributes:
+      label: Network panel message
+      description: For connection problems, paste the message shown in the Network panel. Remove any IP addresses and invite codes first.
+      render: text
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or other details
+      description: You can drag images into this field. Remove invite codes and IP addresses from them first.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and did not find this problem reported.
+          required: true
+        - label: I removed all invite codes and IP addresses from this report.
+          required: true

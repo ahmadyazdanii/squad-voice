@@ -97,5 +97,7 @@ GitHub Actions (`.github/workflows/release.yml`) then runs the tests and securit
 
 Rules:
 
-- Never move or reuse a published tag. Release a new patch version instead.
+- Changes reach `main` only through pull requests.
+- Only admins can create `v*` tags. A tag must point to a commit on `main`.
+- Published tags cannot be moved or deleted, so never reuse one. Release a new patch version instead.
 - To build locally with a version number, run `.\build.ps1 -Version 1.2.3`.

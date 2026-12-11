@@ -27,6 +27,7 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Verify the tag is a semantic version
@@ -46,6 +47,20 @@ jobs:
             echo "version=${TAG#v}"
             if [ -n "${BASH_REMATCH[4]}" ]; then echo "prerelease=true"; else echo "prerelease=false"; fi
           } >> "$GITHUB_OUTPUT"
+
+      - name: Verify the tagged commit is on main
+        shell: bash
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          TAGGED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # The repository is public, so no credentials are needed to fetch main.
+          git fetch --no-tags "$REPO_URL" '+refs/heads/main:refs/remotes/origin/main'
+          if ! git merge-base --is-ancestor "$TAGGED_SHA" origin/main; then
+            echo "::error::The tagged commit $TAGGED_SHA is not part of main. Releases must be tagged on main."
+            exit 1
+          fi
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

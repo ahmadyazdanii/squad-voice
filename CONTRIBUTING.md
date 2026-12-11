@@ -1,12 +1,54 @@
 # Contributing
 
-Thanks for helping with SquadVoice. Before you send a change:
+Thanks for helping with SquadVoice. Please also read the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Ways to help
+
+- Report bugs and request features through the [issue chooser](https://github.com/ahmadyazdanii/squad-voice/issues/new/choose), using the forms.
+- Report security vulnerabilities privately, as described in [SECURITY.md](SECURITY.md). Never open a public issue for them.
+- Send a pull request for a fix or a feature (see below).
+
+## Set up
+
+You need:
+
+- Windows (SquadVoice is Windows only).
+- Go 1.27.5 or later. The toolchain is downloaded automatically.
+
+Build the app:
+
+```powershell
+.\build.ps1
+```
+
+The result is `bin\SquadVoice.exe`.
+
+Before you send a change, run:
 
 ```powershell
 gofmt -l .        # must print nothing
 go vet ./...
 go test -count=1 ./...
 ```
+
+## Workflow
+
+1. Fork the repository.
+2. Create a branch from `main`.
+3. Make one small, focused change per pull request.
+4. Open a pull request against `main`.
+5. Fill in the pull request template.
+
+## Pull request rules
+
+- Nobody pushes to `main` directly, including maintainers. All changes go through a pull request.
+- The pull request title must be a [Conventional Commit](#commit-messages). Pull requests are squash-merged, so the title becomes the commit message and the changelog line.
+- These status checks must pass: `test` and `pr-title`.
+- The branch must be up to date with `main`, and all conversations must be resolved.
+- At least one approval from a code owner (see `.github/CODEOWNERS`) is required. Only approvals from people with write access count.
+- New commits dismiss earlier approvals.
+- Maintainers merge pull requests.
+- When no other code owner exists, the repository admin may merge their own pull request without another approval. The pull request and the passing checks are still required.
 
 ## Commit messages
 
