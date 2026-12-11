@@ -404,7 +404,7 @@ Payload size: 8 + 2n bytes.
 - The server keeps the last **1024** VideoS2C packets of each stream. A viewer's NACK is answered from this cache, with the retransmit flag set, and only to that viewer. Retransmissions are limited to **300 packets/s per viewer**. A NACK for a packet that is not in the cache is ignored.
 - The server NACKs the sharer for uplink gaps. Each sequence number is NACKed at most twice, and at most 64 are listed in one SharerFeedback.
 - Keyframe requests reach the sharer at most once per second for each stream.
-- Each viewer has its own queue per stream. The queue drains at `max(1.5 x the stream's input rate, 600 kbit/s)`. If the host sets an upload limit, all video together stays within it. A queue holds 300 ms of data (never less than 64 KiB) or 512 packets. On overflow the oldest packets are dropped and a keyframe is requested.
+- Each viewer has its own queue per stream. The queue drains at `clamp(1.25 x the stream's peak input rate over the last second, 600 kbit/s, 7.5 Mbit/s)`. If the host sets an upload limit, all video together stays within it. A queue holds 300 ms of data (never less than 256 KiB, so one keyframe always fits) or 512 packets. On overflow the oldest packets are dropped and a keyframe is requested.
 - Voice never waits behind video queues.
 - The design and the reasons are in [08-screen-share.md](08-screen-share.md), sections 8.4 and 8.5.
 

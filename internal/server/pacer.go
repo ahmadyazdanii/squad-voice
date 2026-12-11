@@ -14,15 +14,23 @@ const (
 	videoTick = 2 * time.Millisecond
 	// minVideoBps is the floor of a queue's drain rate (600 kbit/s).
 	minVideoBps = 600_000 / 8
-	// paceHeadroom is how much faster than the stream's input a queue drains.
-	paceHeadroom = 1.5
+	// maxVideoBps caps a queue's drain rate (7.5 Mbit/s): the sharer paces at
+	// 1.5 x its 4 Mbit/s maximum target, so nothing legitimate needs more, and a
+	// client bursting beyond that is still spread out in front of voice.
+	maxVideoBps = 7_500_000 / 8
+	// paceHeadroom is how much faster than the stream's recent peak input rate
+	// a queue drains: the relay must never be slower than the sharer's own
+	// pacing, or a keyframe would sit in the queue for no reason.
+	paceHeadroom = 1.25
 	// burstWindow bounds the burst of one drain step.
 	burstWindow = 5 * time.Millisecond
 	// maxQueueDelay and maxQueuePackets bound a viewer's queue; the byte bound
-	// never goes below minQueueBytes so a keyframe burst still fits.
+	// never goes below minQueueBytes, which holds a whole keyframe of any
+	// size the encoder produces (1080p worst case is well under 256 KiB), so
+	// one normal keyframe can never overflow a queue.
 	maxQueueDelay   = 300 * time.Millisecond
 	maxQueuePackets = 512
-	minQueueBytes   = 64 << 10
+	minQueueBytes   = 256 << 10
 	// Rate limits (authenticated flood protection).
 	videoRate  = 1500.0 // video packets/s from one sharer
 	videoBurst = 600.0
@@ -95,9 +103,11 @@ func newVideoPacer() *videoPacer {
 	return &videoPacer{queues: map[qkey]*vq{}}
 }
 
-// rate is the drain rate of a queue in bytes per second.
+// rate is the drain rate of a queue in bytes per second: headroom over the
+// stream's peak input rate of the last second, never below the floor. A
+// misbehaving client is bounded by its own per-sharer video rate limit.
 func (vp *videoPacer) rate(st *stream) float64 {
-	return max(paceHeadroom*float64(st.inBps.Load()), minVideoBps)
+	return min(max(paceHeadroom*float64(st.peakBps.Load()), minVideoBps), maxVideoBps)
 }
 
 // enqueue adds a packet for viewer. It reports whether the queue overflowed

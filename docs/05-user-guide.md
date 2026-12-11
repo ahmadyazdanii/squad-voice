@@ -201,7 +201,7 @@ The viewer window has these controls:
 
 - Move the mouse or press a key to show the top bar. It shows the name, the picture size, frame rate, and kbit/s, and buttons for fullscreen and close. The top bar hides after 2 s without activity.
 - Double-click the picture, or press **F11**, to switch fullscreen on or off. Press **Esc** to leave fullscreen.
-- The message "Waiting for picture…" shows until the first picture arrives. "Paused" shows while the sharer is paused. "Poor connection" appears at the bottom when pictures stop arriving or many packets are lost.
+- The message "Waiting for picture…" shows until the first picture arrives. "Paused" shows while the sharer is paused. "Poor connection" appears at the bottom when pictures stop arriving or loss goes on that could not be repaired.
 - "Stopped sharing" shows when the share ends. The window then closes after 3 s.
 
 ### Data use

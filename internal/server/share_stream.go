@@ -27,6 +27,9 @@ const (
 	lossWindow       = 2 * time.Second
 	lossMinPackets   = 20
 	rateWindow       = 250 * time.Millisecond
+	peakBuckets      = 10
+	peakBucket       = 100 * time.Millisecond
+	minPeakSpan      = 25 * time.Millisecond
 )
 
 // ringSlot is one remembered VideoS2C payload. Payloads are immutable once
@@ -84,6 +87,14 @@ type stream struct {
 	inBytes int
 	inStart int64
 	inBps   atomic.Int64
+
+	// Peak input rate over the last peakBuckets x peakBucket, bytes per second.
+	// The pacer drains no slower than this, so a keyframe the sharer paced
+	// itself is never delayed by the relay.
+	pkBytes [peakBuckets]int
+	pkStart int64 // start of the current bucket
+	pkIdx   int
+	peakBps atomic.Int64
 }
 
 func newStream(owner *sess, epoch uint8, now int64) *stream {
@@ -191,6 +202,32 @@ func (st *stream) rollRate(now int64) {
 		st.inBps.Store(int64((old + cur) / 2))
 	}
 	st.inBytes, st.inStart = 0, now
+}
+
+// addPeak counts n bytes arriving at now and refreshes the peak input rate:
+// the highest rate of any 100 ms bucket of the last second. The newest,
+// partial bucket is measured over its elapsed time (at least minPeakSpan) so
+// a burst is seen at once. Callers hold shareHub.mu.
+func (st *stream) addPeak(now int64, n int) {
+	if st.pkStart == 0 || now-st.pkStart >= int64(peakBuckets*peakBucket) {
+		st.pkBytes = [peakBuckets]int{}
+		st.pkStart, st.pkIdx = now, 0
+	}
+	for now-st.pkStart >= int64(peakBucket) {
+		st.pkStart += int64(peakBucket)
+		st.pkIdx = (st.pkIdx + 1) % peakBuckets
+		st.pkBytes[st.pkIdx] = 0
+	}
+	st.pkBytes[st.pkIdx] += n
+	var peak float64
+	for i, b := range st.pkBytes {
+		span := peakBucket
+		if i == st.pkIdx {
+			span = max(time.Duration(now-st.pkStart), minPeakSpan)
+		}
+		peak = max(peak, float64(b)/span.Seconds())
+	}
+	st.peakBps.Store(int64(peak))
 }
 
 // put remembers a relayed payload. A late repair never overwrites a newer

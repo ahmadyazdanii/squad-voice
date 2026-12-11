@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ func (r *pacerRig) tick() {
 
 func streamAt(kbps int) *stream {
 	st := &stream{}
-	st.inBps.Store(int64(kbps) * 125)
+	st.peakBps.Store(int64(kbps) * 125)
 	return st
 }
 
@@ -47,7 +48,7 @@ func payload(n int) []byte { return make([]byte, n) }
 
 func TestPacerSpreadsABurst(t *testing.T) {
 	r := newPacerRig()
-	v, st := &sess{}, streamAt(3000) // a 3 Mbit/s stream drains at 4.5 Mbit/s = 562.5 kB/s
+	v, st := &sess{}, streamAt(3000) // a 3 Mbit/s peak drains at 3.75 Mbit/s = 468.75 kB/s
 	for i := 0; i < 100; i++ {
 		if r.vp.enqueue(v, st, payload(1100)) {
 			t.Fatalf("packet %d overflowed a queue that should hold the burst", i)
@@ -64,11 +65,11 @@ func TestPacerSpreadsABurst(t *testing.T) {
 		t.Fatalf("%d of 100 packets sent", len(times))
 	}
 	start := times[0]
-	if span := time.Duration(times[99] - start); span < 150*time.Millisecond || span > 250*time.Millisecond {
-		t.Fatalf("burst spread over %v, want about 195 ms", span)
+	if span := time.Duration(times[99] - start); span < 190*time.Millisecond || span > 290*time.Millisecond {
+		t.Fatalf("burst spread over %v, want about 235 ms", span)
 	}
 	// At no point may the sent bytes run ahead of rate x elapsed + one burst window + a packet.
-	rate := 562500.0
+	rate := 468750.0
 	for i, at := range times {
 		allowed := rate*float64(at-start)/1e9 + rate*0.005 + 2*1100
 		if float64((i+1)*1100) > allowed {
@@ -117,16 +118,16 @@ func TestPacerOverflowDropsOldest(t *testing.T) {
 		t.Fatal("the oldest packets were kept")
 	}
 
-	// The byte bound: 300 ms of the drain rate, but never below 64 KiB.
+	// The byte bound: 300 ms of the drain rate, but never below 256 KiB.
 	r2 := newPacerRig()
 	st2 := streamAt(0)
-	for i := 0; i < 80; i++ {
+	for i := 0; i < 300; i++ {
 		over := r2.vp.enqueue(v, st2, payload(1000))
-		if i < 60 && over {
+		if i < 250 && over {
 			t.Fatalf("overflow after only %d packets", i)
 		}
-		if i == 79 && !over {
-			t.Fatal("no overflow after 80 kB queued at the floor rate")
+		if i == 299 && !over {
+			t.Fatal("no overflow after 300 kB queued at the floor rate")
 		}
 	}
 }
@@ -205,7 +206,7 @@ func TestVideoBurstIsSpreadAndVoiceIsNotDelayed(t *testing.T) {
 	w.watch(t, h, a)
 	w.clear()
 
-	const packets = 50 // 50 kB at the 75 kB/s floor takes about 650 ms
+	const packets = 250 // 250 kB at the 7.5 Mbit/s cap takes about 270 ms
 	burst := time.Now()
 	for seq := uint16(1); seq <= packets; seq++ {
 		a.sendVideo(1, seq, 1000, 0)
@@ -249,7 +250,7 @@ func TestVideoBurstIsSpreadAndVoiceIsNotDelayed(t *testing.T) {
 		}
 	}
 	w.mu.Unlock()
-	if span := last.Sub(first); span < 300*time.Millisecond {
+	if span := last.Sub(first); span < 150*time.Millisecond {
 		t.Fatalf("the %d-packet burst arrived within %v", packets, span)
 	}
 	if voices < sentVoice-3 {
@@ -337,12 +338,84 @@ func TestQueueOverflowRequestsKeyframe(t *testing.T) {
 	}
 	eventually(t, 2*time.Second, "keyframe for the new viewer", func() bool { return keyframes() == 1 })
 	time.Sleep(1100 * time.Millisecond)       // let the request limiter reopen
-	for seq := uint16(1); seq <= 120; seq++ { // 120 kB: more than a queue holds at the floor rate
-		a.sendVideo(1, seq, 1000, 0)
+	for seq := uint16(1); seq <= 560; seq++ { // 280 kB: more than a queue holds (256 KiB)
+		a.sendVideo(1, seq, 500, 0)
 	}
 	eventually(t, 2*time.Second, "keyframe after the overflow", func() bool { return keyframes() == 2 })
 	eventually(t, 3*time.Second, "queue drained", func() bool { return h.srv.vp.queued.Load() == 0 })
-	if n := len(w.videoSeqs(false)); n >= 120 || n < 50 {
+	if n := len(w.videoSeqs(false)); n >= 560 || n < 100 {
 		t.Fatalf("%d packets delivered; the oldest should have been dropped", n)
+	}
+}
+
+// TestPacedKeyframeAfterIdleIsNotQueuedOrDropped is the regression test for the
+// keyframe storm: on a static screen the observed input rate is tiny, so a
+// large keyframe that the sharer itself paces at 1.5 Mbit/s must still pass
+// through the relay with no extra delay, no drops and no keyframe request.
+func TestPacedKeyframeAfterIdleIsNotQueuedOrDropped(t *testing.T) {
+	h := newHost(t, hostOpts{})
+	a, w := h.shareMember(t), h.shareMember(t)
+	a.startShare(t, h, 1)
+	w.watch(t, h, a)
+	keyframes := func() (n int) {
+		for _, f := range a.feedbacks() {
+			if f.Flags&proto.FeedbackKeyframe != 0 {
+				n++
+			}
+		}
+		return n
+	}
+	eventually(t, 2*time.Second, "keyframe for the new viewer", func() bool { return keyframes() == 1 })
+
+	// A static screen: a tiny refresh per second pulls the input rate to ~0.
+	seq := uint16(0)
+	for i := 0; i < 3; i++ {
+		seq++
+		a.sendVideo(1, seq, 100, 0)
+		time.Sleep(700 * time.Millisecond)
+	}
+	before := keyframes()
+	w.clear()
+
+	// One 150 kB keyframe, 150 fragments of 1000 bytes paced at 1.5 Mbit/s.
+	const frags, size = 150, 1000
+	gap := time.Duration(size) * 8 * time.Second / 1_500_000 // size*8 bits at 1.5 Mbit/s
+	start := time.Now()
+	sentAt := map[uint16]time.Time{}
+	first := seq + 1
+	for i := 0; i < frags; i++ {
+		if d := time.Until(start.Add(time.Duration(i) * gap)); d > 0 {
+			time.Sleep(d)
+		}
+		seq++
+		sentAt[seq] = time.Now()
+		a.sendVideo(1, seq, size, proto.VideoKeyframe)
+	}
+	last := seq
+	eventually(t, 3*time.Second, "keyframe delivered", func() bool {
+		s := w.videoSeqs(false)
+		return len(s) > 0 && slices.Contains(s, last)
+	})
+	time.Sleep(1300 * time.Millisecond) // a keyframe request would be sent within a second
+	if got := len(w.videoSeqs(false)); got != frags {
+		t.Fatalf("%d of %d fragments delivered; the pacer dropped some", got, frags)
+	}
+	if n := keyframes() - before; n != 0 {
+		t.Fatalf("%d keyframe requests caused by one normal keyframe", n)
+	}
+	var worst time.Duration
+	w.mu.Lock()
+	for _, g := range w.in {
+		if g.p[0] != proto.MsgVideoS2C {
+			continue
+		}
+		if _, hd, _, err := proto.ParseVideoS2C(g.p); err == nil && hd.Seq >= first {
+			worst = max(worst, g.at.Sub(sentAt[hd.Seq]))
+		}
+	}
+	w.mu.Unlock()
+	t.Logf("worst relay delay of a paced 150 kB keyframe: %v", worst)
+	if worst > 120*time.Millisecond {
+		t.Fatalf("paced keyframe delayed by up to %v in the relay", worst)
 	}
 }

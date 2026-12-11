@@ -7,7 +7,8 @@ const (
 	decreaseSpacing   = time.Second
 	severeHold        = 3 * time.Second
 	goodHold          = time.Second
-	resolutionSpacing = 10 * time.Second
+	resolutionSpacing = 10 * time.Second // before a promotion to a larger size
+	demotionSpacing   = 2 * time.Second  // before a demotion to a smaller size
 	baselineWindowSec = 30
 
 	severeLoss = 10
@@ -60,6 +61,7 @@ type RateController struct {
 	srcW, srcH     int
 	target         float64
 	level          int
+	applied        int // ladder step whose size is in effect (may lag level)
 	cur            Decision
 	rtt            minTracker
 	lastUpdate     time.Time
@@ -83,6 +85,7 @@ func New(preset Preset, srcW, srcH int) *RateController {
 	}
 	rc.target = float64(min(rc.cap, StartKbps))
 	rc.level = rc.pickLevel(rc.target, -1)
+	rc.applied = rc.level
 	rc.cur = rc.decision(rc.level)
 	return rc
 }
@@ -185,17 +188,39 @@ func (rc *RateController) decision(lvl int) Decision {
 	return Decision{TargetKbps: int(rc.target + 0.5), Width: w, Height: h, FPS: l.fps}
 }
 
-// apply turns the target into a decision, enforcing the resize spacing.
+// apply turns the target into a decision, enforcing the resize spacing: a
+// demotion may follow the previous resolution change after demotionSpacing, a
+// promotion only after resolutionSpacing. A promotion that is due is checked
+// again against the current target (with the hysteresis of the step in
+// effect), so a decision taken while the target was higher is never applied.
 func (rc *RateController) apply(now time.Time) Decision {
 	rc.level = rc.pickLevel(rc.target, rc.level)
 	d := rc.decision(rc.level)
 	if d.Width != rc.cur.Width || d.Height != rc.cur.Height {
-		if rc.srcChanged || !rc.resized || now.Sub(rc.lastResize) >= resolutionSpacing {
+		up := d.Width*d.Height > rc.cur.Width*rc.cur.Height
+		spacing := demotionSpacing
+		if up {
+			spacing = resolutionSpacing
+		}
+		switch {
+		case rc.srcChanged || !rc.resized || now.Sub(rc.lastResize) >= spacing:
+			if up && !rc.srcChanged && rc.resized {
+				fresh := rc.pickLevel(rc.target, rc.applied)
+				rc.level = fresh
+				d = rc.decision(fresh)
+				if d.Width*d.Height <= rc.cur.Width*rc.cur.Height {
+					d.Width, d.Height = rc.cur.Width, rc.cur.Height // stale: no longer justified
+					break
+				}
+			}
 			d.Restart = true
 			rc.resized, rc.lastResize = true, now
-		} else {
+			rc.applied = rc.level
+		default:
 			d.Width, d.Height = rc.cur.Width, rc.cur.Height
 		}
+	} else {
+		rc.applied = rc.level
 	}
 	rc.srcChanged = false
 	rc.cur = d

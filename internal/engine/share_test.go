@@ -631,3 +631,28 @@ func TestShareUnsupportedHostMeansNoShare(t *testing.T) {
 		t.Fatal(reasonText(c))
 	}
 }
+
+// A static desktop sends no new pictures; the viewer must not take that for a
+// poor connection (the sharer refreshes about once a second).
+func TestShareStaticSourceStaysLive(t *testing.T) {
+	requireVideo(t)
+	b, last := synthBackend()
+	alice := newNodeAt(t, "Alice", t.TempDir(), false, nil, false, withBackend(b))
+	bob := newShareNode(t, "Bob", nil)
+	room(t, alice, bob)
+	waitCaps(t, alice)
+	if err := alice.e.StartShare("s1", "auto", true); err != nil {
+		t.Fatal(err)
+	}
+	id := bob.uid("Alice")
+	if err := bob.e.Watch(id, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "live", func() bool { _, st, _ := bob.e.VideoFrame(id); return st.State == share.ViewerLive })
+	last.Load().SetStatic(true)
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if _, st, _ := bob.e.VideoFrame(id); st.State != share.ViewerLive {
+			t.Fatalf("viewer state %v on a static source", st.State)
+		}
+	}
+}

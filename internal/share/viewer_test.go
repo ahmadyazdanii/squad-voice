@@ -228,13 +228,40 @@ func TestViewerStates(t *testing.T) {
 	if v.Stats().State != ViewerLive {
 		t.Fatal(v.Stats().State)
 	}
-	// Pictures stop arriving: poor connection after a while.
+	// Pictures stop arriving: poor only once the stall (2 s) has lasted 1.5 s.
 	clk.Advance(3 * time.Second)
+	if v.Stats().State != ViewerLive {
+		t.Fatalf("state %v after a 3 s stall, want live (hysteresis)", v.Stats().State)
+	}
+	clk.Advance(time.Second)
 	if v.Stats().State != ViewerPoor {
 		t.Fatalf("state %v, want poor", v.Stats().State)
 	}
-	// A new picture heals it, and a state change bumps the generation.
-	f.send(64, 48, 100, false, 300)
+	// A new picture heals it only after it was clear for 2 s; the sharer keeps
+	// refreshing once a second meanwhile.
+	pic := func() {
+		v.mu.Lock()
+		old := v.picAt
+		v.mu.Unlock()
+		f.send(64, 48, 100, false, 300)
+		waitUntil(t, "new picture shown", func() bool {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			return v.picAt.After(old)
+		})
+		v.Stats() // the viewer sees the stall is over
+	}
+	pic()
+	if v.Stats().State != ViewerPoor {
+		t.Fatalf("state %v right after the picture, want poor still", v.Stats().State)
+	}
+	clk.Advance(time.Second)
+	pic()
+	if v.Stats().State != ViewerPoor {
+		t.Fatalf("state %v 1 s after the picture, want poor still", v.Stats().State)
+	}
+	clk.Advance(1100 * time.Millisecond)
+	pic()
 	waitUntil(t, "live again", func() bool { return v.Stats().State == ViewerLive })
 	v.SetSharerState(false, false)
 	if v.Stats().State != ViewerEnded {
@@ -359,5 +386,90 @@ func TestOutSize(t *testing.T) {
 		if w, h := outSize(c.w, c.h, c.mw, c.mh); w != c.ow || h != c.oh {
 			t.Fatalf("%v: %dx%d", c, w, h)
 		}
+	}
+}
+
+// TestPoorTrackerHysteresis drives the state machine with a fake clock.
+func TestPoorTrackerHysteresis(t *testing.T) {
+	var p poorTracker
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+
+	// A condition that flickers (1 s on, 1 s off) never makes it poor.
+	for i := 0; i < 20; i++ {
+		on := i%2 == 0
+		for ms := 0; ms < 1000; ms += 250 {
+			if p.update(at(i*1000+ms), on, time.Time{}) {
+				t.Fatalf("poor after a flickering condition at %d s", i)
+			}
+		}
+	}
+	p.reset()
+	// Held for 1.5 s: poor.
+	now := 100_000
+	for ms := 0; ms < 1500; ms += 250 {
+		if p.update(at(now+ms), true, time.Time{}) {
+			t.Fatalf("poor after only %d ms", ms)
+		}
+	}
+	if !p.update(at(now+1500), true, time.Time{}) {
+		t.Fatal("not poor after 1.5 s")
+	}
+	// Clear for less than 2 s, then bad again: stays poor throughout.
+	now += 2000
+	for ms := 0; ms < 1750; ms += 250 {
+		if !p.update(at(now+ms), false, time.Time{}) {
+			t.Fatalf("left poor after %d ms clear", ms)
+		}
+	}
+	if !p.update(at(now+1750), true, time.Time{}) {
+		t.Fatal("poor lost on a short clear period")
+	}
+	// Clear for 2 s: live.
+	now += 3000
+	p.update(at(now), false, time.Time{})
+	if !p.update(at(now+1999), false, time.Time{}) {
+		t.Fatal("left poor before 2 s clear")
+	}
+	if p.update(at(now+2000), false, time.Time{}) {
+		t.Fatal("still poor after 2 s clear")
+	}
+	// A known onset counts: a stall that began 2 s ago is poor 1.5 s later,
+	// but it is judged from the onset, not from the first sample.
+	p.reset()
+	if p.update(at(10_000), true, at(8_000)) != true {
+		t.Fatal("onset in the past not honoured")
+	}
+}
+
+func TestLossWindowNeedsMinimumAndSustain(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	feed := func(pktPerSec, lostPerSec, secs int) bool {
+		var w lossWindow
+		var s lossSample
+		for i := 0; i <= secs*4; i++ {
+			s.at = t0.Add(time.Duration(i) * 250 * time.Millisecond)
+			s.packets += uint64(pktPerSec / 4)
+			s.lost += uint64(lostPerSec / 4)
+			w.add(s)
+		}
+		return w.bad()
+	}
+	if feed(40, 4, 10) { // 10% but only ~200 packets/5 s is enough... checked below
+		// 40 pkt/s x 5 s = 200 packets with 10% given up: that is real.
+	} else {
+		t.Fatal("10% unrepaired over 5 s must be poor")
+	}
+	if feed(10, 4, 10) {
+		t.Fatal("50 packets in the window is below the minimum")
+	}
+	if feed(60, 0, 10) {
+		t.Fatal("no loss given up must be fine")
+	}
+	if feed(40, 4, 2) {
+		t.Fatal("a window that is not yet full must not trip")
+	}
+	if feed(100, 4, 10) { // 4% < 5%
+		t.Fatal("4% unrepaired is below the threshold")
 	}
 }

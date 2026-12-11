@@ -104,7 +104,7 @@ func TestSharerSkipsRepeatsUnlessKeyframeWanted(t *testing.T) {
 	r := newRig(t, 640, 360, 0, nil)
 	r.deliver(1, 40*time.Millisecond)
 	e := r.encs.last()
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 3; i++ { // 750 ms: too early for the refresh
 		r.clk.Advance(250 * time.Millisecond)
 		r.src.frame(e.w, e.h, true)
 	}
@@ -117,6 +117,22 @@ func TestSharerSkipsRepeatsUnlessKeyframeWanted(t *testing.T) {
 	r.src.frame(e.w, e.h, true)
 	if pics, keys := e.counts(); pics != 2 || keys != 2 {
 		t.Fatalf("pictures %d keyframes %d, want the repeat encoded as a keyframe", pics, keys)
+	}
+}
+
+// A static source must still produce a picture about once a second, else the
+// viewer takes the silence for a poor connection.
+func TestSharerRefreshesStaticSource(t *testing.T) {
+	r := newRig(t, 640, 360, 0, nil)
+	r.deliver(1, 40*time.Millisecond)
+	e := r.encs.last()
+	for i := 0; i < 12; i++ { // 3 s of repeats
+		r.clk.Advance(250 * time.Millisecond)
+		r.src.frame(e.w, e.h, true)
+	}
+	pics, keys := e.counts()
+	if pics < 3 || pics > 5 || keys != 1 {
+		t.Fatalf("pictures %d keyframes %d after 3 s of static source, want about one picture a second and no new keyframe", pics, keys)
 	}
 }
 

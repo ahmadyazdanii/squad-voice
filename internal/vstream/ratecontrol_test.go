@@ -378,10 +378,15 @@ func TestLadderHysteresisNoFlapping(t *testing.T) {
 	}
 }
 
-func TestResolutionChangeAtMostEveryTenSeconds(t *testing.T) {
+func TestResolutionChangeSpacing(t *testing.T) {
 	rc := New(PresetHigh, 1920, 1080)
 	now := t0
-	var restarts []time.Time
+	type change struct {
+		at time.Time
+		up bool
+	}
+	var changes []change
+	prev := rc.Current()
 	for i := 0; i < 400; i++ { // 200 s, budget swings between 4000 and 300 every 3 s
 		in := goodLink
 		in.BudgetKbps = 4000
@@ -389,17 +394,83 @@ func TestResolutionChangeAtMostEveryTenSeconds(t *testing.T) {
 			in.BudgetKbps = 300
 		}
 		if d := rc.Update(in, now); d.Restart {
-			restarts = append(restarts, now)
+			changes = append(changes, change{now, d.Width*d.Height > prev.Width*prev.Height})
+		}
+		prev = rc.Current()
+		now = now.Add(500 * time.Millisecond)
+	}
+	if len(changes) < 4 {
+		t.Fatalf("setup: only %d restarts", len(changes))
+	}
+	downs := 0
+	for i := 1; i < len(changes); i++ {
+		gap := changes[i].at.Sub(changes[i-1].at)
+		want := demotionSpacing
+		if changes[i].up {
+			want = resolutionSpacing
+		} else {
+			downs++
+		}
+		if gap < want {
+			t.Fatalf("change %d (up=%v) only %v after the previous", i, changes[i].up, gap)
+		}
+	}
+	if downs == 0 {
+		t.Fatal("no demotion happened")
+	}
+}
+
+func TestDemotionWaitsTwoSecondsNotTen(t *testing.T) {
+	rc := New(PresetHigh, 1920, 1080)
+	now := t0
+	var d Decision
+	for i := 0; i < 80 && d.Height != 1080; i++ {
+		d = rc.Update(goodLink, now)
+		now = now.Add(500 * time.Millisecond)
+	}
+	if d.Height != 1080 {
+		t.Fatal("never reached 1080p")
+	}
+	promoted := now.Add(-500 * time.Millisecond)
+	in := goodLink
+	in.BudgetKbps = 700
+	var at time.Time
+	for i := 0; i < 40 && at.IsZero(); i++ {
+		if d = rc.Update(in, now); d.Restart {
+			at = now
 		}
 		now = now.Add(500 * time.Millisecond)
 	}
-	if len(restarts) < 4 {
-		t.Fatalf("setup: only %d restarts", len(restarts))
+	if at.IsZero() || d.Height >= 1080 {
+		t.Fatalf("no demotion: %+v", d)
 	}
-	for i := 1; i < len(restarts); i++ {
-		if gap := restarts[i].Sub(restarts[i-1]); gap < 10*time.Second {
-			t.Fatalf("restarts only %v apart", gap)
-		}
+	if gap := at.Sub(promoted); gap < demotionSpacing || gap > demotionSpacing+time.Second {
+		t.Fatalf("demoted %v after the promotion, want about %v", gap, demotionSpacing)
+	}
+}
+
+func TestStalePromotionIsNotApplied(t *testing.T) {
+	rc := New(PresetHigh, 1920, 1080)
+	now := t0
+	d := drive(rc, &now, 4, goodLink)
+	if d.Height != 720 {
+		t.Fatalf("setup %+v", d)
+	}
+	// A short budget spike inside the resize spacing makes 1080p attractive
+	// (the level moves up) but is blocked; then the target falls back into
+	// the dead band of the 1080p step, which would keep the stale level.
+	in := goodLink
+	in.BudgetKbps = 4000
+	rc.resized, rc.lastResize = true, now.Add(-time.Second) // a resize one second ago
+	rc.target = 2900
+	if d = rc.Update(in, now); d.Restart || d.Height != 720 {
+		t.Fatalf("promotion not blocked: %+v", d)
+	}
+	rc.target = 2500 // between 1.15 x 2500 (promote) and 0.95 x 2500 (demote)
+	now = now.Add(resolutionSpacing + time.Second)
+	in.BudgetKbps = 2500
+	if d = rc.Update(in, now); d.Restart || d.Height != 720 {
+		t.Fatalf("stale promotion applied at target %d: %+v", d.TargetKbps, d)
 	}
 }
 
@@ -438,7 +509,7 @@ func TestDemotionBlockedByResizeLimitStillCutsFPS(t *testing.T) {
 	if d.Restart || d.Height != 1080 || d.FPS != 10 {
 		t.Fatalf("expected fps cut at the old size, got %+v", d)
 	}
-	// Once 10 s have passed the resize happens.
+	// Once the demotion spacing has passed the resize happens.
 	var restarted bool
 	for i := 0; i < 22 && !restarted; i++ {
 		now = now.Add(500 * time.Millisecond)

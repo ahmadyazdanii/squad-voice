@@ -857,7 +857,7 @@ func (a *App) shareSettingsBody(gtx C, snap engine.Snapshot, s config.Settings, 
 			layout.Rigid(func(gtx C) D { return a.segmented(gtx, lb, ll, lsel, 38) }),
 			layout.Rigid(sp(6).Layout),
 			layout.Rigid(func(gtx C) D {
-				return a.sub(gtx, "What your PC sends to the room for screen sharing. Auto keeps room for voice.")
+				return a.sub(gtx, "The most your PC uploads for screen sharing. Auto follows your connection.")
 			}),
 		)
 	}

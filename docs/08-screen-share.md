@@ -103,7 +103,7 @@ The target is always kept between 250 kbps and the lower of the preset cap and t
 ### Ladder changes
 
 - The ladder step (resolution and frame rate) is chosen from the target. The choice uses hysteresis, so the step does not flap.
-- A resolution change restarts the encoder. It starts a new stream epoch and a keyframe. A resolution change happens at most every 10 s. The only exception is a change of the captured source's own size, which restarts the encoder at once.
+- A resolution change restarts the encoder. It starts a new stream epoch and a keyframe. A resolution change happens at most every 10 s when it goes up and at most every 2 s when it goes down. A promotion is checked again against the current target when it is due. The only exception is a change of the captured source's own size, which restarts the encoder at once.
 - A frame rate change can happen at any time.
 
 ### Why voice keeps priority
@@ -335,7 +335,7 @@ The video pacer is one goroutine that owns one queue per viewer.
 | ViewerFeedback | 50/s, burst 50. Has its own bucket |
 | Retransmissions to one viewer | 300 packets/s per viewer |
 | Ring cache per stream | 1024 packets (about 1.2 MB per sharer) |
-| Viewer queue | 300 ms of data (never less than 64 KiB) or 512 packets, whichever is reached first |
+| Viewer queue | 300 ms of data (never less than 256 KiB, so one keyframe always fits; the drain rate is 1.25 x the peak input rate of the last second, between 600 kbit/s and 7.5 Mbit/s) or 512 packets, whichever is reached first |
 | Queue overflow | Drop the oldest queued packets of that viewer, then request a keyframe for that stream |
 | Keyframe requests | At most 1 per second per stream |
 | Uplink NACKs | At most 2 per seq. At most 64 seqs per SharerFeedback |
@@ -493,7 +493,7 @@ The UI is in Gio. It is designed to stay out of the way.
 | Status panel | Shown when the share button is pressed while sharing. Titled "Sharing your screen". Shows the source, resolution, fps, kbps, viewers, and encoder, and buttons for Pause (Resume while paused) and Stop sharing |
 | Roster | A `LIVE` chip next to a sharer. It shows `PAUSED` when paused. For other users, clicking the chip starts or stops watching; a filled chip means you are watching. A small eye icon marks users who are watching a share |
 | Viewer window | A separate window for each watched sharer, titled "<name> — screen". Resizable. The picture is letterboxed. Moving the mouse or pressing a key shows a top bar with the name, picture information (resolution, fps, kbps), and buttons for fullscreen and close. The top bar hides after 2 s without activity. Double-click or F11 toggles fullscreen. Esc leaves fullscreen |
-| Viewer states | "Waiting for picture…", "Paused", and "Stopped sharing" are shown in the centre of the window. "Poor connection" is a badge at the bottom, shown when no new picture arrives for 2 s or loss is high. The window closes 3 s after Stopped sharing |
+| Viewer states | "Waiting for picture…", "Paused", and "Stopped sharing" are shown in the centre of the window. "Poor connection" is a badge at the bottom, shown when no new picture arrives for 2 s, a keyframe is awaited for more than 1 s, or loss that repair could not fix goes on for several seconds. It appears after the condition held 1.5 s and goes away after it was clear for 2 s. The window closes 3 s after Stopped sharing |
 | Tray | A "Stop sharing" menu item, shown while sharing. The tooltip ends with "Sharing screen" |
 | User list (host) | When you expand the row of a user who is sharing, a "Stop sharing" button ends that share |
 

@@ -29,6 +29,10 @@ const (
 	maxEncodeErrors = 30          // consecutive failures that end the share
 	inactiveSends   = 3
 	inactiveSpacing = 15 * time.Millisecond
+	// staticRefresh is how often a static source (the capture only repeats the
+	// last picture) is encoded anyway: a tiny skip picture that tells viewers
+	// the stream is alive. It must stay well below the viewer's poorStall.
+	staticRefresh = time.Second
 )
 
 // epochs hands out stream epochs: random start, then +1 per share start and
@@ -380,13 +384,13 @@ func (s *Sharer) onFrame(f *Frame) {
 		return
 	}
 	key := s.keyReq.Load()
-	if f.Repeat && !key {
-		return
-	}
 	now := s.now()
 	s.encMu.Lock()
 	defer s.encMu.Unlock()
 	if s.enc == nil {
+		return
+	}
+	if f.Repeat && !key && (s.lastEncode.IsZero() || now.Sub(s.lastEncode) < staticRefresh) {
 		return
 	}
 	if f.W != s.encW || f.H != s.encH {

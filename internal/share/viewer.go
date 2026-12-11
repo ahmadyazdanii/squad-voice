@@ -30,8 +30,6 @@ const (
 	watchInterval    = time.Second
 	nackSpacing      = 20 * time.Millisecond // at most 50 feedbacks per second
 	maxPendingNacks  = 256
-	poorStall        = 2 * time.Second // no new picture for this long: poor connection
-	poorLoss         = 15              // percent lost before repair
 	idleUIAfter      = 1500 * time.Millisecond
 	idleUIPeriod     = 500 * time.Millisecond
 	statsInterval    = 250 * time.Millisecond
@@ -116,6 +114,14 @@ type Viewer struct {
 	gen   uint64
 	stats ViewerStats
 	picAt time.Time
+
+	// Poor-connection state (guarded by mu); see viewer_poor.go.
+	poor      poorTracker
+	losses    lossWindow
+	keySince  time.Time // since when the assembler waits for a keyframe
+	lossBad   bool      // sustained unrepaired loss
+	quietFrom time.Time // the stream was paused/resynced until here: no stall before
+	prevPause bool
 }
 
 // StartViewer opens the decoder and starts watching. It sends the first Watch
@@ -200,6 +206,18 @@ func (v *Viewer) SetSize(w, h int) {
 func (v *Viewer) SetSharerState(sharing, paused bool) {
 	v.ended.Store(!sharing)
 	v.paused.Store(paused)
+	v.mu.Lock()
+	if sharing && !paused {
+		if v.prevPause {
+			v.quietFrom = v.now() // a stall is measured from the resume
+		}
+	} else {
+		v.poor.reset()
+		v.losses.reset()
+		v.lossBad = false
+	}
+	v.prevPause = paused || !sharing
+	v.mu.Unlock()
 	v.poke()
 }
 
@@ -207,6 +225,9 @@ func (v *Viewer) SetSharerState(sharing, paused bool) {
 // decoder is reset, Watch is sent again and a keyframe is requested.
 func (v *Viewer) Resync() {
 	v.resync.Store(true)
+	v.mu.Lock()
+	v.quietFrom = v.now()
+	v.mu.Unlock()
 	v.poke()
 }
 
@@ -259,7 +280,26 @@ func (v *Viewer) stateLocked(now time.Time) ViewerState {
 		return ViewerPaused
 	case v.late < 0:
 		return ViewerWaiting
-	case now.Sub(v.picAt) > poorStall, v.stats.LossPct >= poorLoss:
+	}
+	// Poor: the picture stalls, a keyframe is awaited for long, or loss that
+	// the repair could not fix goes on; entered and left with hysteresis.
+	stallFrom := v.picAt
+	if v.quietFrom.After(stallFrom) {
+		stallFrom = v.quietFrom
+	}
+	stall := now.Sub(stallFrom) > poorStall
+	cond, since := stall, stallFrom.Add(poorStall)
+	if !v.keySince.IsZero() && now.Sub(v.keySince) > poorKeyWait {
+		cond = true
+		if ks := v.keySince.Add(poorKeyWait); !stall || ks.Before(since) {
+			since = ks
+		}
+	}
+	if v.lossBad {
+		cond = true
+		since = time.Time{}
+	}
+	if v.poor.update(now, cond, since) {
 		return ViewerPoor
 	}
 	return ViewerLive
@@ -489,6 +529,16 @@ func (v *Viewer) refresh(now time.Time) {
 	}
 	v.stats.Frames, v.stats.KeyframeRequests, v.stats.DecodeErrors = v.frames, v.keyReqs, v.decErrs
 	v.stats.Repaired, v.stats.PacketsLost = st.Repaired, st.PacketsLost
+	if st.WaitingForKey {
+		if v.keySince.IsZero() {
+			v.keySince = now
+		}
+	} else {
+		v.keySince = time.Time{}
+	}
+	v.losses.add(lossSample{at: now, packets: st.Packets, lost: st.PacketsLost,
+		frames: st.FramesOut, fLost: st.FramesLost})
+	v.lossBad = v.losses.bad()
 	state := v.stateLocked(now)
 	changed := state != v.lastState
 	if changed {

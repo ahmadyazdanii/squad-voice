@@ -62,6 +62,7 @@ func (s *Server) relayVideo(sc *sess, h proto.VideoHeader, data []byte, now int6
 	st.put(h.Seq, p)
 	st.inBytes += len(p)
 	st.rollRate(now)
+	st.addPeak(now, len(p))
 	for v, w := range st.watchers {
 		if w.expire > now && n < len(targets) {
 			targets[n] = v
