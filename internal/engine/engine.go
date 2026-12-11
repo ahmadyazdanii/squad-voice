@@ -228,6 +228,16 @@ func (e *Engine) bindings() [hotkey.NumActions]hotkey.Binding {
 	}
 }
 
+func noiseMode(m config.NoiseMode) dsp.NoiseMode {
+	switch m {
+	case config.NoiseOff:
+		return dsp.NoiseOff
+	case config.NoiseStandard:
+		return dsp.NoiseStandard
+	}
+	return dsp.NoiseAI
+}
+
 // ApplyConfig makes the current settings effective. The capture thread picks
 // up the new snapshot at its next frame.
 func (e *Engine) ApplyConfig() {
@@ -237,7 +247,7 @@ func (e *Engine) ApplyConfig() {
 		gain = 20 * math.Log10(s.InputVolume)
 	}
 	e.capSet.Store(&capSettings{
-		gainDB: gain, ns: s.NoiseSuppress, agc: s.AutoGain,
+		gainDB: gain, noise: noiseMode(s.NoiseMode), agc: s.AutoGain,
 		ptt: s.GateMode == config.GatePTT, threshold: s.GateThresholdDB,
 		autoSens: s.AutoSensitivity, quality: codec.ParseQuality(s.VoiceQuality),
 	})

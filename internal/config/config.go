@@ -22,6 +22,30 @@ const (
 	GatePTT   = "ptt"
 )
 
+// NoiseMode is the noise suppression setting as stored in the file. Any JSON
+// value is accepted when reading; what is not a known mode reads as empty and
+// is replaced by a default (see Open and clamp).
+type NoiseMode string
+
+// Noise suppression modes.
+const (
+	NoiseOff      NoiseMode = "off"
+	NoiseStandard NoiseMode = "standard"
+	NoiseAI       NoiseMode = "ai"
+)
+
+// UnmarshalJSON never fails: a value that is not a string reads as "".
+func (m *NoiseMode) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) != nil {
+		s = ""
+	}
+	*m = NoiseMode(s)
+	return nil
+}
+
+func (m NoiseMode) valid() bool { return m == NoiseOff || m == NoiseStandard || m == NoiseAI }
+
 // Voice quality levels as stored in the file.
 const (
 	QualityLow    = "low"
@@ -66,9 +90,11 @@ type Settings struct {
 	// VoiceQuality is "low", "medium" or "high": what this user sends.
 	VoiceQuality string `json:"voiceQuality"`
 
-	NoiseSuppress bool `json:"noiseSuppression"`
-	AutoGain      bool `json:"autoGain"`
-	Sounds        bool `json:"sounds"`
+	// NoiseMode is "off", "standard" or "ai". Files from before it existed have
+	// the boolean noiseSuppression instead (see Open).
+	NoiseMode NoiseMode `json:"noiseMode"`
+	AutoGain  bool      `json:"autoGain"`
+	Sounds    bool      `json:"sounds"`
 
 	// KeepInTray keeps the app running in the notification area when the window
 	// is closed. TrayHintShown records that the one-time balloon was shown.
@@ -89,7 +115,7 @@ func Default() Settings {
 	return Settings{
 		InputVolume: 1, MasterVolume: 1,
 		GateMode: GateVoice, GateThresholdDB: -45, AutoSensitivity: true, VoiceQuality: QualityMedium,
-		NoiseSuppress: true, AutoGain: true, Sounds: true, KeepInTray: true,
+		NoiseMode: NoiseAI, AutoGain: true, Sounds: true, KeepInTray: true,
 		Port: DefaultPort,
 		Hotkeys: Hotkeys{
 			PTT: hotkey.DefaultPTT, Mute: hotkey.DefaultMute, Deafen: hotkey.DefaultDeafen,
@@ -116,6 +142,9 @@ func (s *Settings) clamp() {
 	clampF(&s.InputVolume, 0, 2, 1)
 	clampF(&s.MasterVolume, 0, 2, 1)
 	clampF(&s.GateThresholdDB, -80, -10, -45)
+	if !s.NoiseMode.valid() {
+		s.NoiseMode = NoiseAI
+	}
 	if s.GateMode != GatePTT {
 		s.GateMode = GateVoice
 	}
@@ -198,6 +227,7 @@ func Open(path string) *Store {
 		st.note = "Settings could not be read: " + err.Error()
 	default:
 		s := Default()
+		s.NoiseMode = "" // absent in the file means: decide from the old key
 		if err := json.Unmarshal(data, &s); err != nil {
 			_ = os.Remove(path + ".bak")
 			if rerr := os.Rename(path, path+".bak"); rerr != nil {
@@ -206,6 +236,7 @@ func Open(path string) *Store {
 				st.note = "Settings file was damaged. It was kept as config.json.bak and defaults are used."
 			}
 		} else {
+			s.NoiseMode = resolveNoiseMode(data, s.NoiseMode)
 			s.clamp()
 			st.s = s
 		}
@@ -332,3 +363,21 @@ func (st *Store) Close() error {
 
 // PortString is a helper for the UI.
 func (s Settings) PortString() string { return strconv.Itoa(s.Port) }
+
+// resolveNoiseMode settles the noise mode of a file just read. A valid
+// noiseMode wins. Otherwise the older boolean noiseSuppression decides: false
+// is off, true is ai. Without either (or with unusable values) it is ai.
+func resolveNoiseMode(data []byte, got NoiseMode) NoiseMode {
+	if got.valid() {
+		return got
+	}
+	var legacy struct {
+		NoiseSuppression *bool `json:"noiseSuppression"`
+	}
+	// The type of the old key may be wrong in a hand-edited file; then it is
+	// ignored.
+	if json.Unmarshal(data, &legacy) == nil && legacy.NoiseSuppression != nil && !*legacy.NoiseSuppression {
+		return NoiseOff
+	}
+	return NoiseAI
+}

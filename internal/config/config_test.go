@@ -12,7 +12,7 @@ import (
 func TestDefaultsWhenMissing(t *testing.T) {
 	st := Open(filepath.Join(t.TempDir(), "config.json"))
 	s := st.Get()
-	if s.Port != 7788 || s.GateThresholdDB != -45 || !s.NoiseSuppress || !s.Sounds || s.Hotkeys.PTT.Key != 5 {
+	if s.Port != 7788 || s.GateThresholdDB != -45 || s.NoiseMode != NoiseAI || !s.Sounds || s.Hotkeys.PTT.Key != 5 {
 		t.Fatalf("defaults: %+v", s)
 	}
 	if st.Note() != "" {
@@ -138,7 +138,7 @@ func TestFullRoundTripNonDefault(t *testing.T) {
 	st.Update(func(s *Settings) {
 		*s = Settings{
 			Name: "Zed", InputDevice: "in-1", OutputDevice: "out-2", InputVolume: 1.5, MasterVolume: 0.25,
-			GateMode: GatePTT, GateThresholdDB: -33, NoiseSuppress: false, AutoGain: false, Sounds: false,
+			GateMode: GatePTT, GateThresholdDB: -33, NoiseMode: NoiseOff, AutoGain: false, Sounds: false,
 			KeepInTray: false, TrayHintShown: true, Port: 4242, PublicAddr: "203.0.113.5:4242",
 			Hotkeys: Hotkeys{
 				PTT:    hotkey.Binding{Key: 0x11},
@@ -156,7 +156,7 @@ func TestFullRoundTripNonDefault(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round trip differs:\n got %+v\nwant %+v", got, want)
 	}
-	if got.NoiseSuppress || got.AutoGain || got.Sounds || got.KeepInTray || got.Hotkeys.Deafen.Key != 0 {
+	if got.NoiseMode != NoiseOff || got.AutoGain || got.Sounds || got.KeepInTray || got.Hotkeys.Deafen.Key != 0 {
 		t.Fatal("false values or unset hotkey were replaced by defaults")
 	}
 }
@@ -228,5 +228,43 @@ func TestVoiceQualityAndAutoSensitivityDefaults(t *testing.T) {
 	st.Update(func(s *Settings) { s.VoiceQuality = QualityHigh })
 	if st.Get().VoiceQuality != QualityHigh {
 		t.Error("Update lost the quality")
+	}
+}
+
+func TestNoiseModeMigration(t *testing.T) {
+	cases := []struct {
+		name, json string
+		want       NoiseMode
+	}{
+		{"missing", `{"name":"a"}`, NoiseAI},
+		{"old true", `{"noiseSuppression":true}`, NoiseAI},
+		{"old false", `{"noiseSuppression":false}`, NoiseOff},
+		{"old wrong type", `{"noiseSuppression":"no"}`, NoiseAI},
+		{"standard", `{"noiseMode":"standard","noiseSuppression":false}`, NoiseStandard},
+		{"off", `{"noiseMode":"off"}`, NoiseOff},
+		{"ai beats old false", `{"noiseMode":"ai","noiseSuppression":false}`, NoiseAI},
+		{"unknown value", `{"noiseMode":"turbo"}`, NoiseAI},
+		{"unknown with old false", `{"noiseMode":"turbo","noiseSuppression":false}`, NoiseOff},
+		{"number", `{"noiseMode":3}`, NoiseAI},
+		{"null", `{"noiseMode":null}`, NoiseAI},
+	}
+	for _, c := range cases {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(c.json), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st := Open(path)
+		if got := st.Get().NoiseMode; got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+		if st.Note() != "" {
+			t.Errorf("%s: unexpected note %q", c.name, st.Note())
+		}
+	}
+	// A value set at run time that is unknown is replaced.
+	st := Open("")
+	st.Update(func(s *Settings) { s.NoiseMode = "x" })
+	if st.Get().NoiseMode != NoiseAI {
+		t.Error("unknown mode not replaced")
 	}
 }

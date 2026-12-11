@@ -26,7 +26,8 @@ const speakingHold = 250 * time.Millisecond
 // touches them.
 type capSettings struct {
 	gainDB    float64
-	ns, agc   bool
+	noise     dsp.NoiseMode
+	agc       bool
 	ptt       bool
 	threshold float64
 	autoSens  bool
@@ -66,12 +67,17 @@ type captureState struct {
 	pkt         [codec.MaxPacketBytes]byte
 	pkt2        [codec.MaxPacketBytes]byte
 	zero        [frameSamples]float32
+	// ring keeps the last three processed frames: the gate can ask for up to
+	// two frames before the one it opens on (see dsp.Gate.LookBack).
+	ring    [3][frameSamples]float32
+	ringPos int
+	histN   int // valid frames before the current one, at most 2
 }
 
 func (c *captureState) apply(s *capSettings) {
 	c.applied = s
 	c.chain.InputGainDB = s.gainDB
-	c.chain.NoiseSuppress = s.ns
+	c.chain.Noise = s.noise
 	c.chain.AutoGain = s.agc
 	c.gainLin = dsp.DBToLinear(s.gainDB)
 	if s.ptt {
@@ -151,15 +157,27 @@ func (e *Engine) onCapture(frame []float32) {
 			e.sendLast(sess)
 		}
 		c.talking = false
+		c.histN = 0
 		c.chain.Gate.Reset()
 		e.selfTalking.Store(false)
 		return
 	}
 
 	send, last := c.chain.Process(frame, e.ptt.Load())
+	pos := c.ringPos
+	copy(c.ring[pos][:], frame)
+	c.ringPos = (pos + 1) % len(c.ring)
+	lb := 0
+	if send {
+		lb = min(c.chain.LookBack(), c.histN)
+	}
+	c.histN = min(c.histN+1, 2)
 	e.storeLevel(c.chain.LevelDB)
 	e.thrBits.Store(f64bits(c.chain.ThresholdDB))
 	if micTest && send {
+		for k := lb; k >= 1; k-- {
+			e.loop.write(c.throughCodec(c.ring[(pos+len(c.ring)-k)%len(c.ring)][:]))
+		}
 		e.loop.write(c.throughCodec(frame))
 	}
 	if !send {
@@ -185,6 +203,14 @@ func (e *Engine) onCapture(frame []float32) {
 		c.talking = true
 	}
 	_ = c.enc.Apply(c.applied.quality.Settings(fecOn, fecHint))
+	for k := lb; k >= 1; k-- {
+		// Frames the voice check held back, sent first so speech is not cut.
+		if n, err := c.enc.Encode(c.ring[(pos+len(c.ring)-k)%len(c.ring)][:], c.pkt[:]); err == nil {
+			if sess.SendVoice(c.seq, 0, c.pkt[:n]) == nil {
+				c.seq++
+			}
+		}
+	}
 	n, err := c.enc.Encode(frame, c.pkt[:])
 	if err == nil {
 		var flags byte

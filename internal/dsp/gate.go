@@ -36,6 +36,11 @@ type Gate struct {
 	open      bool
 	hanging   bool
 	remaining float64 // ms of hang/release left
+
+	// Voice check (see UpdateVoice).
+	above     int     // consecutive frames above the threshold while closed
+	prevVoice float64 // voice probability of the previous frame
+	lookback  int
 	// LastHang is the hang time (ms) chosen for the most recent hang, for tests and UI.
 	LastHang float64
 }
@@ -68,7 +73,10 @@ func (g *Gate) SetMode(m GateMode) {
 }
 
 // Reset closes the gate immediately.
-func (g *Gate) Reset() { g.open, g.hanging, g.remaining = false, false, 0 }
+func (g *Gate) Reset() {
+	g.open, g.hanging, g.remaining = false, false, 0
+	g.above, g.prevVoice, g.lookback = 0, 0, 0
+}
 
 // Open reports whether a talkspurt is in progress.
 func (g *Gate) Open() bool { return g.open }
@@ -78,6 +86,39 @@ func (g *Gate) Open() bool { return g.open }
 // this frame is to be encoded and sent; last is true for the final frame of the
 // talkspurt (always with send).
 func (g *Gate) Update(levelDB float64, held bool) (send, last bool) {
+	return g.UpdateVoice(levelDB, held, -1)
+}
+
+// Voice check of the AI noise suppressor. A closed voice-activation gate opens
+// when the level is above the threshold and the voice probability of this or
+// the previous frame reached voiceOpenProb, so key clicks and bumps do not
+// open it. The first frames of speech can have a low probability, so up to
+// voiceLookback frames that were above the threshold are reported by
+// LookBack for sending ahead of the current one; speech is then cut by at most
+// one frame as long as the probability rises within three frames. Sound above
+// the threshold for voiceSustainFrames in a row opens the gate regardless
+// (loud laughing, singing, shouting).
+const (
+	voiceOpenProb      = 0.5
+	voiceLookback      = 2
+	voiceSustainFrames = 8
+)
+
+// LookBack returns how many frames before the current one (0 to 2) were above
+// the threshold but held back by the voice check; set when the last Update
+// opened the gate.
+func (g *Gate) LookBack() int { return g.lookback }
+
+// UpdateVoice is Update with the voice probability (0 to 1) of the frame; a
+// negative or NaN value means unknown and the level alone decides. The
+// probability only matters for a closed voice-activation gate.
+func (g *Gate) UpdateVoice(levelDB float64, held bool, voice float64) (send, last bool) {
+	if !(voice >= 0) {
+		voice = -1
+	}
+	prev := g.prevVoice
+	g.prevVoice = voice
+	g.lookback = 0
 	var active bool
 	if g.mode == GatePTT {
 		active = held
@@ -85,6 +126,19 @@ func (g *Gate) Update(levelDB float64, held bool) (send, last bool) {
 		active = levelDB > g.threshold-gateHystDB
 	} else {
 		active = levelDB > g.threshold
+		switch {
+		case !active || voice < 0:
+			g.above = 0
+		default:
+			g.above++
+			if voice < voiceOpenProb && prev < voiceOpenProb && g.above < voiceSustainFrames {
+				return false, false
+			}
+			g.lookback = min(g.above-1, voiceLookback)
+		}
+	}
+	if active {
+		g.above = 0
 	}
 
 	if active {

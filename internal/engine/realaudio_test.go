@@ -31,7 +31,7 @@ func TestRealAudioMeasurement(t *testing.T) {
 		t.Skip("set SQUADVOICE_AUDIO=1 to run")
 	}
 	host := newNodeWith(t, "Host", func(s *config.Settings) {
-		s.NoiseSuppress, s.AutoGain = true, true
+		s.NoiseMode, s.AutoGain = config.NoiseAI, true
 		s.MasterVolume = 0
 		s.GateThresholdDB = -80
 	}, true)

@@ -51,6 +51,8 @@ Use only the libraries listed in [01-architecture.md](01-architecture.md):
 - `github.com/huin/goupnp` (UPnP)
 - Windows DPAPI (`CryptProtectData`) for the identity file
 
+RNNoise v0.1.1 is not an external module. It is ported in-tree as `internal/rnnoise` (pure Go, weights embedded, no cgo), so do not add it to `go.mod`.
+
 ## 6.6 Conventions
 
 - All code comments are written in **English**.
