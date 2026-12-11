@@ -1,5 +1,6 @@
 // Package codec is a thin wrapper over gopus configured for SquadVoice voice:
-// 48 kHz mono, 20 ms frames, VoIP, 40 kbps CBR, in-band FEC.
+// 48 kHz mono, 20 ms frames, VoIP, CBR. The bitrate follows the user's voice
+// quality setting, and in-band FEC is switched on only while there is loss.
 package codec
 
 import (
@@ -12,9 +13,10 @@ import (
 const (
 	SampleRate   = 48000
 	FrameSamples = 960 // 20 ms at 48 kHz, mono
-	Bitrate      = 40000
-	// PacketBytes is the size of every CBR packet (40 kbps * 20 ms / 8).
-	PacketBytes = 100
+	// LegacyBitrate and LegacyPacketBytes are what v1.0.0 sent: 40 kbps CBR,
+	// 100 bytes per frame, always with FEC. Receivers must keep accepting it.
+	LegacyBitrate     = 40000
+	LegacyPacketBytes = 100
 	// MaxPacketBytes is the minimum dst size callers should provide to Encode.
 	MaxPacketBytes = 400
 )
@@ -25,11 +27,96 @@ var (
 	ErrEncoder   = errors.New("codec: encoder failure")
 )
 
+// Quality is the user's voice quality setting. It sets the CBR bitrate of what
+// this user sends. The zero value is Medium.
+type Quality int
+
+// Qualities.
+const (
+	QualityMedium Quality = iota
+	QualityLow
+	QualityHigh
+)
+
+// ParseQuality maps the stored name to a Quality; anything unknown is Medium.
+func ParseQuality(s string) Quality {
+	switch s {
+	case "low":
+		return QualityLow
+	case "high":
+		return QualityHigh
+	}
+	return QualityMedium
+}
+
+func (q Quality) String() string {
+	switch q {
+	case QualityLow:
+		return "low"
+	case QualityHigh:
+		return "high"
+	}
+	return "medium"
+}
+
+// Bitrate returns the CBR bitrate in bit/s. While FEC is on the rate is
+// higher, because the redundancy takes its share out of the packet.
+func (q Quality) Bitrate(fec bool) int {
+	switch q {
+	case QualityLow:
+		if fec {
+			return fecRateLow
+		}
+		return 20000
+	case QualityHigh:
+		return 40000
+	}
+	if fec {
+		return fecRateMedium
+	}
+	return 28000
+}
+
+// Rates used while FEC is on (high keeps 40 kbps).
+const (
+	fecRateLow    = 24000
+	fecRateMedium = 32000
+)
+
+// minLBRRHint is the lowest packet-loss hint given to the encoder while FEC is on.
+// Measured on speech: at a hint of 5 libopus (as ported in gopus) picks a mode
+// whose packets carry no FEC at 24 and 28 kbps, and FEC in only 89% of the
+// active frames at 32 kbps; from 6 on, 99% carry it at every rate.
+const minLBRRHint = 6
+
+// PacketSize is the size in bytes of every CBR packet at the given bitrate
+// (bitrate * 20 ms / 8).
+func PacketSize(bitrate int) int { return bitrate / 400 }
+
+// Settings are the encoder parameters that change while running.
+type Settings struct {
+	Bitrate int  // bit/s, CBR
+	FEC     bool // in-band FEC (LBRR)
+	LossPct int  // expected packet loss hint, 0..100; only used with FEC
+	// Complexity 0..10; 0 means 10.
+	Complexity int
+}
+
+// Settings returns the encoder settings for q at complexity 10.
+func (q Quality) Settings(fec bool, lossPct int) Settings {
+	if !fec {
+		lossPct = 0
+	}
+	return Settings{Bitrate: q.Bitrate(fec), FEC: fec, LossPct: lossPct, Complexity: 10}
+}
+
 // Encoder is not safe for concurrent use.
 type Encoder struct {
 	enc *gopus.Encoder
+	cur Settings
 }
 
+// NewEncoder returns an encoder at the medium quality, FEC off, complexity 10.
 func NewEncoder() (*Encoder, error) {
 	e, err := gopus.NewEncoder(gopus.EncoderConfig{
 		SampleRate:  SampleRate,
@@ -42,26 +129,64 @@ func NewEncoder() (*Encoder, error) {
 	if err := e.SetFrameSize(FrameSamples); err != nil {
 		return nil, err
 	}
-	if err := e.SetBitrate(Bitrate); err != nil {
-		return nil, err
-	}
 	if err := e.SetBitrateMode(gopus.BitrateModeCBR); err != nil {
-		return nil, err
-	}
-	if err := e.SetComplexity(5); err != nil {
-		return nil, err
-	}
-	if err := e.SetInBandFEC(gopus.InBandFECEnabled); err != nil {
-		return nil, err
-	}
-	if err := e.SetPacketLoss(10); err != nil {
 		return nil, err
 	}
 	if err := e.SetSignal(gopus.SignalVoice); err != nil {
 		return nil, err
 	}
-	return &Encoder{enc: e}, nil
+	enc := &Encoder{enc: e, cur: Settings{Bitrate: -1, LossPct: -1, Complexity: -1}}
+	if err := enc.Apply(QualityMedium.Settings(false, 0)); err != nil {
+		return nil, err
+	}
+	return enc, nil
 }
+
+// Apply changes the encoder settings. Only fields that differ from the current
+// ones are touched, so calling it every frame is cheap. It does not allocate.
+func (e *Encoder) Apply(s Settings) error {
+	if s.Complexity == 0 {
+		s.Complexity = 10
+	}
+	if !s.FEC {
+		s.LossPct = 0
+	}
+	if s.FEC && s.LossPct < minLBRRHint {
+		s.LossPct = minLBRRHint
+	}
+	if s.Bitrate != e.cur.Bitrate {
+		if err := e.enc.SetBitrate(s.Bitrate); err != nil {
+			return err
+		}
+		e.cur.Bitrate = s.Bitrate
+	}
+	if s.Complexity != e.cur.Complexity {
+		if err := e.enc.SetComplexity(s.Complexity); err != nil {
+			return err
+		}
+		e.cur.Complexity = s.Complexity
+	}
+	if s.FEC != e.cur.FEC || e.cur.LossPct < 0 {
+		mode := gopus.InBandFECDisabled
+		if s.FEC {
+			mode = gopus.InBandFECEnabled
+		}
+		if err := e.enc.SetInBandFEC(mode); err != nil {
+			return err
+		}
+		e.cur.FEC = s.FEC
+	}
+	if s.LossPct != e.cur.LossPct {
+		if err := e.enc.SetPacketLoss(s.LossPct); err != nil {
+			return err
+		}
+		e.cur.LossPct = s.LossPct
+	}
+	return nil
+}
+
+// Current returns the settings in effect.
+func (e *Encoder) Current() Settings { return e.cur }
 
 // Encode encodes one 960-sample frame into dst and returns the packet length.
 // dst should be at least MaxPacketBytes long. It does not allocate.

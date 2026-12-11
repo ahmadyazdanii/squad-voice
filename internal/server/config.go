@@ -9,6 +9,7 @@ import (
 
 	"squadvoice/internal/members"
 	"squadvoice/internal/proto"
+	"squadvoice/internal/udpsock"
 )
 
 // Limits from the protocol specification.
@@ -31,9 +32,17 @@ type Timings struct {
 	UnconfirmedTTL time.Duration // default 5s
 	SilenceTimeout time.Duration // default 10s
 	WaitingTimeout time.Duration // default 2m
-	RosterInterval time.Duration // default 1s
-	StatusInterval time.Duration // default 1s
-	Tick           time.Duration // maintenance period, default 100ms
+	// RosterInterval is how often the roster is sent when nothing changed
+	// (default 5s). A change of shape (join, leave, name, mute, deafen,
+	// server-mute, host flag) is sent at once; a change of only ping or loss
+	// values waits RosterChangeInterval (default 3s, at most RosterInterval).
+	// RosterRepeat is when a roster sent at once is repeated one more time in
+	// case it was lost (default 1s, at most RosterInterval).
+	RosterInterval       time.Duration
+	RosterChangeInterval time.Duration
+	RosterRepeat         time.Duration
+	StatusInterval       time.Duration // default 1s
+	Tick                 time.Duration // maintenance period, default 100ms
 }
 
 func (t *Timings) fill() {
@@ -45,7 +54,9 @@ func (t *Timings) fill() {
 	def(&t.UnconfirmedTTL, 5*time.Second)
 	def(&t.SilenceTimeout, 10*time.Second)
 	def(&t.WaitingTimeout, 2*time.Minute)
-	def(&t.RosterInterval, time.Second)
+	def(&t.RosterInterval, 5*time.Second)
+	def(&t.RosterChangeInterval, min(3*time.Second, t.RosterInterval))
+	def(&t.RosterRepeat, min(time.Second, t.RosterInterval))
 	def(&t.StatusInterval, time.Second)
 	def(&t.Tick, 100*time.Millisecond)
 }
@@ -88,4 +99,7 @@ type Config struct {
 	// any state change visible to the UI. Calls are coalesced.
 	OnChange func()
 	Logger   *slog.Logger
+	// Meter, if set, counts the bytes the server sends and receives on the
+	// network (loopback excluded).
+	Meter *udpsock.Meter
 }

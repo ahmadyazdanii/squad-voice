@@ -63,10 +63,11 @@ Measured on an i7-13620H:
 
 ## 1.6 Bandwidth
 
-- Voice stream: 40 kbps Opus CBR, 50 packets/s, about 64 kbit/s on the wire per active stream.
+- Voice stream: Opus CBR at the selected voice quality (Low 20 kbps, Medium 28 kbps by default, High 40 kbps), 50 packets/s.
+- Approximate network use per active stream while talking: 43 kbit/s (Low), 51 kbit/s (Medium), 63 kbit/s (High).
 - Silent users send only pings.
-- Host upload = active speakers x (users - 1) x 64 kbit/s.
-- Example: 8 users, 2 speaking: 2 x 7 x 64 kbit/s = 0.9 Mbit/s.
+- Host upload = active speakers x (users - 1) x per-stream rate (51 kbit/s at Medium).
+- Example: 8 users, 2 speaking, Medium: 2 x 7 x 51 kbit/s = 0.7 Mbit/s.
 
 ## 1.7 Threading and buffers
 

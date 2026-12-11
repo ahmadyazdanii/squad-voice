@@ -7,11 +7,31 @@ import (
 	"squadvoice/internal/proto"
 )
 
+// rosterState is the maintenance goroutine's view of what clients last got.
+type rosterState struct {
+	entries  []proto.RosterEntry
+	full     []byte // roster as it would be sent now
+	shape    []byte // the same with ping and loss zeroed
+	sentFull []byte
+	sentShp  []byte
+	last     time.Time // when a roster was last sent
+	repeatAt time.Time // when to repeat the last one once, in case it was lost
+	due      bool      // a forced send is waiting for minRosterGap
+}
+
+// maintain runs the periodic work. Rosters go out
+//   - at once (within minRosterGap) when the roster changed shape: someone
+//     joined, left, changed name, muted, deafened, was server-muted, or the
+//     host flag moved, or when something asked for it (kickMaintenance);
+//   - once more RosterRepeat later, so one lost datagram does not leave a new
+//     user without the list until the next periodic one;
+//   - every RosterChangeInterval if only ping or loss values changed;
+//   - every RosterInterval if nothing changed.
 func (s *Server) maintain() {
 	t := time.NewTicker(s.tm.Tick)
 	defer t.Stop()
-	var lastRoster, lastStatus time.Time
-	rosterDue := false
+	var lastStatus time.Time
+	var rs rosterState
 	for {
 		forced := false
 		select {
@@ -23,19 +43,41 @@ func (s *Server) maintain() {
 		}
 		now := time.Now()
 		s.expire(now)
-		rosterDue = rosterDue || forced
-		since := now.Sub(lastRoster)
-		// Forced sends are coalesced to one per minRosterGap; the pending
-		// flag guarantees the last change is still sent.
-		if (rosterDue && since >= minRosterGap) || since >= s.tm.RosterInterval {
-			s.sendRoster()
-			lastRoster, rosterDue = now, false
-		}
+		s.sendRosterIfDue(&rs, now, forced)
 		if now.Sub(lastStatus) >= s.tm.StatusInterval {
 			s.sendWaitingStatus()
 			s.lim.prune(now)
 			lastStatus = now
 		}
+	}
+}
+
+func (s *Server) sendRosterIfDue(rs *rosterState, now time.Time, forced bool) {
+	s.buildRoster(rs)
+	since := now.Sub(rs.last)
+	shapeChanged := !bytes.Equal(rs.shape, rs.sentShp)
+	valuesChanged := !bytes.Equal(rs.full, rs.sentFull)
+	rs.due = rs.due || forced || shapeChanged
+	send, forcedSend := false, false
+	switch {
+	case rs.due && since >= minRosterGap:
+		// Forced sends are coalesced to one per minRosterGap; the pending
+		// flag guarantees the last change is still sent.
+		send, forcedSend = true, true
+	case !rs.repeatAt.IsZero() && !now.Before(rs.repeatAt) && since >= minRosterGap:
+		send = true
+	case valuesChanged && since >= s.tm.RosterChangeInterval:
+		send = true
+	case since >= s.tm.RosterInterval:
+		send = true
+	}
+	if !send {
+		return
+	}
+	s.sendRoster(rs)
+	rs.last, rs.due, rs.repeatAt = now, false, time.Time{}
+	if forcedSend {
+		rs.repeatAt = now.Add(s.tm.RosterRepeat)
 	}
 }
 
@@ -85,13 +127,12 @@ func (s *Server) sendWaitingStatus() {
 	}
 }
 
-// sendRoster sends the full snapshot to every admitted user. The revision
-// advances only when the content changes.
-func (s *Server) sendRoster() {
-	s.rosterSends.Add(1)
-	s.mu.Lock()
+// buildRoster renders the current roster into rs.full, and the same without
+// the ping and loss values into rs.shape.
+func (s *Server) buildRoster(rs *rosterState) {
+	s.mu.RLock()
 	room := *s.room.Load()
-	entries := make([]proto.RosterEntry, 0, len(room))
+	rs.entries = rs.entries[:0]
 	for _, sc := range room {
 		var f byte
 		if sc.muted.Load() {
@@ -106,21 +147,33 @@ func (s *Server) sendRoster() {
 		if s.isHostKey(sc.key) {
 			f |= proto.FlagHost
 		}
-		entries = append(entries, proto.RosterEntry{
+		rs.entries = append(rs.entries, proto.RosterEntry{
 			ID: sc.uid, Flags: f, Ping: uint16(min(sc.rttMs.Load(), 65535)),
 			Loss: uint8(min(sc.lossPct.Load(), 100)), Name: sc.name,
 		})
 	}
-	body := proto.AppendRoster(nil, 0, entries)
-	if !bytes.Equal(body[5:], s.rosterBody) {
+	s.mu.RUnlock()
+	rs.full = proto.AppendRoster(rs.full[:0], 0, rs.entries)
+	for i := range rs.entries {
+		rs.entries[i].Ping, rs.entries[i].Loss = 0, 0
+	}
+	rs.shape = proto.AppendRoster(rs.shape[:0], 0, rs.entries)
+}
+
+// sendRoster sends the snapshot built by buildRoster to every admitted user.
+// The revision advances only when the content differs from the last one sent.
+func (s *Server) sendRoster(rs *rosterState) {
+	s.rosterSends.Add(1)
+	if !bytes.Equal(rs.full, rs.sentFull) {
 		s.rosterRev++
-		s.rosterBody = append(s.rosterBody[:0], body[5:]...)
 		s.notify()
 	}
+	rs.sentFull = append(rs.sentFull[:0], rs.full...)
+	rs.sentShp = append(rs.sentShp[:0], rs.shape...)
 	rev := s.rosterRev
-	s.mu.Unlock()
+	body := append([]byte(nil), rs.full...)
 	body[1], body[2], body[3], body[4] = byte(rev>>24), byte(rev>>16), byte(rev>>8), byte(rev)
-	for _, sc := range room {
+	for _, sc := range *s.room.Load() {
 		s.sendPayload(sc, body)
 	}
 }

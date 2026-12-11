@@ -195,3 +195,38 @@ func TestFailedSaveIsRetriedAndReported(t *testing.T) {
 		t.Fatalf("not saved after recovery: %q", st.SaveError())
 	}
 }
+
+func TestVoiceQualityAndAutoSensitivityDefaults(t *testing.T) {
+	d := Default()
+	if d.VoiceQuality != QualityMedium || !d.AutoSensitivity {
+		t.Fatalf("defaults: %q %v", d.VoiceQuality, d.AutoSensitivity)
+	}
+	dir := t.TempDir()
+	write := func(body string) Settings {
+		p := filepath.Join(dir, "c.json")
+		os.WriteFile(p, []byte(body), 0o600)
+		return Open(p).Get()
+	}
+	// A file from v1.0.0 has neither key.
+	if s := write(`{"name":"Ali","gateThresholdDb":-40}`); s.VoiceQuality != QualityMedium || !s.AutoSensitivity || s.GateThresholdDB != -40 {
+		t.Fatalf("old file: %q %v %v", s.VoiceQuality, s.AutoSensitivity, s.GateThresholdDB)
+	}
+	for in, want := range map[string]string{"low": "low", "high": "high", "medium": "medium", "": "medium", "ultra": "medium", "LOW": "medium"} {
+		if s := write(`{"voiceQuality":"` + in + `"}`); s.VoiceQuality != want {
+			t.Errorf("voiceQuality %q -> %q, want %q", in, s.VoiceQuality, want)
+		}
+	}
+	if s := write(`{"autoSensitivity":false}`); s.AutoSensitivity {
+		t.Error("explicit false was overridden")
+	}
+	// Updates are normalized too.
+	st := Open("")
+	st.Update(func(s *Settings) { s.VoiceQuality = "nonsense" })
+	if st.Get().VoiceQuality != QualityMedium {
+		t.Error("Update kept an unknown quality")
+	}
+	st.Update(func(s *Settings) { s.VoiceQuality = QualityHigh })
+	if st.Get().VoiceQuality != QualityHigh {
+		t.Error("Update lost the quality")
+	}
+}

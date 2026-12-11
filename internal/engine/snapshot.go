@@ -51,6 +51,14 @@ type HostView struct {
 	Network server.NetworkStatus
 }
 
+// DataView is the network use of the session since it began: UDP payload plus
+// IP and UDP headers, loopback (the host's own client) excluded. The rates
+// are averages over about 2 s.
+type DataView struct {
+	UpKbps, DownKbps   float64
+	UpBytes, DownBytes uint64
+}
+
 // Snapshot is a consistent view for the UI.
 type Snapshot struct {
 	Phase      Phase
@@ -73,6 +81,12 @@ type Snapshot struct {
 	MicLevelDB   float64
 	MicPeakDB    float64
 	AudioError   string
+	// ThresholdDB is the voice-activation threshold in effect, in dBFS: the live
+	// automatic one, or the manual one.
+	ThresholdDB float64
+
+	// Data is set while in a room.
+	Data DataView
 
 	Host *HostView
 }
@@ -120,12 +134,17 @@ func (e *Engine) Snapshot() Snapshot {
 		s.MicLevelDB, s.MicPeakDB = dsp.FloorDB, dsp.FloorDB
 	}
 	s.AudioError = e.audioError()
+	s.ThresholdDB = bitsf64(e.thrBits.Load())
 
 	if sess == nil {
 		return s
 	}
 	st := sess.Status()
 	s.Hosting = srv != nil
+	if meter := e.meter.Load(); meter != nil {
+		s.Data.UpKbps, s.Data.DownKbps = meter.Rates(time.Now())
+		s.Data.UpBytes, s.Data.DownBytes = meter.Totals()
+	}
 	s.SafetyCode = st.SafetyCode
 	switch st.State {
 	case client.StateConnecting:
@@ -220,6 +239,16 @@ func (e *Engine) Activity() uint64 {
 	if e.meterDetail.Load() {
 		q := func(db float64) uint64 { return uint64(meterPos(db) * 80) }
 		sig += q(level)<<1 + q(bitsf64(e.peakBits.Load()))<<9
+		if e.autoSens.Load() {
+			sig += q(bitsf64(e.thrBits.Load())) << 22 // the live marker moves
+		}
+		if m := e.meter.Load(); m != nil {
+			// What the settings screen shows: rates in whole kbit/s, total in 0.1 MB.
+			up, down := m.Rates(time.Now())
+			tu, td := m.Totals()
+			d := uint64(math.Round(up))&0xfff | (uint64(math.Round(down))&0xfff)<<12 | ((tu+td)/100_000)<<24
+			sig = sig*1000003 + d
+		}
 	} else {
 		sig += uint64(math.Min(1, math.Max(0, (level+60)/50))*48) << 1
 	}

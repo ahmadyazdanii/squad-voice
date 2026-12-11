@@ -102,6 +102,7 @@ type Server struct {
 	cfg     Config
 	log     *slog.Logger
 	mac1    [32]byte
+	meter   *udpsock.Meter
 	members *members.Store
 	invites *invite.Manager
 	tm      Timings
@@ -136,7 +137,6 @@ type Server struct {
 	mutedKeys   map[[32]byte]struct{} // server-mute outlives reconnects
 	rosterSends atomic.Uint64
 	rosterRev   uint32
-	rosterBody  []byte
 
 	netMu  sync.Mutex
 	netSt  NetworkStatus
@@ -174,6 +174,7 @@ func Start(cfg Config) (*Server, error) {
 		cfg:         cfg,
 		log:         cfg.Logger,
 		mac1:        proto.MAC1Key(cfg.Identity.Public),
+		meter:       cfg.Meter,
 		members:     cfg.Members,
 		invites:     invite.NewManager(cfg.Clock),
 		tm:          cfg.Timings,
@@ -218,6 +219,9 @@ func Start(cfg Config) (*Server, error) {
 	}
 	s.stun = nat.NewSTUN(func(to netip.AddrPort, b []byte) error {
 		_, err := c4.WriteToUDPAddrPort(b, to)
+		if err == nil {
+			s.meter.Sent(to.Addr(), len(b))
+		}
 		return err
 	})
 
@@ -330,7 +334,9 @@ func (s *Server) sendPayload(sc *sess, payload []byte) {
 	bp := bufPool.Get().(*[]byte)
 	dg, err := sc.ps.AppendData((*bp)[:0], payload)
 	if err == nil {
-		_, _ = ep.conn.WriteToUDPAddrPort(dg, ep.addr)
+		if _, err := ep.conn.WriteToUDPAddrPort(dg, ep.addr); err == nil {
+			s.meter.Sent(ep.addr.Addr(), len(dg))
+		}
 	}
 	bufPool.Put(bp)
 }

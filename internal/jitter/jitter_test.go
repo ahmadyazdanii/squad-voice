@@ -382,27 +382,106 @@ func TestClockDrift(t *testing.T) {
 	}
 }
 
+// TestEndToEndRealCodecTenPercentLoss sends speech through the real encoder at
+// every quality, with FEC on as the adaptive controller sets it under loss,
+// drops 10% of the packets at random, and checks that the jitter buffer
+// rebuilds the lost frames from the following packet's in-band FEC.
 func TestEndToEndRealCodecTenPercentLoss(t *testing.T) {
-	enc, err := codec.NewEncoder()
-	if err != nil {
-		t.Fatal(err)
+	type level struct {
+		name string
+		set  codec.Settings
 	}
+	levels := []level{
+		{"low", codec.QualityLow.Settings(true, 10)},
+		{"medium", codec.QualityMedium.Settings(true, 10)},
+		{"high", codec.QualityHigh.Settings(true, 10)},
+		{"low, hint 5", codec.QualityLow.Settings(true, 5)},
+		{"medium, hint 5", codec.QualityMedium.Settings(true, 5)},
+		{"v1.0.0 sender", codec.Settings{Bitrate: codec.LegacyBitrate, FEC: true, LossPct: 10, Complexity: 5}},
+	}
+	for _, lv := range levels {
+		t.Run(lv.name, func(t *testing.T) {
+			enc, err := codec.NewEncoder()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := enc.Apply(lv.set); err != nil {
+				t.Fatal(err)
+			}
+			dec, _ := codec.NewDecoder()
+			b := New(dec)
+			const n = 1000
+			r := rand.New(rand.NewSource(3))
+			sig := speechLike(n*FrameSamples, 5)
+			pcm := make([]float32, FrameSamples)
+			buf := make([]byte, codec.MaxPacketBytes)
+			var ps []pkt
+			dropped := make([]bool, n)
+			withLBRR, lost, recoverable := 0, 0, 0
+			for i := 0; i < n; i++ {
+				copy(pcm, sig[i*FrameSamples:(i+1)*FrameSamples])
+				m, err := enc.Encode(pcm, buf)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if m != codec.PacketSize(lv.set.Bitrate) {
+					t.Fatalf("packet %d is %d bytes", i, m)
+				}
+				if codec.HasFEC(buf[:m]) {
+					withLBRR++
+				}
+				if r.Intn(10) == 0 && i > 2 && i < n-1 {
+					dropped[i] = true
+					lost++
+					continue
+				}
+				var f byte
+				if i == n-1 {
+					f = FlagLast
+				}
+				ps = append(ps, pkt{seq: uint16(i), flags: f, arrive: time.Duration(i)*20*time.Millisecond + time.Duration(r.Intn(10))*time.Millisecond, data: append([]byte(nil), buf[:m]...)})
+			}
+			for i := 1; i < n-1; i++ {
+				if dropped[i] && !dropped[i+1] {
+					recoverable++ // the next packet is there to carry its FEC
+				}
+			}
+			rs := run(b, ps, 60*time.Millisecond, n+30)
+			st := b.Stats()
+			t.Logf("%d bit/s: LBRR in %d/%d packets; lost %d (%d recoverable): recovered %d, concealed %d", lv.set.Bitrate, withLBRR, n, lost, recoverable, st.Recovered, st.Concealed)
+			if st.DecodeErrors != 0 {
+				t.Errorf("decode errors %d", st.DecodeErrors)
+			}
+			if int(st.Played+st.Recovered+st.Concealed) < n-5 {
+				t.Errorf("output frames %d of %d", st.Played+st.Recovered+st.Concealed, n)
+			}
+			if st.Recovered < uint64(recoverable)*9/10 {
+				t.Errorf("FEC recovered only %d of %d recoverable losses", st.Recovered, recoverable)
+			}
+			var e float64
+			for _, o := range rs {
+				e += float64(o.val * o.val)
+			}
+			if e == 0 {
+				t.Error("silent output")
+			}
+		})
+	}
+}
+
+// Without FEC (no loss reported) nothing is recovered, and the buffer conceals.
+func TestRealCodecWithoutFECConceals(t *testing.T) {
+	enc, _ := codec.NewEncoder() // default: medium, FEC off
 	dec, _ := codec.NewDecoder()
 	b := New(dec)
-	const n = 1000
-	r := rand.New(rand.NewSource(3))
-	sig := speechLike(n*FrameSamples, 5)
-	pcm := make([]float32, FrameSamples)
+	const n = 400
+	sig := speechLike(n*FrameSamples, 6)
 	buf := make([]byte, codec.MaxPacketBytes)
 	var ps []pkt
 	lost := 0
 	for i := 0; i < n; i++ {
-		copy(pcm, sig[i*FrameSamples:(i+1)*FrameSamples])
-		m, err := enc.Encode(pcm, buf)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if r.Intn(10) == 0 && i > 2 && i < n-1 {
+		m, _ := enc.Encode(sig[i*FrameSamples:(i+1)*FrameSamples], buf)
+		if i%10 == 5 {
 			lost++
 			continue
 		}
@@ -410,26 +489,12 @@ func TestEndToEndRealCodecTenPercentLoss(t *testing.T) {
 		if i == n-1 {
 			f = FlagLast
 		}
-		ps = append(ps, pkt{seq: uint16(i), flags: f, arrive: time.Duration(i)*20*time.Millisecond + time.Duration(r.Intn(10))*time.Millisecond, data: append([]byte(nil), buf[:m]...)})
+		ps = append(ps, pkt{seq: uint16(i), flags: f, arrive: time.Duration(i) * 20 * time.Millisecond, data: append([]byte(nil), buf[:m]...)})
 	}
-	rs := run(b, ps, 60*time.Millisecond, n+30)
+	run(b, ps, 60*time.Millisecond, n+30)
 	st := b.Stats()
-	t.Logf("lost %d: %+v", lost, st)
-	if st.DecodeErrors != 0 {
-		t.Errorf("decode errors %d", st.DecodeErrors)
-	}
-	if int(st.Played+st.Recovered+st.Concealed) < n-5 {
-		t.Errorf("output frames %d of %d", st.Played+st.Recovered+st.Concealed, n)
-	}
-	if st.Recovered < uint64(lost)/2 {
-		t.Errorf("FEC recovered only %d of %d", st.Recovered, lost)
-	}
-	var e float64
-	for _, o := range rs {
-		e += float64(o.val * o.val)
-	}
-	if e == 0 {
-		t.Error("silent output")
+	if st.Recovered != 0 || st.Concealed < uint64(lost)-2 || st.DecodeErrors != 0 {
+		t.Fatalf("lost %d: %+v", lost, st)
 	}
 }
 

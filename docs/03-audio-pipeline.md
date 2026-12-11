@@ -9,10 +9,11 @@
 ## 3.2 Codec
 
 - Opus, VoIP application
-- **40 kbps CBR** (100-byte packets per 20 ms frame). CBR is used so packet sizes do not reveal speech patterns (RFC 6562).
-- Complexity 5
-- In-band FEC: on
-- Expected packet loss setting: 10%
+- **Opus CBR** at the selected voice quality: Low 20 kbps, Medium 28 kbps (default), High 40 kbps. Packets are 50, 70 or 100 bytes per 20 ms frame. CBR is used so packet sizes do not reveal speech patterns (RFC 6562).
+- Complexity 10.
+- In-band FEC is adaptive. It is off while no user reports packet loss. It turns on when another user reports at least 2% received loss, and then the bitrate is 24, 32 or 40 kbps for Low, Medium or High. It turns off again after 30 s below 1% loss.
+- Loss hint: the reported received loss, clamped to 6-20%.
+- Packet sizes never follow speech. A size change only reveals network conditions.
 
 ## 3.3 Capture chain
 
@@ -33,7 +34,7 @@ WASAPI capture
 
 ### 3.4.1 Voice activation
 
-- Threshold: dBFS, default **-45 dBFS**.
+- Threshold: dBFS. Automatic sensitivity (default on) sets it from the measured background noise: the noise floor over about 4 s plus about 12 dB, limited to -60 to -30 dBFS. Dragging the marker switches to manual; the manual default is **-45 dBFS**.
 - The gate opens when the level is above the threshold.
 - The gate closes at **6 dB below** the threshold.
 - Hang time: **300 ms** plus a random exponential overhang, per RFC 6562:

@@ -176,7 +176,7 @@ The first byte of the decrypted payload is the message type.
 | message type | 1 | `0x01` |
 | seq | 2 (u16) | frame sequence number |
 | flags | 1 | bit 0 = last frame of talkspurt |
-| Opus bytes | N | CBR, 100 bytes per 20 ms frame at 40 kbps |
+| Opus bytes | N | CBR. At the selected quality, 50, 70 or 100 bytes per 20 ms frame (20, 28 or 40 kbps). While in-band FEC is on, the bitrate is 24, 32 or 40 kbps for Low, Medium or High (60, 80 or 100 bytes). Packet sizes change only when FEC switches on or off |
 
 Datagram size: 29 + N bytes (129 bytes for a 100-byte Opus packet).
 
@@ -217,7 +217,7 @@ Payload size: 9 bytes.
 
 #### Roster s2c (0x05)
 
-Sent every **1 s**, and immediately on change. Full snapshot. Clients ignore revisions older than the one they hold.
+Full snapshot. Sent at once on a real change, every **3 s** if only ping or loss changed, and every **5 s** otherwise. Clients ignore revisions older than the one they hold.
 
 | Field | Size | Notes |
 |-------|------|-------|
@@ -281,7 +281,7 @@ Payload size: 2 bytes. Denied and kicked clients do not reconnect automatically.
 
 ### 2.9.6 State synchronization
 
-There is no reliable stream. State is resent periodically as full snapshots (Roster and Ping every 1 s, Status every 1 s while waiting). Packet loss self-heals, and there is no head-of-line blocking.
+There is no reliable stream. State is resent periodically as full snapshots (Roster at once on a real change, otherwise every 3 s or 5 s; Ping every 1 s; Status every 1 s while waiting). Packet loss self-heals, and there is no head-of-line blocking.
 
 ## 2.10 Invite code
 

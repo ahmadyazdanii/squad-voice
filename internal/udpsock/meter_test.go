@@ -1,0 +1,107 @@
+package udpsock
+
+import (
+	"math"
+	"net/netip"
+	"testing"
+	"time"
+)
+
+func TestOverheadAndLoopback(t *testing.T) {
+	var m Meter
+	v4 := netip.MustParseAddr("203.0.113.9")
+	v6 := netip.MustParseAddr("2001:db8::1")
+	mapped := netip.MustParseAddr("::ffff:203.0.113.9")
+	m.Sent(v4, 100)
+	m.Received(v4, 50)
+	if up, down := m.Totals(); up != 128 || down != 78 {
+		t.Fatalf("v4 totals %d/%d", up, down)
+	}
+	m.Sent(v6, 100)
+	m.Received(v6, 50)
+	if up, down := m.Totals(); up != 128+148 || down != 78+98 {
+		t.Fatalf("v6 totals %d/%d", up, down)
+	}
+	m.Sent(mapped, 10) // an IPv4 peer seen through a dual-stack socket
+	if up, _ := m.Totals(); up != 128+148+38 {
+		t.Fatalf("mapped totals %d", up)
+	}
+	before, bd := m.Totals()
+	for _, lo := range []string{"127.0.0.1", "::1", "::ffff:127.0.0.1", "127.5.4.3"} {
+		m.Sent(netip.MustParseAddr(lo), 1000)
+		m.Received(netip.MustParseAddr(lo), 1000)
+	}
+	if up, down := m.Totals(); up != before || down != bd {
+		t.Fatalf("loopback was counted: %d/%d", up-before, down-bd)
+	}
+	var nilm *Meter
+	nilm.Sent(v4, 1)
+	nilm.Received(v4, 1)
+	if u, d := nilm.Totals(); u != 0 || d != 0 {
+		t.Fatal("nil meter counted")
+	}
+	if u, d := nilm.Rates(time.Now()); u != 0 || d != 0 {
+		t.Fatal("nil meter rate")
+	}
+}
+
+func TestRates(t *testing.T) {
+	var m Meter
+	a := netip.MustParseAddr("198.51.100.4")
+	t0 := time.Unix(1000, 0)
+	// 50 packets per second of 100 B payload: 128 B on the wire each.
+	want := 50 * 128 * 8 / 1000.0 // 51.2 kbit/s
+	step := 0
+	feed := func(d time.Duration) {
+		n := int(d / (20 * time.Millisecond))
+		if d%(20*time.Millisecond) != 0 { // 250 ms is 12.5 packets: alternate 12 and 13
+			n += step & 1
+			step++
+		}
+		for i := 0; i < n; i++ {
+			m.Sent(a, 100)
+		}
+	}
+	m.Rates(t0)
+	var up, down float64
+	for i := 1; i <= 12; i++ { // 3 s in 250 ms steps
+		feed(250 * time.Millisecond)
+		up, down = m.Rates(t0.Add(time.Duration(i) * 250 * time.Millisecond))
+	}
+	if math.Abs(up-want) > 0.5 || down != 0 {
+		t.Fatalf("up %.2f down %.2f, want %.2f/0", up, down, want)
+	}
+	// The average follows a change within about 2 s.
+	for i := 13; i <= 24; i++ {
+		up, _ = m.Rates(t0.Add(time.Duration(i) * 250 * time.Millisecond))
+	}
+	if up > 0.5 {
+		t.Fatalf("rate after traffic stopped: %.2f", up)
+	}
+	// A long pause starts over instead of reporting a stale average.
+	feed(time.Second)
+	if u, _ := m.Rates(t0.Add(time.Hour)); u != 0 {
+		t.Fatalf("rate after a pause: %.2f", u)
+	}
+}
+
+func TestMeterAllocatesNothing(t *testing.T) {
+	var m Meter
+	a := netip.MustParseAddr("198.51.100.4")
+	if n := testing.AllocsPerRun(1000, func() { m.Sent(a, 100); m.Received(a, 100) }); n != 0 {
+		t.Fatalf("%.1f allocs", n)
+	}
+	now := time.Now()
+	if n := testing.AllocsPerRun(1000, func() { now = now.Add(300 * time.Millisecond); m.Rates(now) }); n != 0 {
+		t.Fatalf("Rates: %.1f allocs", n)
+	}
+}
+
+func BenchmarkMeterSent(b *testing.B) {
+	var m Meter
+	a := netip.MustParseAddr("198.51.100.4")
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		m.Sent(a, 100)
+	}
+}

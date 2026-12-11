@@ -80,7 +80,7 @@ Items to verify before a release:
 - [ ] Identity private key is stored only in DPAPI-protected form
 - [ ] The server sets the sender user ID; clients cannot impersonate each other
 - [ ] Voice rate limit (100 packets/s per user) and size limit (400-byte Opus) are enforced
-- [ ] Opus is CBR 40 kbps, so packet sizes do not reveal speech level (RFC 6562)
+- [ ] Opus is CBR at the selected quality (20, 28 or 40 kbps), so packet sizes do not reveal speech level (RFC 6562); packet sizes change only when adaptive FEC switches, which reveals network conditions only
 - [ ] Voice gate hang time uses random exponential overhang per RFC 6562
 - [ ] Names are sanitized as in 02-protocol.md 2.9.5
 - [ ] Every parser is bounds-checked and covered by fuzz tests

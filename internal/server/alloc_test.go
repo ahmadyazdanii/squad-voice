@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"squadvoice/internal/proto"
+	"squadvoice/internal/udpsock"
 )
 
 // forwardRig has a sender and two receivers admitted; datagrams from the
@@ -21,7 +22,7 @@ type forwardRig struct {
 }
 
 func newForwardRig(t testing.TB, count int) *forwardRig {
-	h := newHost(t, hostOpts{}) // host client is receiver #1
+	h := newHost(t, hostOpts{meter: &udpsock.Meter{}}) // host client is receiver #1
 	a := h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
 	b := h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
 	for _, c := range []*rawClient{a, b} {

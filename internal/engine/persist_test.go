@@ -84,3 +84,44 @@ func TestUserPrefsSurviveRejoinAndRestart(t *testing.T) {
 	wantPrefs(t, "guest prefs after restart", g2, "Hosty", 50, true)
 	wantPrefs(t, "host prefs after restart", h2, "Guesty", 150, false)
 }
+
+// A preference set for a user who is in the roster but has no playback state
+// yet (the roster is ahead of reconcileRemotes) is stored by name and applied
+// when the remote appears.
+func TestPrefSetBeforeRemoteExistsIsKept(t *testing.T) {
+	h := newNode(t, "Hosty", nil)
+	g := newNode(t, "Guesty", nil)
+	room(t, h, g)
+	u, _ := g.userByName("Hosty")
+	// Put g back into the state "roster known, remote not created yet".
+	g.e.rmu.Lock()
+	if g.e.remotes[u.ID].Swap(nil) != nil {
+		g.e.nRemote--
+	}
+	g.e.rmu.Unlock()
+	g.e.SetUserVolume(u.ID, 60)
+	g.e.SetUserMuted(u.ID, true)
+	sess := g.e.cur.Load()
+	st := sess.Status()
+	g.e.reconcileRemotes(sess, st.Roster, int(st.UserID), g.e.hostKeyForTest())
+	wantPrefs(t, "prefs applied when the remote appears", g, "Hosty", 60, true)
+}
+
+// A notification from a session that has ended must not recreate playback
+// state after the room was cleared.
+func TestStaleReconcileAfterLeaveCreatesNothing(t *testing.T) {
+	h := newNode(t, "Hosty", nil)
+	g := newNode(t, "Guesty", nil)
+	room(t, h, g)
+	sess := g.e.cur.Load()
+	st := sess.Status()
+	hk := g.e.hostKeyForTest()
+	g.e.Leave()
+	g.e.reconcileRemotes(sess, st.Roster, int(st.UserID), hk)
+	g.e.rmu.Lock()
+	n := g.e.nRemote
+	g.e.rmu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d remotes created by a stale notification", n)
+	}
+}

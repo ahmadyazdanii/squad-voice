@@ -65,12 +65,15 @@ Settings are saved to `%AppData%\SquadVoice\config.json`. Your device identity i
 Available settings:
 
 - Input and output device
-- Push-to-talk or voice activation (threshold default -45 dBFS)
+- Voice quality: Low (20 kbps), Medium (28 kbps, default) or High (40 kbps). It controls what you send, applies immediately, and works with v1.0.0 clients. The host additionally sends everyone's voice to everyone else.
+- Push-to-talk or voice activation. Automatic sensitivity (on by default) sets the threshold from background noise; dragging the marker switches to manual (default -45 dBFS).
 - Noise suppression on or off
 - Automatic gain control (AGC) on or off
 - Master volume and mic volume
 - Join, leave, and mute sounds on or off
 - Hotkey bindings
+
+While you are in a room, Settings shows your current upload and download rate in kbit/s and the session total.
 
 Per-user settings in the user list: volume (0-200%) and local mute. These apply only to your own playback.
 
@@ -118,3 +121,10 @@ Guests can keep their VPN on.
 Overlay VPNs such as Tailscale, ZeroTier, and Radmin VPN work differently. They are fine, and their address is included in the invite.
 
 For the security design, see [07-security.md](07-security.md).
+
+## 5.9 Using less data
+
+- Keep **Automatic sensitivity** on (voice activation).
+- Choose **Low** or **Medium** voice quality.
+- Use **push-to-talk**.
+- The host uses the most data (active speakers x other users), so let the person with the best connection host.
