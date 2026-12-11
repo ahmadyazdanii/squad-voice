@@ -31,7 +31,8 @@ Kick, server-mute, room lock, and member management are direct in-process method
 | `internal/sched` | Process priority and Windows power throttling while in a room |
 | `internal/qos` | Windows qWAVE voice traffic marking (best effort) |
 | `internal/codec` | Thin wrapper around gopus |
-| `internal/dsp` | High-pass filter, noise suppressor, AGC, voice gate, limiter |
+| `internal/dsp` | High-pass filter, noise suppression stages (Standard and AI), AGC, voice gate, limiter |
+| `internal/rnnoise` | Pure Go port of RNNoise v0.1.1 for the AI noise suppression mode (weights embedded, no cgo) |
 | `internal/audio` | WASAPI devices, capture, render |
 | `internal/engine` | Joins audio, dsp, codec, jitter, and client |
 | `internal/hotkey` | Global hotkeys |
@@ -62,6 +63,7 @@ Measured on an i7-13620H:
 |-----------|----------------------|-------------|
 | Opus encode | 0.25 ms | - |
 | Opus decode | 0.024 ms | 0 |
+| RNNoise (AI noise suppression) | about 0.3 ms | - |
 
 ## 1.6 Bandwidth
 
@@ -82,7 +84,7 @@ Measured on an i7-13620H:
 
 ## 1.8 Latency
 
-Expected mouth-to-ear latency: about 100-130 ms plus network latency.
+Expected mouth-to-ear latency: about 100-130 ms plus network latency. Noise suppression adds 5 ms (Standard) or 10 ms (AI) of delay; see [03-audio-pipeline.md](03-audio-pipeline.md).
 
 ## 1.9 Scope limits
 

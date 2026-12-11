@@ -1,13 +1,37 @@
 package dsp
 
+import (
+	"math/bits"
+	"time"
+)
+
+const chainFrame = 960
+
+// AI fallback: a frame that takes longer than aiSlowFrame counts as slow; when
+// aiSlowTrip of the last 16 frames were slow, or the network state failed
+// aiFailTrip times in a row, the AI suppressor is bypassed (the clean signal
+// is used) for aiCoolFrames frames and then restarted from a reset state.
+const (
+	aiSlowFrame  = 10 * time.Millisecond
+	aiSlowTrip   = 8
+	aiFailTrip   = 3
+	aiCoolFrames = 500 // 10 s
+	// aiWarmFrames is how many frames after a reset the voice probability is
+	// not trusted (the network is still settling).
+	aiWarmFrames = 4
+)
+
 // CaptureChain runs the capture side: input gain -> high-pass -> noise
 // suppressor -> level measurement -> AGC -> gate decision. The gate level is
 // measured before the AGC so the threshold is relative to the microphone
 // signal and does not move with AGC gain.
 type CaptureChain struct {
-	InputGainDB   float64
-	NoiseSuppress bool
-	AutoGain      bool
+	InputGainDB float64
+	// Noise selects the suppressor. Changing it between frames is click-free:
+	// the frame of the change is a cross-fade between the old and the new
+	// output.
+	Noise    NoiseMode
+	AutoGain bool
 	// AutoSens makes the voice-activation threshold follow the noise floor
 	// (see NoiseFloor). While the floor has no estimate yet, and when it is
 	// off, the threshold set on Gate applies. It has no effect on push to talk.
@@ -15,6 +39,7 @@ type CaptureChain struct {
 
 	HP    *HighPass
 	NS    *NoiseSuppressor
+	AI    *AISuppressor
 	AGC   *AGC
 	Gate  *Gate
 	Floor *NoiseFloor
@@ -22,19 +47,43 @@ type CaptureChain struct {
 	LevelDB float64
 	// ThresholdDB is the threshold the gate used for the last frame.
 	ThresholdDB float64
+	// VoiceProb is the AI voice probability used for the gate on the last
+	// frame, or -1 when there was none.
+	VoiceProb float64
+	// AIFallbacks counts how often the AI suppressor was bypassed.
+	AIFallbacks int
+
+	// Now returns a monotonic time in nanoseconds; tests replace it.
+	Now func() int64
 
 	gainLin   float32
 	gainDBCur float64
-	nsWasOn   bool
+	cur       NoiseMode // suppressor in effect for the last frame
+	curValid  bool
+	aiWarm    int
+	aiSlow    uint16
+	aiFails   int
+	aiCool    int
+	fade      [chainFrame]float32
+
+	// AI mode helper state, see runAI.
+	nsBuf    [chainFrame]float32
+	preFloor NoiseFloor
+	nsFirst  bool    // the AI input comes from the standard suppressor
+	nsMix    float32 // 0 raw input, 1 standard suppressor output (while cross-fading in between)
+	preLevel float64 // level of the last frame in front of the suppressors
 }
 
 func NewCaptureChain() *CaptureChain {
-	return &CaptureChain{HP: NewHighPass80(), NS: NewNoiseSuppressor(), AGC: NewAGC(), Gate: NewGate(), Floor: &NoiseFloor{},
-		gainLin: 1, NoiseSuppress: true, AutoGain: true}
+	t0 := time.Now()
+	return &CaptureChain{HP: NewHighPass80(), NS: NewNoiseSuppressor(), AI: NewAISuppressor(), AGC: NewAGC(), Gate: NewGate(),
+		Floor: &NoiseFloor{}, gainLin: 1, Noise: NoiseAI, AutoGain: true, VoiceProb: -1,
+		Now: func() int64 { return int64(time.Since(t0)) }}
 }
 
 // Process runs the chain in place on one 960-sample frame. send and last come
-// from the gate; when send is false the frame must not be encoded.
+// from the gate; when send is false the frame must not be encoded. LookBack
+// then tells how many earlier frames to send first.
 func (c *CaptureChain) Process(frame []float32, pttHeld bool) (send, last bool) {
 	if c.InputGainDB != c.gainDBCur {
 		// Every level moves with the gain; keep what the floor has learned.
@@ -43,18 +92,17 @@ func (c *CaptureChain) Process(frame []float32, pttHeld bool) (send, last bool) 
 		c.gainLin = DBToLinear(c.InputGainDB)
 	}
 	ApplyGain(frame, c.gainLin)
+	sanitize(frame)
 	c.HP.Process(frame)
-	if c.NoiseSuppress {
-		if !c.nsWasOn {
-			c.NS.Reset()
-		}
-		c.NS.Process(frame)
+
+	eff := c.Noise
+	if eff == NoiseAI && c.aiCool > 0 {
+		c.aiCool--
+		eff = NoiseStandard
 	}
-	if c.NoiseSuppress != c.nsWasOn {
-		// Noise suppression changes the noise level by up to 12 dB.
-		c.Floor.Reset(true)
-	}
-	c.nsWasOn = c.NoiseSuppress
+	voice := c.suppress(frame, eff)
+	c.VoiceProb = voice
+
 	c.LevelDB = RMSdBFS(frame)
 	if c.AutoGain {
 		c.AGC.Process(frame)
@@ -65,7 +113,188 @@ func (c *CaptureChain) Process(frame []float32, pttHeld bool) (send, last bool) 
 		}
 	}
 	c.ThresholdDB = c.Gate.Threshold()
-	send, last = c.Gate.Update(c.LevelDB, pttHeld)
+	gateLevel := c.LevelDB
+	if eff == NoiseAI && c.Gate.Mode() == GateVoice {
+		// The network is not reliable for loud steady noise (see aiNSOnDB): it
+		// can let it through in bursts, and noise level near the threshold keeps
+		// an open gate open. The gate therefore also needs the input to be clearly
+		// above the steady noise in front of the chain, to open and to stay open
+		// (after the usual hang time).
+		if fl, ok := c.preFloor.Floor(); ok && c.preLevel < fl+aiInputMarginDB {
+			gateLevel = FloorDB
+		}
+	}
+	send, last = c.Gate.UpdateVoice(gateLevel, pttHeld, voice)
 	c.Floor.Update(c.LevelDB, c.Gate.Open())
 	return send, last
+}
+
+// LookBack is Gate.LookBack for the last frame.
+func (c *CaptureChain) LookBack() int { return c.Gate.LookBack() }
+
+// run applies one suppressor to buf and returns the AI voice probability, or
+// -1. ok is false when the AI state failed.
+func (c *CaptureChain) run(mode NoiseMode, buf []float32) (voice float64, ok bool) {
+	switch mode {
+	case NoiseStandard:
+		c.NS.Process(buf)
+	case NoiseAI:
+		return c.runAI(buf)
+	}
+	return -1, true
+}
+
+func (c *CaptureChain) enter(mode NoiseMode) {
+	switch mode {
+	case NoiseStandard:
+		c.NS.Reset()
+	case NoiseAI:
+		c.NS.Reset()
+		c.AI.Reset()
+		c.preFloor.Reset(false)
+		c.nsFirst, c.nsMix = false, 0
+		c.aiWarm = aiWarmFrames
+		c.aiSlow, c.aiFails = 0, 0
+	}
+}
+
+// suppress applies the effective mode to frame and returns the voice
+// probability to gate with, or -1.
+func (c *CaptureChain) suppress(frame []float32, eff NoiseMode) float64 {
+	changed := c.curValid && eff != c.cur
+	if changed {
+		// The noise level changes by up to 12 dB or more.
+		c.Floor.Reset(true)
+		// Keep the old suppressor running for this frame and cross-fade, so
+		// the switch (and the different delays) cannot click.
+		copy(c.fade[:], frame)
+		old := c.cur
+		c.enter(eff)
+		c.cur = eff
+		voice := c.runChecked(eff, frame)
+		c.run(old, c.fade[:])
+		n := float32(len(frame))
+		for i := range frame {
+			t := float32(i+1) / n
+			frame[i] = c.fade[i]*(1-t) + frame[i]*t
+		}
+		return voice
+	}
+	if !c.curValid {
+		c.enter(eff)
+		c.cur, c.curValid = eff, true
+	}
+	return c.runChecked(eff, frame)
+}
+
+// runChecked runs the mode with the AI guards: NaN or invalid state gives the
+// clean input for the frame, a slow processor switches the AI off for a while.
+func (c *CaptureChain) runChecked(eff NoiseMode, frame []float32) float64 {
+	if eff != NoiseAI {
+		v, _ := c.run(eff, frame)
+		return v
+	}
+	t0 := c.Now()
+	v, ok := c.run(NoiseAI, frame)
+	dt := c.Now() - t0
+	c.aiSlow <<= 1
+	if time.Duration(dt) > aiSlowFrame {
+		c.aiSlow |= 1
+	}
+	if !ok {
+		c.aiFails++
+		c.aiWarm = aiWarmFrames
+	} else {
+		c.aiFails = 0
+	}
+	if c.aiFails >= aiFailTrip || bits.OnesCount16(c.aiSlow) >= aiSlowTrip {
+		c.aiCool = aiCoolFrames
+		c.AIFallbacks++
+		c.aiFails, c.aiSlow = 0, 0
+		return -1
+	}
+	if !ok {
+		return -1
+	}
+	if c.aiWarm > 0 {
+		c.aiWarm--
+		return -1
+	}
+	return v
+}
+
+// sanitize replaces NaN with 0 and limits the magnitude to 8 (+18 dB over
+// full scale), so that a bad sample cannot poison the recursive state of the
+// filters and suppressors.
+func sanitize(x []float32) {
+	for i, v := range x {
+		if !(v > -8 && v < 8) {
+			switch {
+			case v >= 8:
+				x[i] = 8
+			case v <= -8:
+				x[i] = -8
+			default:
+				x[i] = 0
+			}
+		}
+	}
+}
+
+// Loud steady noise: the network can take it for voice and pass it (white noise
+// at -45 dBFS and louder, pink noise at -30 dBFS, with nothing else heard), while
+// the standard suppressor takes it down by 12 dB within a second. So the AI
+// input comes from the standard suppressor while the steady noise in front of
+// the chain is loud (floor above aiNSOnDB, until it is below aiNSOffDB), and
+// from the raw signal otherwise. The raw path is preferred: the standard
+// suppressor changes the shape of clicks so that the network is less sure they
+// are not voice.
+const (
+	aiNSOnDB  = -40.0
+	aiNSOffDB = -44.0
+	// aiInputMarginDB is how far above the steady input noise the gate needs the
+	// input to be in AI mode.
+	aiInputMarginDB = 9.0
+)
+
+// runAI is the AI mode: the standard suppressor runs on a copy all the time
+// (so that it is warm), and its output replaces the AI input while nsFirst is
+// set; changes are cross-faded over the frame. It returns the voice
+// probability and whether the network state was valid.
+func (c *CaptureChain) runAI(buf []float32) (float64, bool) {
+	c.preLevel = RMSdBFS(buf)
+	c.preFloor.Update(c.preLevel, c.Gate.Open())
+	if fl, ok := c.preFloor.Floor(); ok {
+		switch {
+		case !c.nsFirst && fl > aiNSOnDB:
+			c.nsFirst = true
+			c.AI.Reset()
+			c.aiWarm = aiWarmFrames
+			c.Floor.Reset(true) // the level after the suppressors changes
+		case c.nsFirst && fl < aiNSOffDB:
+			c.nsFirst = false
+			c.AI.Reset()
+			c.aiWarm = aiWarmFrames
+			c.Floor.Reset(true)
+		}
+	}
+	copy(c.nsBuf[:], buf)
+	c.NS.Process(c.nsBuf[:])
+	target := float32(0)
+	if c.nsFirst {
+		target = 1
+	}
+	switch {
+	case c.nsMix == target && target == 1:
+		copy(buf, c.nsBuf[:])
+	case c.nsMix != target:
+		n := float32(len(buf))
+		for i := range buf {
+			t := float32(i+1) / n
+			w := c.nsMix + (target-c.nsMix)*t
+			buf[i] += (c.nsBuf[i] - buf[i]) * w
+		}
+		c.nsMix = target
+	}
+	return c.AI.Process(buf)
 }

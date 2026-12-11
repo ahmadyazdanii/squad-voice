@@ -31,17 +31,18 @@ type settingsState struct {
 	list layout.List
 	back widget.Clickable
 
-	in, out           devSelect
-	inVol, master     widget.Float
-	thr               widget.Float
-	modeVoice         widget.Clickable
-	modePTT           widget.Clickable
-	qLow, qMed, qHigh widget.Clickable
-	auto              widget.Bool
-	ns, agc, sound    widget.Bool
-	tray              widget.Bool
-	micTest           widget.Clickable
-	port, pubAddr     widget.Editor
+	in, out            devSelect
+	inVol, master      widget.Float
+	thr                widget.Float
+	modeVoice          widget.Clickable
+	modePTT            widget.Clickable
+	qLow, qMed, qHigh  widget.Clickable
+	auto               widget.Bool
+	nsOff, nsStd, nsAI widget.Clickable
+	agc, sound         widget.Bool
+	tray               widget.Bool
+	micTest            widget.Clickable
+	port, pubAddr      widget.Editor
 
 	rebind    [hotkey.NumActions]widget.Clickable
 	capturing int       // hotkey.Action+1, 0 when idle
@@ -231,7 +232,7 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 		}),
 		a.section("Sound processing", func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(a.toggleRow("Noise suppression", "Reduces steady background noise.", &st.ns)),
+				layout.Rigid(func(gtx C) D { return a.noiseSection(gtx, s) }),
 				layout.Rigid(sp(10).Layout),
 				layout.Rigid(a.toggleRow("Automatic gain", "Evens out how loud you are.", &st.agc)),
 				layout.Rigid(sp(10).Layout),
@@ -286,7 +287,7 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 	}
 	if !st.togglesIn {
 		st.togglesIn = true
-		st.ns.Value, st.agc.Value, st.sound.Value = s.NoiseSuppress, s.AutoGain, s.Sounds
+		st.agc.Value, st.sound.Value = s.AutoGain, s.Sounds
 		st.tray.Value = s.KeepInTray
 	}
 	if st.auto.Update(gtx) {
@@ -294,8 +295,11 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 	} else {
 		st.auto.Value = s.AutoSensitivity
 	}
-	if st.ns.Update(gtx) {
-		apply(func(c *config.Settings) { c.NoiseSuppress = st.ns.Value })
+	for _, o := range noiseOptions {
+		if a.noiseButton(o.mode).Clicked(gtx) {
+			mode := o.mode
+			apply(func(c *config.Settings) { c.NoiseMode = mode })
+		}
 	}
 	if st.agc.Update(gtx) {
 		apply(func(c *config.Settings) { c.AutoGain = st.agc.Value })
@@ -653,4 +657,53 @@ func autoSensitivityChange(on bool, liveDB float64) func(*config.Settings) {
 // value becomes the manual threshold and the automatic mode ends.
 func manualThreshold(db float64) func(*config.Settings) {
 	return func(c *config.Settings) { c.GateThresholdDB, c.AutoSensitivity = db, false }
+}
+
+type noiseOption struct {
+	mode config.NoiseMode
+	name string
+	line string
+}
+
+var noiseOptions = [...]noiseOption{
+	{config.NoiseOff, "Off", "Your microphone as it is."},
+	{config.NoiseStandard, "Standard", "Reduces steady noise such as a fan."},
+	{config.NoiseAI, "AI", "Also removes keyboard and other sudden noise. Recommended."},
+}
+
+func (a *App) noiseButton(m config.NoiseMode) *widget.Clickable {
+	switch m {
+	case config.NoiseOff:
+		return &a.settings.nsOff
+	case config.NoiseStandard:
+		return &a.settings.nsStd
+	}
+	return &a.settings.nsAI
+}
+
+// noiseSection is the Off / Standard / AI choice with a line for the selected one.
+func (a *App) noiseSection(gtx C, s config.Settings) D {
+	row := make([]layout.FlexChild, 0, 5)
+	line := ""
+	for i, o := range noiseOptions {
+		o := o
+		kind := btnSecondary
+		if o.mode == s.NoiseMode {
+			kind, line = btnPrimary, o.line
+		}
+		if i > 0 {
+			row = append(row, layout.Rigid(spx(8).Layout))
+		}
+		row = append(row, layout.Flexed(1, func(gtx C) D {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return a.button(gtx, a.noiseButton(o.mode), o.name, kind, 40)
+		}))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D { return a.label(gtx, "Noise suppression", 14, colText) }),
+		layout.Rigid(sp(8).Layout),
+		layout.Rigid(func(gtx C) D { return layout.Flex{}.Layout(gtx, row...) }),
+		layout.Rigid(sp(8).Layout),
+		layout.Rigid(func(gtx C) D { return a.sub(gtx, line) }),
+	)
 }

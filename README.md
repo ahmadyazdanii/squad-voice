@@ -38,7 +38,7 @@
 - Voice activation or push-to-talk.
 - Global hotkeys. Defaults: `Ctrl+Shift+M` mute, `Ctrl+Shift+D` deafen, `Mouse4` push-to-talk.
 - Per-user volume and local mute.
-- Noise suppression and automatic gain control.
+- Noise suppression: AI (default, also removes keyboard clicks and other sudden noise, runs locally), Standard, or Off. Automatic gain control.
 - Mic test.
 - Host controls: mute, kick, and lock the room.
 - Runs in the system tray. Closing the window keeps SquadVoice running; right-click the tray icon and choose **Quit** to exit.

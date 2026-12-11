@@ -55,7 +55,11 @@ type rig struct {
 
 func newRig(auto, ns bool, manualDB float64) *rig {
 	c := NewCaptureChain()
-	c.NoiseSuppress, c.AutoGain, c.AutoSens = ns, false, auto
+	c.Noise = NoiseOff
+	if ns {
+		c.Noise = NoiseStandard
+	}
+	c.AutoGain, c.AutoSens = false, auto
 	c.Gate = NewGateSeeded(7)
 	c.Gate.SetThreshold(manualDB)
 	return &rig{c: c, r: rand.New(rand.NewSource(11)), f: make([]float32, frame), tmp: make([]float32, frame)}
@@ -251,7 +255,10 @@ func TestFloorNoiseSuppressionToggle(t *testing.T) {
 	g := newRig(true, true, -45)
 	ns := true
 	for k := 0; k < 6; k++ {
-		g.c.NoiseSuppress = ns
+		g.c.Noise = NoiseOff
+		if ns {
+			g.c.Noise = NoiseStandard
+		}
 		g.run(5*fps, -48, nil)
 		if s := g.run(6*fps, -48, nil); s != 0 {
 			t.Errorf("toggle %d (ns=%v): %d noise frames sent after settling", k, ns, s)

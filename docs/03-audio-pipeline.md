@@ -21,7 +21,7 @@
 WASAPI capture
   -> input gain
   -> high-pass filter, 80 Hz
-  -> noise suppressor (toggle; spectral; maximum 12 dB attenuation)
+  -> noise suppression (Off, Standard, or AI; see 3.3.1)
   -> AGC (toggle)
   -> gate (voice activation or push-to-talk)
   -> Opus encoder
@@ -30,12 +30,29 @@ WASAPI capture
 
 - A muted or gated frame is not encoded and no packet is sent.
 
+### 3.3.1 Noise suppression modes
+
+Set in **Settings > Sound processing > Noise suppression**. The default is AI.
+
+- **Off**: no noise suppression.
+- **Standard**: the spectral suppressor (maximum 12 dB attenuation). Good for steady noise such as a fan. Adds **5 ms** delay.
+- **AI** (default): RNNoise v0.1.1, a pure Go port in `internal/rnnoise` with embedded weights and no cgo. It runs locally, so no audio leaves the PC for it. It also removes keyboard and other sudden noise. Adds **10 ms** delay. Cost is about 0.3 ms CPU per 20 ms frame on an i7-13620H.
+- When steady background noise is loud (noise floor above about -40 dBFS), the Standard suppressor also runs in front of the network, for a total of **15 ms** delay.
+- If the AI stage is too slow or fails, the mode falls back to Standard for **10 s**.
+- Config key: `noiseMode` with the values `"off"`, `"standard"` or `"ai"`. An older `noiseSuppression=false` is read as `"off"`.
+- Limit: the first second in very loud steady noise may be sent.
+
 ## 3.4 Gate
 
 ### 3.4.1 Voice activation
 
 - Threshold: dBFS. Automatic sensitivity (default on) sets it from the measured background noise: the noise floor over about 4 s plus about 12 dB, limited to -60 to -30 dBFS. Dragging the marker switches to manual; the manual default is **-45 dBFS**.
 - The gate opens when the level is above the threshold.
+- In AI noise suppression mode, the gate also needs:
+  - a voice probability of at least **0.5**, or **160 ms** of continuous sound above the threshold, and
+  - an input at least **9 dB** above the steady noise floor.
+  Clicks and steady noise therefore do not open it.
+- Up to **two** held-back frames are sent first, so the beginnings of words are not cut.
 - The gate closes at **6 dB below** the threshold.
 - Hang time: **300 ms** plus a random exponential overhang, per RFC 6562:
   - overhang half-life: **200 ms**
@@ -44,6 +61,7 @@ WASAPI capture
 ### 3.4.2 Push-to-talk
 
 - Release delay: **150 ms**. The overhang in 3.4.1 does not apply.
+- The AI conditions in 3.4.1 do not apply. Push-to-talk is unaffected.
 
 ### 3.4.3 Talkspurt end
 

@@ -67,11 +67,13 @@ Available settings:
 - Input and output device
 - Voice quality: Low (20 kbps), Medium (28 kbps, default) or High (40 kbps). It controls what you send, applies immediately, and works with v1.0.0 clients. The host additionally sends everyone's voice to everyone else.
 - Push-to-talk or voice activation. Automatic sensitivity (on by default) sets the threshold from background noise; dragging the marker switches to manual (default -45 dBFS).
-- Noise suppression on or off
+- Noise suppression: **Off**, **Standard** (for steady noise such as a fan), or **AI** (default; also removes keyboard and other sudden noise). AI runs locally on your PC and adds 10 ms of delay; Standard adds 5 ms. See [03-audio-pipeline.md](03-audio-pipeline.md#331-noise-suppression-modes).
 - Automatic gain control (AGC) on or off
 - Master volume and mic volume
 - Join, leave, and mute sounds on or off
 - Hotkey bindings
+
+Tip for noisy rooms: keep noise suppression on **AI**. For a very noisy room, use **push-to-talk**, which sends only while you hold the key.
 
 While you are in a room, Settings shows your current upload and download rate in kbit/s and the session total.
 

@@ -26,7 +26,18 @@ type fakeCap struct {
 	stop    chan struct{}
 	done    chan struct{}
 	phase   float64
+	// script, if set, replaces the tone: its samples are played once, then
+	// silence. Only the capture goroutine advances pos.
+	script atomic.Pointer[scriptSrc]
 }
+
+type scriptSrc struct {
+	data []float32
+	pos  int
+}
+
+// setScript starts playing x from its first sample at the next frame.
+func (c *fakeCap) setScript(x []float32) { c.script.Store(&scriptSrc{data: x}) }
 
 func (c *fakeCap) setAmp(a float64) { c.amp.Store(math.Float64bits(a)) }
 
@@ -45,6 +56,15 @@ func (c *fakeCap) Start(string) {
 			case <-c.stop:
 				return
 			case <-tk.C:
+			}
+			if s := c.script.Load(); s != nil {
+				clear(buf)
+				if s.pos < len(s.data) {
+					copy(buf, s.data[s.pos:])
+				}
+				s.pos += len(buf)
+				c.onFrame(buf)
+				continue
 			}
 			a := math.Float64frombits(c.amp.Load())
 			for i := range buf {
@@ -158,11 +178,19 @@ type node struct {
 
 	tapMu sync.Mutex
 	sizes []int // Opus sizes of the voice packets received, in order
+	pkts  []tapPacket
 }
 
-func (n *node) tap(_ uint8, _ uint16, _ byte, size int) {
+type tapPacket struct {
+	user  uint8
+	seq   uint16
+	flags byte
+}
+
+func (n *node) tap(user uint8, seq uint16, flags byte, size int) {
 	n.tapMu.Lock()
 	n.sizes = append(n.sizes, size)
+	n.pkts = append(n.pkts, tapPacket{user, seq, flags})
 	n.tapMu.Unlock()
 }
 
@@ -205,7 +233,7 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 	}
 	n.cfg.Update(func(s *config.Settings) {
 		s.Name = name
-		s.NoiseSuppress, s.AutoGain, s.Sounds = false, false, false
+		s.NoiseMode, s.AutoGain, s.Sounds = config.NoiseOff, false, false
 		if tweak != nil {
 			tweak(s)
 		}

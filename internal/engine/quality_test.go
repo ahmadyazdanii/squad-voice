@@ -253,7 +253,7 @@ func TestMicTestInRoomSendsNothingExtra(t *testing.T) {
 // and the mic test through Opus. It must not allocate.
 func captureRig(t testing.TB) (*Engine, [][]float32) {
 	cfg := config.Open("")
-	cfg.Update(func(s *config.Settings) { s.NoiseSuppress, s.AutoGain = true, true })
+	cfg.Update(func(s *config.Settings) { s.NoiseMode, s.AutoGain = config.NoiseAI, true })
 	e, err := New(Options{Config: cfg, DisableHotkeys: true})
 	if err != nil {
 		t.Fatal(err)
