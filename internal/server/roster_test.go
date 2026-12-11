@@ -78,7 +78,7 @@ func TestRosterCadence(t *testing.T) {
 		t.Fatalf("repeat sends %v", got)
 	}
 	a.rttMs.Store(40)
-	a.lossPct.Store(3)
+	a.setDownLoss(3)
 	// The last send was at 13.0, so the new values go out at 16.0.
 	if got := r.sends(14.1, 20); !eq(got, []float64{16}) {
 		t.Fatalf("value-change sends %v, want [16]", got)

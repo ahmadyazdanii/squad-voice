@@ -35,8 +35,17 @@ type UserView struct {
 	Deafened    bool
 	ServerMuted bool
 	PingMs      int
-	LossPct     int
-	Speaking    bool
+	// LossPct is the loss on this person's own connection: for others, the
+	// worse of their uplink (measured by the server) and their downlink
+	// (reported by their client); for Self, the worse of the two known
+	// figures.
+	LossPct int
+	// UpLossPct and DownLossPct are only set for Self (-1: not known), and
+	// only when the connection runs over a real network (not when hosting,
+	// where it is loopback). LinkKnown reports whether to show them.
+	UpLossPct, DownLossPct int
+	LinkKnown              bool
+	Speaking               bool
 	// Local playback settings (not for Self).
 	VolumePct  int
 	LocalMuted bool
@@ -174,7 +183,10 @@ func (e *Engine) Snapshot() Snapshot {
 			if u.ID == st.UserID {
 				v.Self = true
 				v.Muted, v.Deafened = s.Muted, s.Deafened
-				v.PingMs, v.LossPct = int(st.RTT/time.Millisecond), st.LossPct
+				v.PingMs = int(st.RTT / time.Millisecond)
+				v.UpLossPct, v.DownLossPct = st.UpLossPct, st.DownLossPct
+				v.LossPct = max(st.UpLossPct, st.DownLossPct, 0)
+				v.LinkKnown = srv == nil // the host's own client talks over loopback
 				v.Speaking = s.Talking
 				s.Self = v
 			} else if rm := e.remoteByID(u.ID); rm != nil {

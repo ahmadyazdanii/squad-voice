@@ -67,8 +67,8 @@ func TestAdmissionAndVoice(t *testing.T) {
 	if h.voiceFrom(r[0].ID) != 0 {
 		t.Fatal("host heard itself")
 	}
-	if a.RTT() < 0 || a.LossPercent() != 0 {
-		t.Fatal("stats", a.RTT(), a.LossPercent())
+	if lp, _ := a.DownLoss(); a.RTT() < 0 || lp != 0 {
+		t.Fatal("stats", a.RTT(), lp)
 	}
 
 	// mute/deafen state reaches the roster; deafened users get no voice

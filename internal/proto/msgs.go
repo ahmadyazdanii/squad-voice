@@ -37,6 +37,10 @@ func ParseVoiceS2C(p []byte) (user uint8, seq uint16, flags byte, opus []byte, e
 const (
 	PingMuted    = 1 << 0
 	PingDeafened = 1 << 1
+	// PingLinkLoss marks LossPercent as the sender's downlink loss measured
+	// from the transport counters. Without it (v1.0.0 clients) the value is
+	// the old per-sender estimate and the server ignores it.
+	PingLinkLoss = 1 << 2
 )
 
 // Ping is the client keepalive and state report.
@@ -84,6 +88,32 @@ func ParsePong(b []byte) (uint64, error) {
 		return 0, ErrMalformed
 	}
 	return binary.BigEndian.Uint64(b[1:]), nil
+}
+
+// LinkLossUnknown is the LinkStats loss value for "not enough packets yet".
+const LinkLossUnknown = 0xFF
+
+// LinkStats is what the server measured about a client's uplink.
+type LinkStats struct {
+	LossPercent uint8  // LinkLossUnknown if there was too little traffic
+	JitterMs    uint16 // interarrival jitter of the client's voice
+}
+
+// LinkStatsLen is the encoded size of a LinkStats payload.
+const LinkStatsLen = 4
+
+// AppendLinkStats appends a LinkStats payload.
+func AppendLinkStats(dst []byte, l LinkStats) []byte {
+	dst = append(dst, MsgLinkStats, l.LossPercent)
+	return binary.BigEndian.AppendUint16(dst, l.JitterMs)
+}
+
+// ParseLinkStats parses a LinkStats payload (exact length).
+func ParseLinkStats(b []byte) (LinkStats, error) {
+	if len(b) != LinkStatsLen || b[0] != MsgLinkStats {
+		return LinkStats{}, ErrMalformed
+	}
+	return LinkStats{LossPercent: b[1], JitterMs: binary.BigEndian.Uint16(b[2:])}, nil
 }
 
 // AppendStatus appends a Status payload.

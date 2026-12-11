@@ -126,8 +126,16 @@ type Status struct {
 	SafetyCode string // set while waiting and after
 	UserID     uint8
 	Roster     []proto.RosterEntry
-	RTT        time.Duration
-	LossPct    int
+	// RTT is the smoothed round-trip time to the server.
+	RTT time.Duration
+	// UpLossPct is the loss of this client's uplink as the server measures
+	// it, and DownLossPct the loss of its downlink as measured here, both
+	// from the transport packet counters over about 15 s. -1: not known
+	// (too little traffic, not connected, or an older server).
+	UpLossPct, DownLossPct int
+	// UpJitterMs is the interarrival jitter of this client's voice at the
+	// server (0 if unknown).
+	UpJitterMs int
 }
 
 // Session is one connection to a host. Create with New, start with one of
@@ -164,7 +172,8 @@ type Session struct {
 	deaf      atomic.Bool
 	rttMs     atomic.Int64
 	link      atomic.Pointer[link]
-	loss      lossTracker
+	upLoss    atomic.Int32 // server's uplink loss report, plus one; 0 = unknown
+	upJitter  atomic.Int32
 }
 
 // New creates an idle Session.
@@ -273,10 +282,22 @@ func (s *Session) Status() Status {
 	defer s.mu.Unlock()
 	return Status{
 		State: s.state, Reason: s.reason, SafetyCode: s.sas, UserID: s.uid,
-		Roster:  append([]proto.RosterEntry(nil), s.roster...),
-		RTT:     time.Duration(s.rttMs.Load()) * time.Millisecond,
-		LossPct: s.loss.percent(time.Now().UnixNano()),
+		Roster:    append([]proto.RosterEntry(nil), s.roster...),
+		RTT:       time.Duration(s.rttMs.Load()) * time.Millisecond,
+		UpLossPct: int(s.upLoss.Load()) - 1, DownLossPct: s.downLoss(), UpJitterMs: int(s.upJitter.Load()),
 	}
+}
+
+// downLoss is the downlink loss measured from the transport counters, or -1.
+func (s *Session) downLoss() int {
+	if l := s.link.Load(); l != nil {
+		if ps := l.ps.Load(); ps != nil {
+			if pct, ok := ps.RecvLoss(time.Now()); ok {
+				return pct
+			}
+		}
+	}
+	return -1
 }
 
 // State returns the current state.
@@ -293,11 +314,23 @@ func (s *Session) Roster() []proto.RosterEntry {
 // handshake completes).
 func (s *Session) SafetyCode() string { s.mu.Lock(); defer s.mu.Unlock(); return s.sas }
 
-// RTT returns the last measured round-trip time.
+// RTT returns the smoothed round-trip time.
 func (s *Session) RTT() time.Duration { return time.Duration(s.rttMs.Load()) * time.Millisecond }
 
-// LossPercent returns the estimated receive loss.
-func (s *Session) LossPercent() int { return s.loss.percent(time.Now().UnixNano()) }
+// DownLoss returns the loss of this client's downlink in percent, measured
+// from the transport counters over about 15 s. ok is false while there is too
+// little traffic to say.
+func (s *Session) DownLoss() (pct int, ok bool) {
+	pct = s.downLoss()
+	return max(pct, 0), pct >= 0
+}
+
+// UpLoss returns the loss of this client's uplink as measured by the server
+// (ok is false if the server did not say, e.g. an older server).
+func (s *Session) UpLoss() (pct int, ok bool) {
+	v := int(s.upLoss.Load()) - 1
+	return max(v, 0), v >= 0
+}
 
 // SetState announces mute and deafen state to the server immediately.
 func (s *Session) SetState(muted, deafened bool) {

@@ -10,6 +10,7 @@ import (
 
 	"squadvoice/internal/invite"
 	"squadvoice/internal/proto"
+	"squadvoice/internal/qos"
 	"squadvoice/internal/udpsock"
 )
 
@@ -47,10 +48,17 @@ type link struct {
 	dbuf   [proto.MaxDatagram]byte
 
 	rosterTmp []proto.RosterEntry // read goroutine only
+
+	// Pong handling (read goroutine only).
+	havePong  bool
+	lastPong  uint64
+	rttSmooth float64
+
+	qos *qos.Manager
 }
 
 func (s *Session) newLink(cands []netip.AddrPort, init *proto.Initiator) (*link, error) {
-	l := &link{s: s, cands: cands, init: init, ready: make(chan struct{}), ended: make(chan endSignal, 1)}
+	l := &link{s: s, cands: cands, init: init, ready: make(chan struct{}), ended: make(chan endSignal, 1), qos: qos.New()}
 	var want4, want6 bool
 	for _, c := range cands {
 		if c.Addr().Is4() {
@@ -82,6 +90,7 @@ func (s *Session) newLink(cands []netip.AddrPort, init *proto.Initiator) (*link,
 }
 
 func (l *link) close() {
+	l.qos.Close() // before the sockets: it removes the flows that refer to them
 	for _, sk := range l.socks {
 		sk.conn.Close()
 	}
@@ -173,16 +182,17 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		if err != nil || len(opus) == 0 || len(opus) > proto.MaxOpus {
 			return
 		}
-		s.loss.observe(uid, seq, now)
 		if f := s.cfg.OnVoice; f != nil {
 			f(uid, seq, flags, opus)
 		}
 	case proto.MsgPong:
 		if ts, err := proto.ParsePong(pl); err == nil {
-			if cur := s.nowMs(); ts <= cur {
-				s.rttMs.Store(int64(cur - ts))
-				s.notify()
-			}
+			l.pong(ts, s.nowMs())
+		}
+	case proto.MsgLinkStats:
+		// Added after v1.0.0; v1.0.0 clients ignore it like any unknown type.
+		if ls, err := proto.ParseLinkStats(pl); err == nil {
+			l.linkStats(ls)
 		}
 	case proto.MsgRoster:
 		rev, users, err := proto.ParseRoster(pl, l.rosterTmp)
@@ -199,6 +209,47 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		if r, err := proto.ParseBye(pl); err == nil {
 			l.end(byeReason(r))
 		}
+	}
+}
+
+// rttGain is the weight of a new RTT sample in the smoothed value.
+const rttGain = 0.25
+
+// pong handles a Pong that echoes ping timestamp ts at local time cur (both
+// ms on the session clock). A duplicate or out-of-order Pong (not newer than
+// the last one used) is ignored; otherwise its round trip updates an
+// exponentially weighted average, so one Wi-Fi spike does not make the shown
+// ping jump.
+func (l *link) pong(ts, cur uint64) {
+	if ts > cur || (l.havePong && ts <= l.lastPong) {
+		return
+	}
+	first := !l.havePong
+	l.havePong, l.lastPong = true, ts
+	sample := float64(cur - ts)
+	if first {
+		l.rttSmooth = sample
+	} else {
+		l.rttSmooth += (sample - l.rttSmooth) * rttGain
+	}
+	ms := int64(l.rttSmooth + 0.5)
+	if l.s.rttMs.Swap(ms) != ms {
+		l.s.notify()
+	}
+}
+
+// linkStats stores the server's view of this client's uplink.
+func (l *link) linkStats(ls proto.LinkStats) {
+	s := l.s
+	loss := int32(0)
+	if ls.LossPercent != proto.LinkLossUnknown {
+		loss = int32(min(ls.LossPercent, 100)) + 1
+	}
+	jit := int32(ls.JitterMs)
+	changed := s.upLoss.Swap(loss) != loss
+	changed = s.upJitter.Swap(jit) != jit || changed
+	if changed {
+		s.notify()
 	}
 }
 
@@ -298,6 +349,10 @@ func (l *link) accept(sk *sock, from netip.AddrPort, d []byte) {
 		return
 	}
 	l.server.Store(&endpoint{addr: from, sock: sk})
+	// Ask Windows to mark our voice as voice (Wi-Fi priority). qWave calls
+	// can take milliseconds, so they run beside the read loop.
+	l.wg.Add(1)
+	go func() { defer l.wg.Done(); _, _ = l.qos.Add(sk.conn, from) }()
 	l.lastRecv.Store(time.Now().UnixNano())
 	s := l.s
 	s.mu.Lock()
@@ -350,18 +405,27 @@ func (l *link) sendVoice(seq uint16, flags byte, opus []byte) error {
 
 func (l *link) sendPing() {
 	s := l.s
-	var st byte
+	st := byte(0)
 	if s.muted.Load() {
 		st |= proto.PingMuted
 	}
 	if s.deaf.Load() {
 		st |= proto.PingDeafened
 	}
+	// The loss byte is this client's own downlink loss, measured from the
+	// packet counters; the server knows that by the PingLinkLoss bit. While
+	// there is too little traffic to say, send it as "not reported" (v1.0.0
+	// layout), which the server treats the same as no information.
+	var loss uint8
+	if pct, ok := s.DownLoss(); ok {
+		st |= proto.PingLinkLoss
+		loss = uint8(pct)
+	}
 	var buf [proto.PingLen]byte
 	pl := proto.AppendPing(buf[:0], proto.Ping{
 		TimestampMs: s.nowMs(), State: st,
 		RTTMs:       uint16(min(s.rttMs.Load(), 65535)),
-		LossPercent: uint8(s.loss.percent(time.Now().UnixNano())),
+		LossPercent: loss,
 	})
 	_ = l.sendPayload(pl)
 }
@@ -477,7 +541,8 @@ func (s *Session) attempt(everEstablished *bool) (res attemptResult, reason Reas
 		s.connected.Store(false)
 		l.close()
 	}()
-	s.loss.reset()
+	s.upLoss.Store(0)
+	s.upJitter.Store(0)
 
 	retrans := time.NewTicker(tm.HandshakeRetransmit)
 	defer retrans.Stop()

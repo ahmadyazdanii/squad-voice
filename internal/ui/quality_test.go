@@ -85,3 +85,26 @@ func TestMeterDetailOnlyWhileSettingsOpen(t *testing.T) {
 		t.Fatal("detail still requested after closing settings")
 	}
 }
+
+func TestOwnConnectionLine(t *testing.T) {
+	self := engine.UserView{Self: true, LinkKnown: true, PingMs: 23, UpLossPct: 0, DownLossPct: 2}
+	if got, want := ownConnection(self), "Your connection: 23 ms, upload loss 0%, download loss 2%"; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	self.UpLossPct = -1
+	if got, want := ownConnection(self), "Your connection: 23 ms, download loss 2%"; got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	self.DownLossPct, self.PingMs = -1, 0
+	if got := ownConnection(self); got != "" {
+		t.Fatalf("nothing known, got %q", got)
+	}
+	host := engine.UserView{Self: true, LinkKnown: false, PingMs: 1, UpLossPct: 0, DownLossPct: 0}
+	if got := ownConnection(host); got != "" {
+		t.Fatalf("the host's loopback link shows %q", got)
+	}
+	other := engine.UserView{PingMs: 30, LinkKnown: true}
+	if got := ownConnection(other); got != "" {
+		t.Fatalf("another user's row shows %q", got)
+	}
+}

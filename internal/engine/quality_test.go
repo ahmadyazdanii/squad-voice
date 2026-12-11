@@ -75,16 +75,23 @@ func TestAdaptiveFECChangesRate(t *testing.T) {
 	}
 }
 
-func TestWorstPeerLoss(t *testing.T) {
+func TestFECLoss(t *testing.T) {
 	r := []proto.RosterEntry{{ID: 1, Loss: 40}, {ID: 2, Loss: 3}, {ID: 3, Loss: 7}}
-	if got := worstPeerLoss(r, 1); got != 7 {
+	if got := fecLoss(r, 1, -1); got != 7 {
 		t.Fatalf("worst %d, self excluded", got)
 	}
-	if got := worstPeerLoss(r, 9); got != 40 {
+	if got := fecLoss(r, 9, -1); got != 40 {
 		t.Fatalf("worst %d", got)
 	}
-	if worstPeerLoss(nil, 0) != 0 || worstPeerLoss(r[:1], 1) != 0 {
+	if fecLoss(nil, 0, -1) != 0 || fecLoss(r[:1], 1, -1) != 0 {
 		t.Fatal("alone in the room must be 0")
+	}
+	// our own uplink counts, and our own roster entry does not
+	if got := fecLoss(r, 1, 12); got != 12 {
+		t.Fatalf("own uplink ignored: %d", got)
+	}
+	if got := fecLoss(r, 1, 4); got != 7 {
+		t.Fatalf("%d", got)
 	}
 }
 
@@ -292,5 +299,32 @@ func BenchmarkOnCapture(b *testing.B) {
 		copy(work, frames[i%len(frames)])
 		e.onCapture(work)
 		e.loop.clear()
+	}
+}
+
+// A guest sees its own upload and download loss (0 on a clean link) and every
+// row shows 0; the host's own client talks over loopback, so it gets no
+// connection line at all.
+func TestSnapshotLinkFigures(t *testing.T) {
+	a := newNode(t, "Alice", nil)
+	b := newNode(t, "Bob", nil)
+	room(t, a, b)
+	waitFor(t, "Bob's link figures", func() bool {
+		s := b.e.Snapshot().Self
+		return s.LinkKnown && s.UpLossPct == 0 && s.DownLossPct == 0
+	})
+	waitFor(t, "rows", func() bool {
+		u, ok := b.userByName("Alice")
+		return ok && u.PingMs >= 0 && len(b.e.Snapshot().Users) == 2
+	})
+	for _, n := range []*node{a, b} {
+		for _, u := range n.e.Snapshot().Users {
+			if u.LossPct != 0 {
+				t.Fatalf("%s shows %d%% loss for %s on a perfect link", n.e.Snapshot().Self.Name, u.LossPct, u.Name)
+			}
+		}
+	}
+	if s := a.e.Snapshot().Self; s.LinkKnown {
+		t.Fatalf("the host's loopback link must not be shown: %+v", s)
 	}
 }

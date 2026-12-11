@@ -70,7 +70,9 @@ Opus decoding is wrapped in `recover`. A decoder failure drops the affected fram
 - Target depth: adaptive, between **40 ms** and **160 ms**.
 - Initial target: **40 ms**.
 - Target is computed from measured arrival jitter, in the style of RFC 3550.
+- A late packet or an underrun inside a talkspurt raises the target by one 20 ms frame. This happens at most once per second, up to the 160 ms maximum. Without such events the target decays by one frame every 30 s.
 - Target changes are applied only between talkspurts.
+- A clean link stays at 40 ms.
 
 ### 3.6.1 Missing frame handling
 

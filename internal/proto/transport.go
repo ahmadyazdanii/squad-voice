@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"sync"
+	"time"
 )
 
 // Errors returned by Session.
@@ -33,6 +34,7 @@ type Session struct {
 	recv   cipher.AEAD
 	win    ReplayWindow
 	rNonce [12]byte
+	loss   LossMeter
 }
 
 func newGCM(key [32]byte) (cipher.AEAD, error) {
@@ -121,5 +123,15 @@ func (s *Session) Open(dst, d []byte) (plain []byte, newest bool, err error) {
 	}
 	// Commit only after authentication so forged packets cannot burn the window.
 	_, newest = s.win.Commit(ctr)
+	s.loss.Observe(ctr, time.Now().UnixNano())
 	return plain, newest, nil
+}
+
+// RecvLoss returns the loss of the receive direction over the last
+// LossWindow seconds, measured from the packet counter (see LossMeter). ok is
+// false until enough packets were expected.
+func (s *Session) RecvLoss(now time.Time) (pct int, ok bool) {
+	s.recvMu.Lock()
+	defer s.recvMu.Unlock()
+	return s.loss.Percent(now.UnixNano())
 }

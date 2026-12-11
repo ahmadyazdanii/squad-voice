@@ -168,6 +168,7 @@ The first byte of the decrypted payload is the message type.
 | `0x05` | Roster | server to client |
 | `0x06` | Bye | both |
 | `0x07` | Status | server to client |
+| `0x08` | LinkStats | server to client |
 
 #### Voice c2s (0x01)
 
@@ -200,11 +201,13 @@ Sent every **1 s**, and immediately when state changes.
 |-------|------|-------|
 | message type | 1 | `0x03` |
 | client timestamp | 8 (u64) | milliseconds |
-| state flags | 1 | bit 0 = muted, bit 1 = deafened |
+| state flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = the received-loss byte is downlink loss measured from the packet counters |
 | last RTT | 2 (u16) | milliseconds |
-| received loss | 1 (u8) | percent |
+| received loss | 1 (u8) | percent. Downlink loss when state flags bit 2 is set |
 
 Payload size: 13 bytes.
+
+Loss measurement: each receiver measures loss from the AEAD packet counter over a 15 s window and reports it only after at least 10 expected packets. Late or reordered packets are not loss.
 
 #### Pong s2c (0x04)
 
@@ -232,7 +235,7 @@ Per user entry (repeated `count` times):
 | user ID | 1 (u8) | |
 | flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = server-muted, bit 3 = host |
 | ping | 2 (u16) | milliseconds |
-| loss | 1 (u8) | percent |
+| loss | 1 (u8) | percent. That user's own connection: the larger of the uplink loss measured by the server and the downlink loss reported by the client (only if Ping state flags bit 2 is set) |
 | name length | 1 (u8) | |
 | name | N | UTF-8 |
 
@@ -246,6 +249,18 @@ Sent every **1 s** while the client is waiting, and immediately on change.
 | status | 1 (u8) | `0` waiting, `1` admitted, `2` denied, `3` full, `4` locked |
 
 Payload size: 2 bytes.
+
+#### LinkStats s2c (0x08)
+
+Sent every **3 s** to each admitted user.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x08` |
+| uplink loss | 1 (u8) | percent measured by the server; `255` = unknown |
+| uplink jitter | 2 (u16) | milliseconds |
+
+Payload size: 4 bytes. Clients ignore unknown payload types, so v1.0.0 clients are unaffected.
 
 #### Bye (0x06)
 
@@ -262,7 +277,7 @@ Payload size: 2 bytes. Denied and kicked clients do not reconnect automatically.
 
 - Voice is forwarded to every admitted user except the sender and except deafened users.
 - Voice from a server-muted sender is dropped.
-- Per-user limit: **100 voice packets/s**. Packets above the limit are dropped.
+- Per-user limit: **100 voice packets/s**, with bursts of up to **50 packets** allowed. Packets above the limit are dropped.
 - Voice packets with Opus payload larger than **400 bytes** are dropped.
 - The server drops a user after **10 s** without received packets.
 - The client reconnects after **5 s** of silence. Backoff starts at 0.5 s, doubles on each attempt, and is capped at 5 s.
@@ -281,7 +296,7 @@ Payload size: 2 bytes. Denied and kicked clients do not reconnect automatically.
 
 ### 2.9.6 State synchronization
 
-There is no reliable stream. State is resent periodically as full snapshots (Roster at once on a real change, otherwise every 3 s or 5 s; Ping every 1 s; Status every 1 s while waiting). Packet loss self-heals, and there is no head-of-line blocking.
+There is no reliable stream. State is resent periodically as full snapshots (Roster at once on a real change, otherwise every 3 s or 5 s; Ping every 1 s; LinkStats every 3 s; Status every 1 s while waiting). Packet loss self-heals, and there is no head-of-line blocking.
 
 ## 2.10 Invite code
 

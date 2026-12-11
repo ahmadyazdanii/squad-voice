@@ -328,8 +328,8 @@ type proxy struct {
 	up     *net.UDPConn
 	client netip.AddrPort
 	rng    *rand.Rand
-	drop   float64
-	swap   float64
+	drop   [2]float64 // index 1: client to server, 0: server to client
+	swap   [2]float64
 	held   map[bool][]byte
 	closed bool
 }
@@ -346,7 +346,25 @@ func (p *proxy) addr() netip.AddrPort {
 	return p.front.LocalAddr().(*net.UDPAddr).AddrPort()
 }
 
-func (p *proxy) impair(drop, swap float64) { p.mu.Lock(); p.drop, p.swap = drop, swap; p.mu.Unlock() }
+func (p *proxy) impair(drop, swap float64) {
+	p.impairDir(true, drop, swap)
+	p.impairDir(false, drop, swap)
+}
+
+// impairDir impairs one direction only (up: client to server).
+func (p *proxy) impairDir(up bool, drop, swap float64) {
+	i := b2i(up)
+	p.mu.Lock()
+	p.drop[i], p.swap[i] = drop, swap
+	p.mu.Unlock()
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
 
 // roam switches the proxy's server-facing socket (a new source port).
 func (p *proxy) roam() {
@@ -362,7 +380,7 @@ func (p *proxy) roam() {
 // forward applies loss and swap-reordering, then delivers via send.
 func (p *proxy) forward(dir bool, d []byte, send func([]byte)) {
 	p.mu.Lock()
-	if p.rng.Float64() < p.drop {
+	if p.rng.Float64() < p.drop[b2i(dir)] {
 		p.mu.Unlock()
 		return
 	}
@@ -373,7 +391,7 @@ func (p *proxy) forward(dir bool, d []byte, send func([]byte)) {
 		send(h) // the earlier packet arrives after the later one
 		return
 	}
-	if p.rng.Float64() < p.swap {
+	if p.rng.Float64() < p.swap[b2i(dir)] {
 		p.held[dir] = append([]byte(nil), d...)
 		p.mu.Unlock()
 		time.AfterFunc(20*time.Millisecond, func() {
@@ -453,7 +471,8 @@ func TestVoiceThroughLossyReorderingNetwork(t *testing.T) {
 	if got := a.got(hostID); got != 80 {
 		t.Fatalf("reorder-only: received %d/80", got)
 	}
-	if lp := a.LossPercent(); lp != 0 {
+	time.Sleep(60 * time.Millisecond) // let the last held packet arrive
+	if lp, _ := a.DownLoss(); lp != 0 {
 		t.Fatalf("reordering counted as %d%% loss", lp)
 	}
 
@@ -470,8 +489,8 @@ func TestVoiceThroughLossyReorderingNetwork(t *testing.T) {
 	if got < n*85/100 || got > n {
 		t.Fatalf("received %d/%d under 5%% loss", got, n)
 	}
-	if lp := a.LossPercent(); lp < 1 || lp > 12 {
-		t.Fatalf("estimated loss %d%%, expected about 5%%", lp)
+	if lp, ok := a.DownLoss(); !ok || lp < 1 || lp > 12 {
+		t.Fatalf("estimated loss %d%% (known %v), expected about 5%%", lp, ok)
 	}
 	if up := h.voiceFrom(a.Status().UserID); up < n*85/100 {
 		t.Fatalf("host heard %d/%d", up, n)

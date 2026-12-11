@@ -71,9 +71,13 @@ type sess struct {
 	deaf      atomic.Bool
 	srvMuted  atomic.Bool
 	rttMs     atomic.Uint32
-	lossPct   atomic.Uint32
-	vl        voiceLimiter
-	cl        voiceLimiter // all authenticated non-voice packets
+	// downLoss is the downlink loss the client measured from its transport
+	// counters, plus one; zero means the client did not say (a v1.0.0
+	// client, whose loss figure is not about its own link).
+	downLoss atomic.Uint32
+	upJit    jitterEst
+	vl       voiceLimiter
+	cl       voiceLimiter // all authenticated non-voice packets
 
 	name       string // sanitized requested name until admitted, then the unique display name
 	reqName    string
@@ -116,6 +120,7 @@ type Server struct {
 	room   atomic.Pointer[[]*sess]
 	wake   chan struct{}
 	change chan struct{}
+	qosQ   chan *sess
 
 	done      chan struct{}
 	wg        sync.WaitGroup
@@ -184,6 +189,7 @@ func Start(cfg Config) (*Server, error) {
 		hsQ:         make(chan initJob, handshakeQueueSize),
 		wake:        make(chan struct{}, 1),
 		change:      make(chan struct{}, 1),
+		qosQ:        make(chan *sess, 64),
 		done:        make(chan struct{}),
 		sessions:    map[uint32]*sess{},
 		byKey:       map[[32]byte]*sess{},
@@ -234,7 +240,8 @@ func Start(cfg Config) (*Server, error) {
 		s.wg.Add(1)
 		go func() { defer s.wg.Done(); r.loop() }()
 	}
-	s.wg.Add(3)
+	s.wg.Add(4)
+	go func() { defer s.wg.Done(); s.qosWorker() }()
 	go func() { defer s.wg.Done(); s.handshakeWorker() }()
 	go func() { defer s.wg.Done(); s.maintain() }()
 	go func() { defer s.wg.Done(); s.notifier() }()
@@ -322,6 +329,35 @@ func (s *Server) lookup(id uint32) *sess {
 	sc := s.sessions[id]
 	s.mu.RUnlock()
 	return sc
+}
+
+// setDownLoss records the downlink loss a client reported (pct < 0: none).
+func (sc *sess) setDownLoss(pct int) {
+	if pct < 0 {
+		sc.downLoss.Store(0)
+		return
+	}
+	sc.downLoss.Store(uint32(min(pct, 100)) + 1)
+}
+
+// uplinkLoss is the loss of the client's uplink, measured here from the
+// transport counters. ok is false while there is too little traffic.
+func (sc *sess) uplinkLoss(now time.Time) (pct int, ok bool) {
+	if sc.ps == nil {
+		return 0, false
+	}
+	return sc.ps.RecvLoss(now)
+}
+
+// linkLoss is the loss shown for this user: the worse of the uplink measured
+// here and the downlink the client reports. Clients that do not report their
+// downlink from counters (v1.0.0) count by uplink only.
+func (sc *sess) linkLoss(now time.Time) int {
+	pct, _ := sc.uplinkLoss(now)
+	if d := sc.downLoss.Load(); d > 0 {
+		pct = max(pct, int(d-1))
+	}
+	return min(pct, 100)
 }
 
 // sendPayload seals and sends one control payload to a session (not the voice

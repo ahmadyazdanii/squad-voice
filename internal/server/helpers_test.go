@@ -29,6 +29,7 @@ func srvTimings() Timings {
 		UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: 1500 * time.Millisecond,
 		WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,
 		StatusInterval: 100 * time.Millisecond, Tick: 20 * time.Millisecond,
+		LinkStatsInterval: 100 * time.Millisecond,
 	}
 }
 

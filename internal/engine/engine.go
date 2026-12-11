@@ -600,7 +600,7 @@ func (e *Engine) onClientChange(s *client.Session) {
 	}
 	worst := 0
 	if st.State == client.StateConnected {
-		worst = worstPeerLoss(st.Roster, self)
+		worst = fecLoss(st.Roster, self, st.UpLossPct)
 	}
 	e.peerLoss.Store(int32(worst))
 	e.canSend.Store(st.State == client.StateConnected && !serverMuted)
@@ -1074,10 +1074,13 @@ func (e *Engine) RemoveMember(key [32]byte) error {
 	return srv.RemoveMember(key)
 }
 
-// worstPeerLoss is the highest loss percentage any other user reports in the
-// roster. It is what the adaptive FEC reacts to.
-func worstPeerLoss(roster []proto.RosterEntry, self int) int {
-	worst := 0
+// fecLoss is what the adaptive FEC reacts to: the worse of our own uplink
+// loss (measured by the server, -1 if unknown) and the highest loss any other
+// user has in the roster. A roster loss is that user's worse direction, so it
+// can include their uplink, which our stream does not use; erring towards
+// FEC costs only some bitrate, and the 30 s hold-off stops it flapping.
+func fecLoss(roster []proto.RosterEntry, self, ownUplink int) int {
+	worst := max(ownUplink, 0)
 	for _, u := range roster {
 		if int(u.ID) != self {
 			worst = max(worst, int(u.Loss))

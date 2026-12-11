@@ -30,6 +30,13 @@ const (
 	lateWindow      = 64 // after a talkspurt, packets this far behind are late
 	farAhead        = ringSize - 16
 
+	// Adaptation to spikes the RFC 3550 estimate underrates (Wi-Fi): a late
+	// packet or an underrun raises the target by one frame, at most once per
+	// bumpCooldown frames; every decayFrames frames without either, it falls
+	// back by one. The target itself still only changes between talkspurts.
+	bumpCooldown = 50   // 1 s
+	decayFrames  = 1500 // 30 s
+
 	// FlagLast marks the last frame of a talkspurt.
 	FlagLast = 1
 )
@@ -75,6 +82,7 @@ type Stats struct {
 
 	JitterMs     float64
 	TargetFrames int
+	BumpFrames   int // frames added to the RFC 3550 target after late packets or underruns
 	DepthFrames  int
 }
 
@@ -121,6 +129,12 @@ type Buffer struct {
 	highCnt    int
 	target     int
 
+	bump      int   // extra target frames earned by late packets and underruns
+	ticks     int64 // Pop calls so far (one per 20 ms of playout)
+	lastBump  int64 // tick of the last raise
+	quietFrom int64 // tick of the last raise or decay
+	noAdapt   bool  // tests: compare with the estimate alone
+
 	jit       float64
 	prevSeq   uint16
 	prevAt    time.Time
@@ -137,7 +151,7 @@ type Buffer struct {
 
 // New returns a buffer decoding with dec.
 func New(dec FrameDecoder) *Buffer {
-	return &Buffer{dec: dec, target: minTargetFrames}
+	return &Buffer{dec: dec, target: minTargetFrames, lastBump: -bumpCooldown}
 }
 
 // Reset drops all state (e.g. when the user leaves). Statistics are kept.
@@ -146,6 +160,7 @@ func (b *Buffer) Reset() {
 	b.clearAll()
 	b.st, b.hasPrev, b.haveEnd, b.plcRun, b.highCnt, b.waitFrames = idle, false, false, 0, 0, 0
 	b.prevValid = false
+	b.bump = 0
 	b.mu.Unlock()
 }
 
@@ -155,6 +170,7 @@ func (b *Buffer) Stats() Stats {
 	s := b.stats
 	s.JitterMs = b.jit
 	s.TargetFrames = b.target
+	s.BumpFrames = b.bump
 	if b.st != idle {
 		s.DepthFrames = b.depth()
 	}
@@ -178,8 +194,29 @@ func (b *Buffer) depth() int {
 }
 
 func (b *Buffer) computeTarget() int {
-	t := int(math.Round((40 + 3*b.jit) / frameMs))
+	t := int(math.Round((40+3*b.jit)/frameMs)) + b.bump
 	return min(max(t, minTargetFrames), maxTargetFrames)
+}
+
+// hurt notes that a packet arrived too late or the buffer ran dry in the
+// middle of a talkspurt: the target was too low for this link.
+func (b *Buffer) hurt() {
+	if b.noAdapt {
+		return
+	}
+	if b.bump < maxTargetFrames-minTargetFrames && b.ticks-b.lastBump >= bumpCooldown {
+		b.bump++
+		b.lastBump = b.ticks
+	}
+	b.quietFrom = b.ticks
+}
+
+// relax lowers the extra target by a frame after decayFrames without trouble.
+func (b *Buffer) relax() {
+	if b.bump > 0 && b.ticks-b.quietFrom >= decayFrames {
+		b.bump--
+		b.quietFrom = b.ticks
+	}
 }
 
 func (b *Buffer) anchor(seq uint16) {
@@ -222,6 +259,7 @@ func (b *Buffer) Push(seq uint16, flags byte, opus []byte, arrival time.Time) {
 			b.nextSeq = seq
 		case d < 0:
 			b.stats.Late++
+			b.hurt()
 			return
 		case d >= farAhead:
 			b.stats.Overflows++
@@ -230,6 +268,7 @@ func (b *Buffer) Push(seq uint16, flags byte, opus []byte, arrival time.Time) {
 	case playing:
 		if d < 0 {
 			b.stats.Late++
+			b.hurt()
 			return
 		}
 		if d >= farAhead {
@@ -322,6 +361,8 @@ func (b *Buffer) take(s *slot, dst *[maxPkt]byte) int {
 
 // plan decides what Pop does and copies the needed packets. Called with mu held.
 func (b *Buffer) plan() (act action, curN, nxtN, drpN, plcIdx int) {
+	b.ticks++
+	b.relax()
 	if b.st == idle {
 		return actSilence, 0, 0, 0, 0
 	}
@@ -390,6 +431,9 @@ func (b *Buffer) plan() (act action, curN, nxtN, drpN, plcIdx int) {
 	// Nothing newer is queued: hold the position so a late packet can still
 	// be played, concealing meanwhile; give up after maxPLC frames.
 	if b.plcRun < maxPLC {
+		if b.plcRun == 0 {
+			b.hurt() // an underrun inside a talkspurt
+		}
 		idx := b.plcRun
 		b.plcRun++
 		b.stats.Concealed++

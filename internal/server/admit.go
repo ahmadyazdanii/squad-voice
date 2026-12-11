@@ -96,6 +96,7 @@ func (s *Server) admitLocked(sc, replaced *sess) {
 	sc.srvMuted.Store(muted)
 	sc.state.Store(stAdmitted)
 	s.rebuildRoomLocked()
+	s.qosNotify(sc)
 }
 
 func (s *Server) uniqueNameLocked(base string, exclude *sess) string {
@@ -157,6 +158,7 @@ func (s *Server) removeLocked(sc *sess) {
 	}
 	if prev == stAdmitted {
 		s.rebuildRoomLocked()
+		s.qosNotify(sc)
 	}
 }
 
@@ -439,12 +441,13 @@ func (s *Server) Users() []User {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	room := *s.room.Load()
+	now := time.Now()
 	out := make([]User, 0, len(room))
 	for _, sc := range room {
 		out = append(out, User{
 			ID: sc.uid, Name: sc.name, Key: sc.key, Fingerprint: proto.Fingerprint(sc.key),
 			Host: s.isHostKey(sc.key), Muted: sc.muted.Load(), Deafened: sc.deaf.Load(),
-			ServerMuted: sc.srvMuted.Load(), PingMs: int(sc.rttMs.Load()), LossPct: int(sc.lossPct.Load()),
+			ServerMuted: sc.srvMuted.Load(), PingMs: int(sc.rttMs.Load()), LossPct: sc.linkLoss(now),
 		})
 	}
 	return out

@@ -99,6 +99,7 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	if newest {
 		if ep := sc.loc.Load(); ep.addr != from || ep.conn != r.conn {
 			sc.loc.Store(&endpoint{addr: from, conn: r.conn})
+			s.qosNotify(sc)
 		}
 	}
 	if !sc.confirmed.Load() {
@@ -132,6 +133,7 @@ func (r *reader) voice(sc *sess, pl []byte, now int64) {
 	if err != nil || len(opus) == 0 || len(opus) > proto.MaxOpus {
 		return
 	}
+	sc.upJit.observe(seq, flags&1 != 0, now)
 	if !sc.vl.allow(now) {
 		return
 	}
@@ -161,7 +163,11 @@ func (r *reader) ping(sc *sess, pl []byte) {
 	changed := sc.muted.Swap(muted) != muted
 	changed = sc.deaf.Swap(deaf) != deaf || changed
 	sc.rttMs.Store(uint32(p.RTTMs))
-	sc.lossPct.Store(uint32(p.LossPercent))
+	if p.State&proto.PingLinkLoss != 0 {
+		sc.setDownLoss(int(p.LossPercent))
+	} else {
+		sc.setDownLoss(-1)
+	}
 	if changed && sc.state.Load() == stAdmitted {
 		r.s.kickMaintenance()
 	}

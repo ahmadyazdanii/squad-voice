@@ -28,6 +28,8 @@ Kick, server-mute, room lock, and member management are direct in-process method
 | `internal/client` | Client session: connect, reconnect, ping, roster, status, rooms |
 | `internal/nat` | STUN, UPnP, local address discovery |
 | `internal/jitter` | Adaptive jitter buffer |
+| `internal/sched` | Process priority and Windows power throttling while in a room |
+| `internal/qos` | Windows qWAVE voice traffic marking (best effort) |
 | `internal/codec` | Thin wrapper around gopus |
 | `internal/dsp` | High-pass filter, noise suppressor, AGC, voice gate, limiter |
 | `internal/audio` | WASAPI devices, capture, render |
@@ -75,6 +77,8 @@ Measured on an i7-13620H:
 - Handshake cryptography: separate goroutine with a bounded queue, so handshakes cannot delay voice.
 - Socket buffers: 256 KiB.
 - Audio threads: locked OS thread, registered with MMCSS as "Pro Audio".
+- While in a room, the process runs at ABOVE_NORMAL priority with Windows power throttling off. Both are restored on leaving the room.
+- Voice packets are marked as voice traffic through Windows qWAVE. This is best effort and helps on Wi-Fi. It is not applied on loopback.
 
 ## 1.8 Latency
 
