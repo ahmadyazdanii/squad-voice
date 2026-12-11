@@ -1,0 +1,267 @@
+package engine
+
+import (
+	"math"
+	"sync/atomic"
+	"time"
+
+	"squadvoice/internal/audio"
+	"squadvoice/internal/client"
+	"squadvoice/internal/codec"
+	"squadvoice/internal/dsp"
+	"squadvoice/internal/jitter"
+)
+
+const frameSamples = audio.FrameSamples
+
+// MaxRemotes is the number of remote voices mixed at once.
+const MaxRemotes = 16
+
+// speakingHold keeps the speaking indicator on briefly after the last played
+// frame so it does not flicker between packets.
+const speakingHold = 250 * time.Millisecond
+
+// capSettings is an immutable snapshot of what the capture thread needs. The
+// capture thread applies it to its own dsp objects; no other goroutine ever
+// touches them.
+type capSettings struct {
+	gainDB    float64
+	ns, agc   bool
+	ptt       bool
+	threshold float64
+}
+
+// remote is one other user's playback state.
+type remote struct {
+	id      uint8
+	name    atomicString
+	created time.Time
+	buf     *jitter.Buffer
+
+	gain       atomic.Uint32 // float32 bits
+	muted      atomic.Bool
+	lastActive atomic.Int64 // unix nanoseconds of the last played frame
+}
+
+func (r *remote) setGain(g float32) { r.gain.Store(math.Float32bits(g)) }
+
+// captureState is owned by the capture thread.
+type captureState struct {
+	chain   *dsp.CaptureChain
+	enc     *codec.Encoder
+	applied *capSettings
+	gainLin float32
+	seq     uint16
+	talking bool
+	peak    float64
+	pkt     [codec.MaxPacketBytes]byte
+	zero    [frameSamples]float32
+}
+
+func (c *captureState) apply(s *capSettings) {
+	c.applied = s
+	c.chain.InputGainDB = s.gainDB
+	c.chain.NoiseSuppress = s.ns
+	c.chain.AutoGain = s.agc
+	c.gainLin = dsp.DBToLinear(s.gainDB)
+	if s.ptt {
+		c.chain.Gate.SetMode(dsp.GatePTT)
+	} else {
+		c.chain.Gate.SetMode(dsp.GateVoice)
+	}
+	c.chain.Gate.SetThreshold(s.threshold)
+}
+
+// renderState is owned by the render thread.
+type renderState struct {
+	mix  [frameSamples]float32
+	tmp  [frameSamples]float32
+	cues cuePlayer
+	lim  *dsp.SoftLimiter
+}
+
+// loopRing is a single-producer single-consumer ring of frames used by the
+// mic test to carry processed microphone audio to the render thread.
+type loopRing struct {
+	frames [8][frameSamples]float32
+	head   atomic.Uint32 // written by the producer
+	tail   atomic.Uint32 // written by the consumer
+}
+
+func (l *loopRing) write(frame []float32) {
+	h, t := l.head.Load(), l.tail.Load()
+	if h-t >= uint32(len(l.frames)) {
+		return
+	}
+	copy(l.frames[h%uint32(len(l.frames))][:], frame)
+	l.head.Store(h + 1)
+}
+
+// read returns the next frame, or nil. A small cushion is kept so clock
+// differences between the two streams do not cause constant underruns.
+func (l *loopRing) read() *[frameSamples]float32 {
+	h, t := l.head.Load(), l.tail.Load()
+	if h == t {
+		return nil
+	}
+	f := &l.frames[t%uint32(len(l.frames))]
+	l.tail.Store(t + 1)
+	return f
+}
+
+func (l *loopRing) clear() { l.tail.Store(l.head.Load()) }
+
+func f64bits(v float64) uint64 { return math.Float64bits(v) }
+func bitsf64(b uint64) float64 { return math.Float64frombits(b) }
+
+// onCapture runs on the capture audio thread for every 20 ms of microphone
+// audio.
+func (e *Engine) onCapture(frame []float32) {
+	c := &e.cap
+	if s := e.capSet.Load(); s != c.applied {
+		c.apply(s)
+	}
+	if len(frame) != frameSamples {
+		return
+	}
+	micTest := e.micTest.Load()
+	muted := e.muted.Load() || e.deaf.Load()
+	sess := e.cur.Load()
+	canSend := sess != nil && e.canSend.Load()
+
+	if muted && !micTest {
+		// Only the meter runs while muted: no filters, no encoding.
+		dsp.ApplyGain(frame, c.gainLin)
+		e.storeLevel(dsp.RMSdBFS(frame))
+		if c.talking && canSend {
+			e.sendLast(sess)
+		}
+		c.talking = false
+		c.chain.Gate.Reset()
+		e.selfTalking.Store(false)
+		return
+	}
+
+	send, last := c.chain.Process(frame, e.ptt.Load())
+	e.storeLevel(c.chain.LevelDB)
+	if micTest && send {
+		e.loop.write(frame)
+	}
+
+	if muted || !canSend {
+		if c.talking && canSend {
+			e.sendLast(sess)
+		}
+		c.talking = false
+		c.chain.Gate.Reset()
+		e.selfTalking.Store(micTest && send)
+		return
+	}
+	if !send {
+		c.talking = false
+		e.selfTalking.Store(false)
+		return
+	}
+	if !c.talking {
+		c.enc.Reset()
+		c.talking = true
+	}
+	n, err := c.enc.Encode(frame, c.pkt[:])
+	if err == nil {
+		var flags byte
+		if last {
+			flags = jitter.FlagLast
+		}
+		if sess.SendVoice(c.seq, flags, c.pkt[:n]) == nil {
+			c.seq++
+		}
+	}
+	if last {
+		c.talking = false
+	}
+	e.selfTalking.Store(true)
+}
+
+// sendLast ends an open talkspurt with a silent frame carrying the last flag.
+func (e *Engine) sendLast(sess *client.Session) {
+	c := &e.cap
+	n, err := c.enc.Encode(c.zero[:], c.pkt[:])
+	if err != nil {
+		return
+	}
+	if sess.SendVoice(c.seq, jitter.FlagLast, c.pkt[:n]) == nil {
+		c.seq++
+	}
+}
+
+func (e *Engine) storeLevel(db float64) {
+	c := &e.cap
+	c.peak = math.Max(db, c.peak-0.6)
+	e.levelBits.Store(f64bits(db))
+	e.peakBits.Store(f64bits(c.peak))
+}
+
+// onRender runs on the render audio thread and fills 20 ms of output. It does
+// not allocate.
+func (e *Engine) onRender(out []float32) {
+	r := &e.ren
+	if len(out) != frameSamples {
+		clear(out)
+		return
+	}
+	if bits := e.cueReq.Swap(0); bits != 0 {
+		r.cues.start(bits)
+	}
+	deaf := e.deaf.Load()
+	clear(r.mix[:])
+	var now int64
+	for i := range e.remotes {
+		rm := e.remotes[i].Load()
+		if rm == nil {
+			continue
+		}
+		if !rm.buf.Pop(r.tmp[:]).Active() {
+			continue
+		}
+		if now == 0 {
+			now = time.Now().UnixNano()
+		}
+		rm.lastActive.Store(now)
+		if deaf || rm.muted.Load() {
+			continue
+		}
+		g := math.Float32frombits(rm.gain.Load())
+		for j, v := range r.tmp {
+			r.mix[j] += v * g
+		}
+	}
+	if f := e.loop.read(); f != nil && e.micTest.Load() && !deaf {
+		for j, v := range f {
+			r.mix[j] += v
+		}
+	}
+	if deaf {
+		r.cues = cuePlayer{}
+		clear(out)
+		return
+	}
+	r.cues.mix(r.mix[:])
+	m := math.Float32frombits(e.master.Load())
+	for j, v := range r.mix {
+		r.mix[j] = v * m
+	}
+	r.lim.Process(r.mix[:])
+	copy(out, r.mix[:])
+}
+
+// atomicString is a string readable from any goroutine.
+type atomicString struct{ p atomic.Pointer[string] }
+
+func (a *atomicString) get() string {
+	if s := a.p.Load(); s != nil {
+		return *s
+	}
+	return ""
+}
+
+func (a *atomicString) set(s string) { a.p.Store(&s) }

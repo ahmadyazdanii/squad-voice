@@ -1,0 +1,65 @@
+# git-cliff configuration for the release changelog (see CONTRIBUTING.md).
+# Used by .github/workflows/release.yml; commit logins come from the GitHub
+# integration (GITHUB_TOKEN). Output is Markdown for the release body.
+
+[remote.github]
+owner = "ahmadyazdanii"
+repo = "squad-voice"
+
+[changelog]
+header = ""
+footer = ""
+trim = true
+body = '''
+{% if commits | length == 0 -%}
+No user-facing changes.
+{% endif -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim | upper_first }}
+{% for commit in commits %}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim | upper_first }} ([{{ commit.id | truncate(length=7, end="") }}](https://github.com/ahmadyazdanii/squad-voice/commit/{{ commit.id }})) by {% if commit.remote.username %}@{{ commit.remote.username }}{% else %}{{ commit.author.name | default(value="unknown") | replace(from="@", to="") | replace(from="[", to="") | replace(from="]", to="") | replace(from="<", to="") | replace(from=">", to="") | replace(from="`", to="") | replace(from="*", to="") | replace(from="_", to="") | replace(from="|", to="") | replace(from="&", to="") | replace(from="#", to="") | replace(from=":", to="") | replace(from="\\", to="") | trim }}{% endif %}
+{%- endfor %}
+{% endfor %}
+{% if previous.version -%}
+**Full changelog**: [{{ previous.version }}...{{ version }}](https://github.com/ahmadyazdanii/squad-voice/compare/{{ previous.version }}...{{ version }})
+{%- else -%}
+**Full changelog**: [commits up to {{ version }}](https://github.com/ahmadyazdanii/squad-voice/commits/{{ version }})
+{%- endif %}
+'''
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+protect_breaking_commits = true
+filter_commits = false
+topo_order = false
+sort_commits = "oldest"
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"
+
+# Make commit text harmless in Markdown: no mentions, links, autolinks, HTML,
+# emphasis or code. Runs before parsing; "(" and ")" are left alone so
+# "type(scope):" still parses.
+commit_preprocessors = [
+  { pattern = '&', replace = '&amp;' },
+  { pattern = '([\\`*_\[\]<>|~])', replace = '\$1' },
+  { pattern = '#', replace = '#&#8203;' },
+  { pattern = '@', replace = '@&#8203;' },
+  { pattern = '://', replace = ':&#8203;//' },
+  { pattern = '(?i)www\.', replace = 'www&#8203;.' },
+  { pattern = '(?i)^(initial commit|first commit|init)$', replace = 'first public release' },
+]
+
+commit_parsers = [
+  { message = '^Merge ', skip = true },
+  { message = '^chore\(release\)', skip = true },
+  { message = '^[a-z]+(\(.*\))?!:', group = "<!-- 0 -->Breaking changes" },
+  { footer = '^BREAKING[ -]CHANGE', group = "<!-- 0 -->Breaking changes" },
+  { message = '^(ci|chore|style|test)(\(.*\))?!?:', skip = true },
+  { message = '^feat(\(.*\))?:', group = "<!-- 1 -->Features" },
+  { message = '^first public release$', group = "<!-- 1 -->Features" },
+  { message = '^fix(\(.*\))?:', group = "<!-- 2 -->Bug fixes" },
+  { message = '^perf(\(.*\))?:', group = "<!-- 3 -->Performance" },
+  { message = '^security(\(.*\))?:', group = "<!-- 4 -->Security" },
+  { message = '^docs?(\(.*\))?:', group = "<!-- 5 -->Documentation" },
+  { message = '.*', group = "<!-- 6 -->Other" },
+]

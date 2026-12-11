@@ -1,0 +1,357 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"squadvoice/internal/invite"
+	"squadvoice/internal/members"
+	"squadvoice/internal/nat"
+	"squadvoice/internal/proto"
+	"squadvoice/internal/udpsock"
+)
+
+// Errors returned by the management API.
+var (
+	ErrNotFound     = errors.New("server: no such user or request")
+	ErrRoomFull     = errors.New("server: room is full")
+	ErrIsHost       = errors.New("server: cannot do that to the host")
+	ErrNotPersisted = errors.New("server: the saved member list could not be updated")
+	ErrStopped      = errors.New("server: stopped")
+	ErrNoAddress    = errors.New("server: no reachable address known yet")
+	errInvalidCfg   = errors.New("server: invalid configuration")
+)
+
+type endpoint struct {
+	addr netip.AddrPort
+	conn *net.UDPConn
+}
+
+const (
+	stUnconfirmed uint32 = iota
+	stWaiting
+	stAdmitted
+	stRejected
+	stClosed
+)
+
+// sess is one handshaken client. Fields without a comment are immutable after
+// creation; atomics are read lock-free on the voice path; the rest are
+// guarded by Server.mu.
+type sess struct {
+	id   uint32
+	uid  uint8
+	key  [32]byte
+	ps   *proto.Session
+	sas  string
+	init [proto.InitLen]byte
+	resp []byte
+
+	mode     uint8
+	inviteID [8]byte
+	reserved bool // holds an invite reservation (guarded by Server.mu)
+	approved bool // admitted without waiting (member, host, or admitted this run)
+	reject   byte // non-zero: Status code to deliver, then close
+
+	created   int64 // unix nanos
+	loc       atomic.Pointer[endpoint]
+	state     atomic.Uint32
+	confirmed atomic.Bool
+	lastRecv  atomic.Int64
+	muted     atomic.Bool
+	deaf      atomic.Bool
+	srvMuted  atomic.Bool
+	rttMs     atomic.Uint32
+	lossPct   atomic.Uint32
+	vl        voiceLimiter
+	cl        voiceLimiter // all authenticated non-voice packets
+
+	name       string // sanitized requested name until admitted, then the unique display name
+	reqName    string
+	waitSince  int64 // guarded by Server.mu
+	lastStatus int64 // maintenance goroutine only
+}
+
+type pendingEntry struct {
+	id   uint32
+	sess *sess
+}
+
+type tsEntry struct {
+	ts   uint64
+	seen int64
+}
+
+type initJob struct {
+	d    [proto.InitLen]byte
+	from netip.AddrPort
+	conn *net.UDPConn
+}
+
+// Server is a running relay.
+type Server struct {
+	cfg     Config
+	log     *slog.Logger
+	mac1    [32]byte
+	members *members.Store
+	invites *invite.Manager
+	tm      Timings
+	hostKey [32]byte
+
+	conns  []*net.UDPConn
+	addr4  netip.AddrPort
+	stun   *nat.STUN
+	lim    *handshakeLimiter
+	hsQ    chan initJob
+	room   atomic.Pointer[[]*sess]
+	wake   chan struct{}
+	change chan struct{}
+
+	done      chan struct{}
+	wg        sync.WaitGroup
+	stopOnce  sync.Once
+	stopped   atomic.Bool
+	natCancel context.CancelFunc
+
+	mu          sync.RWMutex
+	sessions    map[uint32]*sess
+	byKey       map[[32]byte]*sess // confirmed session per key
+	byInit      map[[proto.InitLen]byte]*sess
+	pending     map[[32]byte]*pendingEntry
+	nextPendID  uint32
+	admittedRun map[[32]byte]struct{}
+	banned      map[[32]byte]struct{}
+	stamps      map[[32]byte]tsEntry
+	locked      bool
+	revoked     map[[32]byte]struct{} // removal not persisted: unapproved this run
+	mutedKeys   map[[32]byte]struct{} // server-mute outlives reconnects
+	rosterSends atomic.Uint64
+	rosterRev   uint32
+	rosterBody  []byte
+
+	netMu  sync.Mutex
+	netSt  NetworkStatus
+	mapper *nat.Mapping
+}
+
+// Start opens the sockets and begins serving. It returns once the server is
+// listening; address discovery (UPnP, STUN) continues in the background.
+func Start(cfg Config) (*Server, error) {
+	cfg.Timings.fill()
+	if cfg.Identity.Public == ([32]byte{}) {
+		return nil, errInvalidCfg
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = time.Now
+	}
+	if cfg.Members == nil {
+		cfg.Members, _ = members.Open("")
+	}
+	if cfg.Listen4 == "" {
+		cfg.Listen4 = netip.AddrPortFrom(netip.IPv4Unspecified(), DefaultPort).String()
+	}
+	a4, err := netip.ParseAddrPort(cfg.Listen4)
+	if err != nil || !a4.Addr().Is4() {
+		return nil, errInvalidCfg
+	}
+	c4, err := udpsock.Listen("udp4", a4)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{
+		cfg:         cfg,
+		log:         cfg.Logger,
+		mac1:        proto.MAC1Key(cfg.Identity.Public),
+		members:     cfg.Members,
+		invites:     invite.NewManager(cfg.Clock),
+		tm:          cfg.Timings,
+		hostKey:     cfg.HostClientKey,
+		conns:       []*net.UDPConn{c4},
+		lim:         newLimiter(),
+		hsQ:         make(chan initJob, handshakeQueueSize),
+		wake:        make(chan struct{}, 1),
+		change:      make(chan struct{}, 1),
+		done:        make(chan struct{}),
+		sessions:    map[uint32]*sess{},
+		byKey:       map[[32]byte]*sess{},
+		byInit:      map[[proto.InitLen]byte]*sess{},
+		pending:     map[[32]byte]*pendingEntry{},
+		admittedRun: map[[32]byte]struct{}{},
+		banned:      map[[32]byte]struct{}{},
+		mutedKeys:   map[[32]byte]struct{}{},
+		revoked:     map[[32]byte]struct{}{},
+		stamps:      map[[32]byte]tsEntry{},
+	}
+	empty := []*sess{}
+	s.room.Store(&empty)
+	s.addr4 = c4.LocalAddr().(*net.UDPAddr).AddrPort()
+	s.addr4 = netip.AddrPortFrom(s.addr4.Addr().Unmap(), s.addr4.Port())
+
+	if !cfg.DisableIPv6 {
+		l6 := cfg.Listen6
+		if l6 == "" {
+			l6 = netip.AddrPortFrom(netip.IPv6Unspecified(), s.addr4.Port()).String()
+		}
+		if a6, err := netip.ParseAddrPort(l6); err == nil && a6.Addr().Is6() {
+			if c6, err := udpsock.Listen("udp6", a6); err == nil {
+				s.conns = append(s.conns, c6)
+			} else {
+				s.log.Info("ipv6 listener unavailable", "err", err)
+			}
+		}
+	}
+	for _, c := range s.conns {
+		ap := c.LocalAddr().(*net.UDPAddr).AddrPort()
+		s.netSt.Listen = append(s.netSt.Listen, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
+	}
+	s.stun = nat.NewSTUN(func(to netip.AddrPort, b []byte) error {
+		_, err := c4.WriteToUDPAddrPort(b, to)
+		return err
+	})
+
+	if cfg.Candidates != nil {
+		// Explicit candidates are used verbatim (loopback is allowed here).
+		s.netSt.Candidates = append([]netip.AddrPort(nil), cfg.Candidates...)
+	}
+	for _, c := range s.conns {
+		r := &reader{s: s, conn: c, out: make([]byte, 0, proto.MaxDatagram), dg: make([]byte, 0, proto.MaxDatagram)}
+		s.wg.Add(1)
+		go func() { defer s.wg.Done(); r.loop() }()
+	}
+	s.wg.Add(3)
+	go func() { defer s.wg.Done(); s.handshakeWorker() }()
+	go func() { defer s.wg.Done(); s.maintain() }()
+	go func() { defer s.wg.Done(); s.notifier() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s.natCancel = cancel
+	s.wg.Add(1)
+	go func() { defer s.wg.Done(); s.discover(ctx) }()
+	return s, nil
+}
+
+// Addr returns the IPv4 address the server listens on.
+func (s *Server) Addr() netip.AddrPort { return s.addr4 }
+
+// Stop tells connected clients the host closed, releases the UPnP mapping,
+// closes the sockets, and waits for all goroutines.
+func (s *Server) Stop() { s.shutdown(true) }
+
+// Abort stops without notifying clients, as if the process had crashed.
+func (s *Server) Abort() { s.shutdown(false) }
+
+func (s *Server) shutdown(bye bool) {
+	s.stopOnce.Do(func() {
+		s.stopped.Store(true)
+		if bye {
+			s.mu.RLock()
+			all := make([]*sess, 0, len(s.sessions))
+			for _, sc := range s.sessions {
+				if sc.confirmed.Load() {
+					all = append(all, sc)
+				}
+			}
+			s.mu.RUnlock()
+			for _, sc := range all {
+				s.sendBye(sc, proto.ByeHostClosed)
+			}
+		}
+		close(s.done)
+		s.natCancel()
+		for _, c := range s.conns {
+			c.Close()
+		}
+		s.wg.Wait()
+		s.netMu.Lock()
+		m := s.mapper
+		s.mapper = nil
+		s.netMu.Unlock()
+		if m != nil {
+			m.Close()
+		}
+	})
+}
+
+func (s *Server) nowNs() int64 { return time.Now().UnixNano() }
+
+func (s *Server) notify() {
+	select {
+	case s.change <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) notifier() {
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-s.change:
+			if f := s.cfg.OnChange; f != nil {
+				f()
+			}
+		}
+	}
+}
+
+func (s *Server) kickMaintenance() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) lookup(id uint32) *sess {
+	s.mu.RLock()
+	sc := s.sessions[id]
+	s.mu.RUnlock()
+	return sc
+}
+
+// sendPayload seals and sends one control payload to a session (not the voice
+// path, so a pooled buffer is fine).
+func (s *Server) sendPayload(sc *sess, payload []byte) {
+	ep := sc.loc.Load()
+	if ep == nil {
+		return
+	}
+	bp := bufPool.Get().(*[]byte)
+	dg, err := sc.ps.AppendData((*bp)[:0], payload)
+	if err == nil {
+		_, _ = ep.conn.WriteToUDPAddrPort(dg, ep.addr)
+	}
+	bufPool.Put(bp)
+}
+
+var bufPool = sync.Pool{New: func() any { b := make([]byte, 0, proto.MaxDatagram); return &b }}
+
+func (s *Server) sendBye(sc *sess, reason byte) {
+	var p [2]byte
+	pl := proto.AppendBye(p[:0], reason)
+	for i := 0; i < 3; i++ {
+		s.sendPayload(sc, pl)
+	}
+}
+
+func (s *Server) sendStatus(sc *sess, status byte) {
+	var p [2]byte
+	s.sendPayload(sc, proto.AppendStatus(p[:0], status))
+}
+
+func randUint32() uint32 {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return binary.BigEndian.Uint32(b[:])
+}

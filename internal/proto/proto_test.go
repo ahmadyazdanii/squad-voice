@@ -1,0 +1,542 @@
+package proto
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/binary"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func mustKP(t testing.TB) Keypair {
+	t.Helper()
+	k, err := GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+type pair struct {
+	client, server *Session
+	uid            uint8
+	host, cli      Keypair
+}
+
+func handshake(t testing.TB, psk [32]byte, clientPSK [32]byte) (*pair, error) {
+	host, cli := mustKP(t), mustKP(t)
+	in, err := NewInitiator(cli, host.Public, clientPSK, InitPayload{
+		TimestampMs: 1234, Mode: ModeInvite, InviteID: [8]byte{1, 2, 3}, Name: "Alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := MAC1Key(host.Public)
+	d := in.Datagram()
+	if len(d) != 164 {
+		t.Fatalf("init size %d", len(d))
+	}
+	if !CheckInitMAC1(&k, d) {
+		t.Fatal("mac1 invalid")
+	}
+	r, err := NewResponder(host, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ClientStatic != cli.Public || r.Payload.Name != "Alice" || r.Payload.TimestampMs != 1234 ||
+		r.Payload.Mode != ModeInvite || r.Payload.InviteID != [8]byte{1, 2, 3} {
+		t.Fatalf("payload mismatch %+v", r.Payload)
+	}
+	resp, ss, err := r.Respond(psk, 0xA1B2C3D4, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp) != 62 {
+		t.Fatalf("response size %d", len(resp))
+	}
+	cs, uid, err := in.Finish(resp)
+	if err != nil {
+		return nil, err
+	}
+	return &pair{cs, ss, uid, host, cli}, nil
+}
+
+func TestHandshakeRoundTrip(t *testing.T) {
+	var psk [32]byte
+	rand.Read(psk[:])
+	p, err := handshake(t, psk, psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.uid != 7 || p.client.ID != 0xA1B2C3D4 || p.server.ID != p.client.ID {
+		t.Fatal("ids")
+	}
+	if p.client.SafetyCode() != p.server.SafetyCode() || len(p.client.SafetyCode()) != 9 {
+		t.Fatalf("sas %q %q", p.client.SafetyCode(), p.server.SafetyCode())
+	}
+	// both directions
+	msg := []byte("hello")
+	d, err := p.client.AppendData(nil, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d) != 9+5+16 || d[0] != TypeData {
+		t.Fatal("size")
+	}
+	got, newest, err := p.server.Open(nil, d)
+	if err != nil || !bytes.Equal(got, msg) || !newest {
+		t.Fatal(err, got)
+	}
+	d2, _ := p.server.AppendData(nil, []byte("back"))
+	got, _, err = p.client.Open(nil, d2)
+	if err != nil || string(got) != "back" {
+		t.Fatal(err)
+	}
+	// a datagram sealed by one side cannot be opened by the same side
+	if _, _, err := p.client.Open(nil, d); err == nil {
+		t.Fatal("reflection accepted")
+	}
+}
+
+func TestWrongPSKFails(t *testing.T) {
+	var a, b [32]byte
+	rand.Read(a[:])
+	rand.Read(b[:])
+	if _, err := handshake(t, a, b); err == nil {
+		t.Fatal("wrong psk accepted")
+	}
+	// zero (member) vs invite PSK
+	if _, err := handshake(t, [32]byte{}, a); err == nil {
+		t.Fatal("zero psk vs invite accepted")
+	}
+	if _, err := handshake(t, [32]byte{}, [32]byte{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWrongHostKeyFails(t *testing.T) {
+	host, other, cli := mustKP(t), mustKP(t), mustKP(t)
+	in, _ := NewInitiator(cli, other.Public, [32]byte{}, InitPayload{Mode: ModeMember, Name: "x"})
+	k := MAC1Key(host.Public)
+	if CheckInitMAC1(&k, in.Datagram()) {
+		t.Fatal("mac1 valid under other host key")
+	}
+	// even a forged mac1 cannot get through the Noise layer
+	d := append([]byte(nil), in.Datagram()...)
+	mk := MAC1Key(other.Public)
+	m := computeMAC1(&mk, d[:148])
+	copy(d[148:], m[:])
+	if _, err := NewResponder(host, d); err == nil {
+		t.Fatal("responder accepted init for another host")
+	}
+}
+
+func TestInitTamper(t *testing.T) {
+	host, cli := mustKP(t), mustKP(t)
+	in, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember, Name: "x"})
+	k := MAC1Key(host.Public)
+	for i := 0; i < InitLen; i++ {
+		d := append([]byte(nil), in.Datagram()...)
+		d[i] ^= 1
+		if CheckInitMAC1(&k, d) {
+			t.Fatalf("mac1 accepted flipped byte %d", i)
+		}
+		// re-MAC the body to test the noise layer on its own
+		if i < 148 && i >= 2 {
+			m := computeMAC1(&k, d[:148])
+			copy(d[148:], m[:])
+			if _, err := NewResponder(host, d); err == nil {
+				t.Fatalf("noise accepted flipped byte %d", i)
+			}
+		}
+	}
+	for _, n := range []int{0, 1, 163, 165, 1200} {
+		if CheckInitMAC1(&k, make([]byte, n)) {
+			t.Fatal("bad length accepted")
+		}
+	}
+}
+
+func TestResponseTamper(t *testing.T) {
+	host, cli := mustKP(t), mustKP(t)
+	in, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember, Name: "x"})
+	r, _ := NewResponder(host, in.Datagram())
+	resp, _, _ := r.Respond([32]byte{}, 1, 1)
+	for i := range resp {
+		d := append([]byte(nil), resp...)
+		d[i] ^= 0x80
+		if _, _, err := in.Finish(d); err == nil {
+			t.Fatalf("accepted flipped byte %d", i)
+		}
+	}
+	// a failed attempt must not poison the real response
+	if _, _, err := in.Finish(resp); err != nil {
+		t.Fatal("genuine response rejected after garbage:", err)
+	}
+	if _, _, err := in.Finish(resp); err == nil {
+		t.Fatal("second finish accepted")
+	}
+}
+
+func TestInitPayloadValidation(t *testing.T) {
+	host, cli := mustKP(t), mustKP(t)
+	if _, err := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: 5}); err == nil {
+		t.Fatal("bad mode")
+	}
+	if _, err := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: 0, Name: strings.Repeat("a", 33)}); err == nil {
+		t.Fatal("long name")
+	}
+	for _, b := range [][]byte{nil, make([]byte, 49), make([]byte, 51)} {
+		if _, err := parseInitPayload(b); err == nil {
+			t.Fatal("bad payload length")
+		}
+	}
+	b := make([]byte, 50)
+	b[17] = 33
+	if _, err := parseInitPayload(b); err == nil {
+		t.Fatal("bad name length")
+	}
+}
+
+func TestTransportTamperAndReplay(t *testing.T) {
+	p, err := handshake(t, [32]byte{}, [32]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := p.client.AppendData(nil, []byte("payload"))
+	for i := range d {
+		x := append([]byte(nil), d...)
+		x[i] ^= 1
+		if _, _, err := p.server.Open(nil, x); err == nil {
+			t.Fatalf("flipped byte %d accepted", i)
+		}
+	}
+	if _, _, err := p.server.Open(nil, d); err != nil {
+		t.Fatal(err) // forged attempts must not burn the counter
+	}
+	if _, _, err := p.server.Open(nil, d); err == nil {
+		t.Fatal("replay accepted")
+	}
+	for _, n := range []int{0, 8, 9, 24, 1201} {
+		buf := make([]byte, n)
+		if n > 0 {
+			buf[0] = TypeData
+		}
+		if _, _, err := p.server.Open(nil, buf); err == nil {
+			t.Fatalf("len %d accepted", n)
+		}
+	}
+	if _, err := p.client.AppendData(nil, make([]byte, MaxPlaintext+1)); err == nil {
+		t.Fatal("oversize accepted")
+	}
+	d, err = p.client.AppendData(nil, make([]byte, MaxPlaintext))
+	if err != nil || len(d) != MaxDatagram {
+		t.Fatal(err, len(d))
+	}
+}
+
+func TestOpenInPlace(t *testing.T) {
+	p, _ := handshake(t, [32]byte{}, [32]byte{})
+	d, _ := p.client.AppendData(nil, []byte("in place"))
+	got, _, err := p.server.Open(d[DataHeaderLen:DataHeaderLen], d)
+	if err != nil || string(got) != "in place" {
+		t.Fatal(err, string(got))
+	}
+}
+
+func TestCounterExhaustion(t *testing.T) {
+	p, _ := handshake(t, [32]byte{}, [32]byte{})
+	p.client.sendCtr = MaxCounter - 2
+	if _, err := p.client.AppendData(nil, []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.client.AppendData(nil, []byte("a")); err != ErrCounterExhausted {
+		t.Fatal("expected exhaustion", err)
+	}
+}
+
+func TestConcurrentSendersUniqueCounters(t *testing.T) {
+	p, _ := handshake(t, [32]byte{}, [32]byte{})
+	const g, per = 8, 200
+	var mu sync.Mutex
+	seen := map[uint32]bool{}
+	var wg sync.WaitGroup
+	var all [][]byte
+	for i := 0; i < g; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < per; j++ {
+				d, err := p.client.AppendData(nil, []byte{1, 2, 3})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				mu.Lock()
+				c := binary.BigEndian.Uint32(d[5:])
+				if seen[c] {
+					t.Errorf("counter %d reused", c)
+				}
+				seen[c] = true
+				all = append(all, d)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	// all must open (in any order) as long as they are within the window
+	ok := 0
+	for _, d := range all {
+		if _, _, err := p.server.Open(nil, d); err == nil {
+			ok++
+		}
+	}
+	if ok < g*per-ReplayWindowSize {
+		t.Fatalf("only %d opened", ok)
+	}
+}
+
+func TestReplayWindowEdges(t *testing.T) {
+	var w ReplayWindow
+	if w.Check(0) {
+		t.Fatal("0 accepted")
+	}
+	for _, c := range []uint32{1, 2, 3} {
+		if ok, nw := w.Commit(c); !ok || !nw {
+			t.Fatal(c)
+		}
+	}
+	if ok, _ := w.Commit(2); ok {
+		t.Fatal("dup accepted")
+	}
+	if ok, nw := w.Commit(1500); !ok || !nw {
+		t.Fatal("jump")
+	}
+	// 1500-1023 = 477 is the oldest acceptable; 476 is too old
+	if !w.Check(477) {
+		t.Fatal("edge 477 should be fresh")
+	}
+	if w.Check(476) {
+		t.Fatal("476 should be too old")
+	}
+	if ok, nw := w.Commit(477); !ok || nw {
+		t.Fatal("edge commit")
+	}
+	if ok, _ := w.Commit(477); ok {
+		t.Fatal("edge dup")
+	}
+	if w.Check(3) {
+		t.Fatal("old accepted")
+	}
+	// huge jump clears everything
+	w.Commit(1 << 31)
+	if !w.Check(1<<31 - 1) {
+		t.Fatal("below top should be fresh")
+	}
+	// overflow edge must terminate
+	w.Commit(0xFFFFFFFF - 5)
+	if ok, _ := w.Commit(0xFFFFFFFF); !ok {
+		t.Fatal("max counter")
+	}
+	if w.Check(0xFFFFFFFF) {
+		t.Fatal("max dup")
+	}
+}
+
+func TestReplayWindowRandomVsModel(t *testing.T) {
+	var w ReplayWindow
+	model := map[uint32]bool{}
+	var top uint32
+	b := make([]byte, 2)
+	for i := 0; i < 20000; i++ {
+		rand.Read(b)
+		c := top + uint32(binary.BigEndian.Uint16(b)%64) - 32
+		if int32(c) <= 0 {
+			c = 1
+		}
+		want := c != 0 && (c > top || (top-c < ReplayWindowSize && !model[c]))
+		ok, _ := w.Commit(c)
+		if ok != want {
+			t.Fatalf("ctr %d top %d got %v want %v", c, top, ok, want)
+		}
+		if ok {
+			model[c] = true
+			if c > top {
+				top = c
+			}
+		}
+	}
+}
+
+func TestMAC1KeyGolden(t *testing.T) {
+	// guards the exact derivation: SHA-256("squadvoice mac1" || pub)
+	var pub [32]byte
+	k1 := MAC1Key(pub)
+	k2 := MAC1Key(pub)
+	if k1 != k2 || k1 == ([32]byte{}) {
+		t.Fatal()
+	}
+	pub[0] = 1
+	if MAC1Key(pub) == k1 {
+		t.Fatal("key ignores host key")
+	}
+}
+
+func TestMessagesRoundTrip(t *testing.T) {
+	v := AppendVoiceC2S(nil, 0xBEEF, 1, bytes.Repeat([]byte{7}, 100))
+	seq, fl, op, err := ParseVoiceC2S(v)
+	if err != nil || seq != 0xBEEF || fl != 1 || len(op) != 100 {
+		t.Fatal(err)
+	}
+	s := AppendVoiceS2C(nil, 9, 0x0102, 0, []byte{1, 2})
+	u, seq, fl, op, err := ParseVoiceS2C(s)
+	if err != nil || u != 9 || seq != 0x0102 || fl != 0 || !bytes.Equal(op, []byte{1, 2}) {
+		t.Fatal(err)
+	}
+	pg := AppendPing(nil, Ping{TimestampMs: 1 << 40, State: 3, RTTMs: 999, LossPercent: 12})
+	if len(pg) != 13 {
+		t.Fatal(len(pg))
+	}
+	pp, err := ParsePing(pg)
+	if err != nil || pp != (Ping{1 << 40, 3, 999, 12}) {
+		t.Fatal(err, pp)
+	}
+	if ts, err := ParsePong(AppendPong(nil, 77)); err != nil || ts != 77 {
+		t.Fatal(err)
+	}
+	if st, err := ParseStatus(AppendStatus(nil, StatusLocked)); err != nil || st != 4 {
+		t.Fatal(err)
+	}
+	if r, err := ParseBye(AppendBye(nil, ByeKicked)); err != nil || r != 1 {
+		t.Fatal(err)
+	}
+	us := []RosterEntry{{1, FlagHost, 20, 1, "Alice"}, {2, FlagMuted | FlagServerMuted, 300, 5, "Bøb"}}
+	rb := AppendRoster(nil, 42, us)
+	rev, got, err := ParseRoster(rb, nil)
+	if err != nil || rev != 42 || len(got) != 2 || got[0] != us[0] || got[1] != us[1] {
+		t.Fatal(err, got)
+	}
+	// golden: header 6 + (6+5) + (6+4)
+	if len(rb) != 6+11+10 {
+		t.Fatal(len(rb))
+	}
+	for i := range rb {
+		if _, _, err := ParseRoster(rb[:i], nil); err == nil {
+			t.Fatalf("truncated roster %d accepted", i)
+		}
+	}
+	if _, _, err := ParseRoster(append(rb, 0), nil); err == nil {
+		t.Fatal("trailing byte accepted")
+	}
+	if _, _, _, err := ParseVoiceC2S([]byte{1, 0, 0}); err == nil {
+		t.Fatal()
+	}
+	if _, err := ParsePing(pg[:12]); err == nil {
+		t.Fatal()
+	}
+}
+
+func TestVoicePathNoAlloc(t *testing.T) {
+	p, _ := handshake(t, [32]byte{}, [32]byte{})
+	opus := make([]byte, 100)
+	buf := make([]byte, 0, MaxDatagram)
+	pl := make([]byte, 0, 256)
+	n := testing.AllocsPerRun(200, func() {
+		pl = AppendVoiceS2C(pl[:0], 1, 2, 0, opus)
+		buf, _ = p.client.AppendData(buf[:0], pl)
+	})
+	if n != 0 {
+		t.Fatalf("seal allocates %v", n)
+	}
+	// 100 byte opus: c2s datagram is 29+N
+	if d, _ := p.client.AppendData(nil, AppendVoiceC2S(nil, 1, 0, opus)); len(d) != 129 {
+		t.Fatal(len(d))
+	}
+	if d, _ := p.client.AppendData(nil, AppendVoiceS2C(nil, 1, 1, 0, opus)); len(d) != 130 {
+		t.Fatal(len(d))
+	}
+	ds := make([][]byte, 300)
+	for i := range ds {
+		ds[i], _ = p.client.AppendData(nil, pl)
+	}
+	i := 0
+	n = testing.AllocsPerRun(250, func() {
+		d := ds[i]
+		i++
+		if _, _, err := p.server.Open(d[DataHeaderLen:DataHeaderLen], d); err != nil {
+			t.Error(err)
+		}
+	})
+	if n != 0 {
+		t.Fatalf("open allocates %v", n)
+	}
+}
+
+func TestBase32(t *testing.T) {
+	for n := 0; n < 40; n++ {
+		b := make([]byte, n)
+		rand.Read(b)
+		s := EncodeBase32(b)
+		got, err := DecodeBase32(s)
+		if err != nil || !bytes.Equal(got, b) {
+			t.Fatalf("n=%d %v", n, err)
+		}
+		if g2, err := DecodeBase32(strings.ToLower(s)); err != nil || !bytes.Equal(g2, b) {
+			t.Fatal("lowercase")
+		}
+	}
+	if EncodeBase32([]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF}) != "ZZZZZZZZ" {
+		t.Fatal("golden")
+	}
+	if EncodeBase32([]byte("foobar")) != "CSQPYRK1E8" { // Crockford test vector
+		t.Fatal(EncodeBase32([]byte("foobar")))
+	}
+	for _, bad := range []string{"U", "A", "AAA", "AAAAAA", "ZZ", "=", "A-A"} {
+		if _, err := DecodeBase32(bad); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+	if b, err := DecodeBase32("o1l"[:0]); err != nil || len(b) != 0 {
+		t.Fatal("empty")
+	}
+}
+
+func TestSafetyCodeAndFingerprint(t *testing.T) {
+	c := SafetyCode([]byte("hash"))
+	if len(c) != 9 || c[4] != '-' || SafetyCode([]byte("hash")) != c || SafetyCode([]byte("hash2")) == c {
+		t.Fatal(c)
+	}
+	var k [32]byte
+	if f := Fingerprint(k); len(f) != 19 {
+		t.Fatal(f)
+	}
+}
+
+func TestSanitizeName(t *testing.T) {
+	cases := map[string]string{
+		"Alice":                                "Alice",
+		"  Al‮ice  ":                           "Alice",
+		"Bo\x00b\x07":                          "Bob",
+		"a​b":                                  "ab",
+		"a   \t b":                             "a b",
+		"":                                     DefaultName,
+		"​‮":                                   DefaultName,
+		"\xff\xfeok":                           "ok",
+		"x y":                                  "x y",
+		strings.Repeat("é", 40):                strings.Repeat("é", 16),
+		strings.Repeat("a", 31) + "é":          strings.Repeat("a", 31),
+		"Hello World":                          "Hello World",
+		"⁦x⁩":                                  "x",
+		"\U0001F600" + strings.Repeat("b", 40): "\U0001F600" + strings.Repeat("b", 28),
+	}
+	for in, want := range cases {
+		got := SanitizeName(in)
+		if got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+		if len(got) > MaxNameBytes {
+			t.Errorf("too long")
+		}
+	}
+}

@@ -1,0 +1,518 @@
+package client
+
+import (
+	"errors"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"squadvoice/internal/invite"
+	"squadvoice/internal/proto"
+	"squadvoice/internal/udpsock"
+)
+
+type sock struct {
+	conn *net.UDPConn
+	v6   bool
+}
+
+type endpoint struct {
+	addr netip.AddrPort
+	sock *sock
+}
+
+type endSignal struct{ reason Reason }
+
+// link is one connection attempt: its own sockets, handshake, and transport
+// session. A reconnect always builds a new link (new socket, new keys).
+type link struct {
+	s     *Session
+	socks []*sock
+	cands []netip.AddrPort
+	wg    sync.WaitGroup
+
+	init   *proto.Initiator
+	finMu  sync.Mutex
+	ps     atomic.Pointer[proto.Session]
+	server atomic.Pointer[endpoint]
+	ready  chan struct{} // closed once the Response is accepted
+	ended  chan endSignal
+
+	lastRecv atomic.Int64
+
+	sendMu sync.Mutex
+	pbuf   [proto.MaxDatagram]byte
+	dbuf   [proto.MaxDatagram]byte
+
+	rosterTmp []proto.RosterEntry // read goroutine only
+}
+
+func (s *Session) newLink(cands []netip.AddrPort, init *proto.Initiator) (*link, error) {
+	l := &link{s: s, cands: cands, init: init, ready: make(chan struct{}), ended: make(chan endSignal, 1)}
+	var want4, want6 bool
+	for _, c := range cands {
+		if c.Addr().Is4() {
+			want4 = true
+		} else {
+			want6 = true
+		}
+	}
+	if want4 {
+		if a, err := netip.ParseAddrPort(s.cfg.Bind4); err == nil {
+			if c, err := udpsock.Listen("udp4", a); err == nil {
+				l.socks = append(l.socks, &sock{conn: c})
+			}
+		}
+	}
+	if want6 {
+		if c, err := udpsock.Listen("udp6", netip.AddrPortFrom(netip.IPv6Unspecified(), 0)); err == nil {
+			l.socks = append(l.socks, &sock{conn: c, v6: true})
+		}
+	}
+	if len(l.socks) == 0 {
+		return nil, net.ErrClosed
+	}
+	for _, sk := range l.socks {
+		l.wg.Add(1)
+		go func() { defer l.wg.Done(); l.readLoop(sk) }()
+	}
+	return l, nil
+}
+
+func (l *link) close() {
+	for _, sk := range l.socks {
+		sk.conn.Close()
+	}
+	l.wg.Wait()
+}
+
+// dropOthers closes the sockets that did not win the race.
+func (l *link) dropOthers(keep *sock) {
+	for _, sk := range l.socks {
+		if sk != keep {
+			sk.conn.Close()
+		}
+	}
+}
+
+func (l *link) sendInit() {
+	d := l.init.Datagram()
+	for _, c := range l.cands {
+		for _, sk := range l.socks {
+			if sk.v6 == c.Addr().Is6() {
+				_, _ = sk.conn.WriteToUDPAddrPort(d, c)
+			}
+		}
+	}
+}
+
+func (l *link) isCandidate(a netip.AddrPort) bool {
+	for _, c := range l.cands {
+		if c == a {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *link) readLoop(sk *sock) {
+	buf := make([]byte, 1500)
+	fails := 0
+	for {
+		n, from, err := sk.conn.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			if l.s.ctx.Err() != nil || isClosed(err) {
+				return
+			}
+			if fails++; fails > 8 {
+				time.Sleep(5 * time.Millisecond)
+			}
+			continue
+		}
+		fails = 0
+		if n == 0 || n > proto.MaxDatagram {
+			continue
+		}
+		from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+		l.handle(sk, from, buf[:n])
+	}
+}
+
+func isClosed(err error) bool { return errors.Is(err, net.ErrClosed) }
+
+func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
+	ps := l.ps.Load()
+	if ps == nil {
+		if d[0] == proto.TypeResponse && l.isCandidate(from) {
+			l.accept(sk, from, d)
+		}
+		return
+	}
+	ep := l.server.Load()
+	if ep.sock != sk || ep.addr != from || d[0] != proto.TypeData {
+		return // only the chosen server's address is trusted
+	}
+	pl, _, err := ps.Open(d[proto.DataHeaderLen:proto.DataHeaderLen], d)
+	if err != nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	l.lastRecv.Store(now)
+	if len(pl) == 0 {
+		return
+	}
+	s := l.s
+	switch pl[0] {
+	case proto.MsgVoiceS2C:
+		uid, seq, flags, opus, err := proto.ParseVoiceS2C(pl)
+		if err != nil || len(opus) == 0 || len(opus) > proto.MaxOpus {
+			return
+		}
+		s.loss.observe(uid, seq, now)
+		if f := s.cfg.OnVoice; f != nil {
+			f(uid, seq, flags, opus)
+		}
+	case proto.MsgPong:
+		if ts, err := proto.ParsePong(pl); err == nil {
+			if cur := s.nowMs(); ts <= cur {
+				s.rttMs.Store(int64(cur - ts))
+				s.notify()
+			}
+		}
+	case proto.MsgRoster:
+		rev, users, err := proto.ParseRoster(pl, l.rosterTmp)
+		if err != nil {
+			return
+		}
+		l.rosterTmp = users
+		s.applyRoster(rev, users)
+	case proto.MsgStatus:
+		if st, err := proto.ParseStatus(pl); err == nil {
+			l.applyStatus(st)
+		}
+	case proto.MsgBye:
+		if r, err := proto.ParseBye(pl); err == nil {
+			l.end(byeReason(r))
+		}
+	}
+}
+
+func byeReason(r byte) Reason {
+	switch r {
+	case proto.ByeKicked:
+		return ReasonKicked
+	case proto.ByeHostClosed:
+		return ReasonHostClosed
+	case proto.ByeDenied:
+		return ReasonDenied
+	default:
+		return ReasonLeft
+	}
+}
+
+func (l *link) end(r Reason) {
+	select {
+	case l.ended <- endSignal{r}:
+	default:
+	}
+}
+
+func (l *link) applyStatus(st byte) {
+	s := l.s
+	switch st {
+	case proto.StatusWaiting:
+		if s.State() != StateConnected {
+			s.setState(StateWaiting, ReasonNone)
+		}
+	case proto.StatusAdmitted:
+		l.admitted()
+	case proto.StatusDenied:
+		l.end(ReasonDenied)
+	case proto.StatusFull:
+		l.end(ReasonFull)
+	case proto.StatusLocked:
+		l.end(ReasonLocked)
+	}
+}
+
+func (l *link) admitted() {
+	s := l.s
+	first := false
+	s.mu.Lock()
+	if !s.admittedOne {
+		s.admittedOne, first = true, true
+	}
+	s.mu.Unlock()
+	s.setState(StateConnected, ReasonNone)
+	if first {
+		s.saveRoom()
+	}
+}
+
+// applyRoster stores a roster at least as new as the held revision. A Roster
+// is only ever sent to admitted users, so it also proves admission.
+func (s *Session) applyRoster(rev uint32, users []proto.RosterEntry) {
+	s.mu.Lock()
+	if s.haveRoster && int32(rev-s.rosterRev) < 0 {
+		s.mu.Unlock()
+		return
+	}
+	s.haveRoster, s.rosterRev = true, rev
+	s.roster = append(s.roster[:0], users...)
+	s.mu.Unlock()
+	if s.State() != StateConnected {
+		if l := s.link.Load(); l != nil {
+			l.admitted()
+		}
+	}
+	s.notify()
+}
+
+func (s *Session) saveRoom() {
+	if s.cfg.Rooms == nil || !s.tgt.save {
+		return
+	}
+	err := s.cfg.Rooms.Upsert(Room{HostKey: s.tgt.host, Label: s.cfg.Label,
+		Candidates: s.tgt.cands, LastJoined: time.Now()})
+	if err != nil {
+		s.log.Warn("saving room failed", "err", err)
+	}
+}
+
+// accept validates a Response. Response datagrams from candidate addresses
+// are tried; only an authentic one (matching ephemeral prefix, valid Noise
+// message 2) establishes the link.
+func (l *link) accept(sk *sock, from netip.AddrPort, d []byte) {
+	l.finMu.Lock()
+	defer l.finMu.Unlock()
+	if l.ps.Load() != nil {
+		return
+	}
+	ps, uid, err := l.init.Finish(d)
+	if err != nil {
+		return
+	}
+	l.server.Store(&endpoint{addr: from, sock: sk})
+	l.lastRecv.Store(time.Now().UnixNano())
+	s := l.s
+	s.mu.Lock()
+	s.sas, s.uid = ps.SafetyCode(), uid
+	s.mu.Unlock()
+	l.ps.Store(ps)
+	close(l.ready)
+	go l.dropOthers(sk)
+	s.notify()
+}
+
+func (l *link) sendPayload(pl []byte) error {
+	ps := l.ps.Load()
+	ep := l.server.Load()
+	if ps == nil || ep == nil {
+		return ErrNotConnected
+	}
+	l.sendMu.Lock()
+	defer l.sendMu.Unlock()
+	dg, err := ps.AppendData(l.dbuf[:0], pl)
+	if err != nil {
+		return err
+	}
+	_, err = ep.sock.conn.WriteToUDPAddrPort(dg, ep.addr)
+	return err
+}
+
+func (l *link) sendVoice(seq uint16, flags byte, opus []byte) error {
+	ps := l.ps.Load()
+	ep := l.server.Load()
+	if ps == nil || ep == nil {
+		return ErrNotConnected
+	}
+	l.sendMu.Lock()
+	defer l.sendMu.Unlock()
+	pl := proto.AppendVoiceC2S(l.pbuf[:0], seq, flags, opus)
+	dg, err := ps.AppendData(l.dbuf[:0], pl)
+	if err != nil {
+		return err
+	}
+	_, err = ep.sock.conn.WriteToUDPAddrPort(dg, ep.addr)
+	return err
+}
+
+func (l *link) sendPing() {
+	s := l.s
+	var st byte
+	if s.muted.Load() {
+		st |= proto.PingMuted
+	}
+	if s.deaf.Load() {
+		st |= proto.PingDeafened
+	}
+	var buf [proto.PingLen]byte
+	pl := proto.AppendPing(buf[:0], proto.Ping{
+		TimestampMs: s.nowMs(), State: st,
+		RTTMs:       uint16(min(s.rttMs.Load(), 65535)),
+		LossPercent: uint8(s.loss.percent(time.Now().UnixNano())),
+	})
+	_ = l.sendPayload(pl)
+}
+
+func (l *link) sendBye(reason byte) {
+	var b [2]byte
+	pl := proto.AppendBye(b[:0], reason)
+	for i := 0; i < 3; i++ {
+		_ = l.sendPayload(pl)
+	}
+}
+
+type attemptResult int
+
+const (
+	resEnded attemptResult = iota
+	resHandshakeTimeout
+	resLost
+	resCancelled
+)
+
+// run is the session's single control goroutine.
+func (s *Session) run() {
+	var failingSince time.Time
+	backoff := time.Duration(0)
+	everEstablished := false
+	for {
+		res, reason, established := s.attempt(&everEstablished)
+		switch res {
+		case resCancelled:
+			s.finish(ReasonLeft)
+			return
+		case resEnded:
+			s.finish(reason)
+			return
+		case resHandshakeTimeout:
+			if !everEstablished {
+				s.finish(ReasonUnreachable)
+				return
+			}
+		}
+		if established {
+			failingSince, backoff = time.Time{}, 0
+		}
+		if failingSince.IsZero() {
+			failingSince = time.Now()
+		}
+		if time.Since(failingSince) > s.cfg.Timings.ReconnectGiveUp {
+			s.finish(ReasonUnreachable)
+			return
+		}
+		s.setState(StateReconnecting, ReasonNone)
+		if backoff == 0 {
+			backoff = s.cfg.Timings.BackoffStart
+		} else {
+			backoff = min(backoff*2, s.cfg.Timings.BackoffMax)
+		}
+		select {
+		case <-s.ctx.Done():
+			s.finish(ReasonLeft)
+			return
+		case <-time.After(backoff):
+		}
+	}
+}
+
+func (s *Session) finish(r Reason) {
+	s.setState(StateEnded, r)
+}
+
+func (s *Session) nextTimestamp() uint64 {
+	ts := uint64(time.Now().UnixMilli())
+	s.mu.Lock()
+	if ts <= s.lastTS {
+		ts = s.lastTS + 1
+	}
+	s.lastTS = ts
+	s.mu.Unlock()
+	return ts
+}
+
+// attempt runs one connection: handshake on fresh sockets, then ping and
+// watch until it fails or ends.
+func (s *Session) attempt(everEstablished *bool) (res attemptResult, reason Reason, established bool) {
+	tm := s.cfg.Timings
+	s.mu.Lock()
+	useInvite := s.tgt.secret != nil && !s.admittedOne
+	s.mu.Unlock()
+	var psk [32]byte
+	p := proto.InitPayload{TimestampMs: s.nextTimestamp(), Mode: proto.ModeMember, Name: s.cfg.Name}
+	if useInvite {
+		psk = *s.tgt.secret
+		p.Mode = proto.ModeInvite
+		p.InviteID = invite.ID(psk)
+	}
+	init, err := proto.NewInitiator(s.cfg.Key, s.tgt.host, psk, p)
+	if err != nil {
+		return resEnded, ReasonInvalidInvite, false
+	}
+	l, err := s.newLink(s.tgt.cands, init)
+	if err != nil {
+		// Could not open a socket: treat as a failed attempt and retry later.
+		select {
+		case <-s.ctx.Done():
+			return resCancelled, 0, false
+		case <-time.After(tm.BackoffStart):
+		}
+		return resHandshakeTimeout, 0, false
+	}
+	s.link.Store(l)
+	defer func() {
+		s.link.Store(nil)
+		s.connected.Store(false)
+		l.close()
+	}()
+	s.loss.reset()
+
+	retrans := time.NewTicker(tm.HandshakeRetransmit)
+	defer retrans.Stop()
+	timeout := time.NewTimer(tm.HandshakeTimeout)
+	defer timeout.Stop()
+	l.sendInit()
+wait:
+	for {
+		select {
+		case <-l.ready:
+			break wait
+		case <-retrans.C:
+			l.sendInit()
+		case <-timeout.C:
+			return resHandshakeTimeout, 0, false
+		case <-s.ctx.Done():
+			return resCancelled, 0, false
+		}
+	}
+	*everEstablished = true
+	s.mu.Lock()
+	s.haveRoster = false
+	s.mu.Unlock()
+	if s.State() == StateReconnecting {
+		s.setState(StateConnecting, ReasonNone)
+	}
+	l.sendPing()
+
+	ping := time.NewTicker(tm.PingInterval)
+	defer ping.Stop()
+	for {
+		select {
+		case e := <-l.ended:
+			return resEnded, e.reason, true
+		case <-ping.C:
+			if time.Now().UnixNano()-l.lastRecv.Load() > int64(tm.SilenceTimeout) {
+				return resLost, 0, true
+			}
+			l.sendPing()
+		case <-s.pingNow:
+			l.sendPing()
+		case <-s.ctx.Done():
+			l.sendBye(proto.ByeLeave)
+			return resCancelled, 0, true
+		}
+	}
+}

@@ -1,0 +1,316 @@
+// Package config stores the user's settings in config.json.
+package config
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"squadvoice/internal/atomicfile"
+	"squadvoice/internal/hotkey"
+)
+
+// Gate modes as stored in the file.
+const (
+	GateVoice = "voice"
+	GatePTT   = "ptt"
+)
+
+// DefaultPort is the UDP port used when hosting.
+const DefaultPort = 7788
+
+// SaveDelay is how long changes are batched before they are written.
+const SaveDelay = 500 * time.Millisecond
+
+// UserPref is the local playback preference for one remote user.
+type UserPref struct {
+	// Percent is the playback volume, 0 to 200 (100 = unchanged).
+	Percent int  `json:"percent"`
+	Muted   bool `json:"muted,omitempty"`
+}
+
+// Hotkeys are the three bindings.
+type Hotkeys struct {
+	PTT    hotkey.Binding `json:"ptt"`
+	Mute   hotkey.Binding `json:"mute"`
+	Deafen hotkey.Binding `json:"deafen"`
+}
+
+// Settings is the content of config.json.
+type Settings struct {
+	Name         string  `json:"name"`
+	InputDevice  string  `json:"inputDevice"`  // "" = system default
+	OutputDevice string  `json:"outputDevice"` // "" = system default
+	InputVolume  float64 `json:"inputVolume"`  // linear, 0 to 2
+	MasterVolume float64 `json:"masterVolume"` // linear, 0 to 2
+
+	GateMode        string  `json:"gateMode"`
+	GateThresholdDB float64 `json:"gateThresholdDb"`
+
+	NoiseSuppress bool `json:"noiseSuppression"`
+	AutoGain      bool `json:"autoGain"`
+	Sounds        bool `json:"sounds"`
+
+	// KeepInTray keeps the app running in the notification area when the window
+	// is closed. TrayHintShown records that the one-time balloon was shown.
+	KeepInTray    bool `json:"keepInTray"`
+	TrayHintShown bool `json:"trayHintShown"`
+
+	Port       int    `json:"port"`
+	PublicAddr string `json:"publicAddr"` // manual "ip:port", optional
+
+	Hotkeys Hotkeys `json:"hotkeys"`
+
+	// Users holds per-user playback preferences keyed by UserKey.
+	Users map[string]UserPref `json:"users,omitempty"`
+}
+
+// Default returns the default settings.
+func Default() Settings {
+	return Settings{
+		InputVolume: 1, MasterVolume: 1,
+		GateMode: GateVoice, GateThresholdDB: -45,
+		NoiseSuppress: true, AutoGain: true, Sounds: true, KeepInTray: true,
+		Port: DefaultPort,
+		Hotkeys: Hotkeys{
+			PTT: hotkey.DefaultPTT, Mute: hotkey.DefaultMute, Deafen: hotkey.DefaultDeafen,
+		},
+	}
+}
+
+// UserKey is the key of a remote user's preference: the host key and the
+// user's name, so the same name on another host does not share settings.
+func UserKey(hostKey [32]byte, name string) string {
+	return hex.EncodeToString(hostKey[:]) + "|" + name
+}
+
+// maxUsers bounds the per-user table so it cannot grow without limit.
+const maxUsers = 512
+
+func (s *Settings) clamp() {
+	clampF := func(v *float64, lo, hi, def float64) {
+		if math.IsNaN(*v) || math.IsInf(*v, 0) {
+			*v = def
+		}
+		*v = math.Min(hi, math.Max(lo, *v))
+	}
+	clampF(&s.InputVolume, 0, 2, 1)
+	clampF(&s.MasterVolume, 0, 2, 1)
+	clampF(&s.GateThresholdDB, -80, -10, -45)
+	if s.GateMode != GatePTT {
+		s.GateMode = GateVoice
+	}
+	if s.Port < 1024 || s.Port > 65535 {
+		s.Port = DefaultPort
+	}
+	for k, u := range s.Users {
+		if u.Percent < 0 {
+			u.Percent = 0
+		}
+		if u.Percent > 200 {
+			u.Percent = 200
+		}
+		if u.Percent == 100 && !u.Muted {
+			delete(s.Users, k)
+			continue
+		}
+		s.Users[k] = u
+	}
+	for len(s.Users) > maxUsers {
+		for k := range s.Users {
+			delete(s.Users, k)
+			break
+		}
+	}
+}
+
+func (s Settings) clone() Settings {
+	if s.Users != nil {
+		m := make(map[string]UserPref, len(s.Users))
+		for k, v := range s.Users {
+			m[k] = v
+		}
+		s.Users = m
+	}
+	return s
+}
+
+// User returns the preference for key, defaulting to 100% and unmuted.
+func (s Settings) User(key string) UserPref {
+	if u, ok := s.Users[key]; ok {
+		return u
+	}
+	return UserPref{Percent: 100}
+}
+
+// Store holds the settings and saves them with a debounce.
+type Store struct {
+	path string
+
+	mu        sync.Mutex
+	s         Settings
+	timer     *time.Timer
+	dirty     bool
+	closed    bool
+	note      string
+	failures  int
+	retryBase time.Duration
+	flushMu   sync.Mutex
+	saveErr   string
+}
+
+// Open loads the settings at path. A missing file gives defaults. A corrupt
+// file is renamed to path+".bak" and defaults are used; Note then says so.
+// An empty path gives an in-memory store.
+func Open(path string) *Store {
+	st := &Store{path: path, s: Default(), retryBase: time.Second}
+	if path == "" {
+		return st
+	}
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		st.note = "Settings could not be read: " + err.Error()
+	default:
+		s := Default()
+		if err := json.Unmarshal(data, &s); err != nil {
+			_ = os.Remove(path + ".bak")
+			if rerr := os.Rename(path, path+".bak"); rerr != nil {
+				st.note = "Settings file is damaged and could not be backed up."
+			} else {
+				st.note = "Settings file was damaged. It was kept as config.json.bak and defaults are used."
+			}
+		} else {
+			s.clamp()
+			st.s = s
+		}
+	}
+	return st
+}
+
+// Note describes a problem found while loading, or "".
+func (st *Store) Note() string { return st.note }
+
+// Path returns the file path.
+func (st *Store) Path() string { return st.path }
+
+// Get returns a copy of the settings.
+func (st *Store) Get() Settings {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.s.clone()
+}
+
+// Update applies f to a copy, validates the result, stores it, and schedules
+// a save.
+func (st *Store) Update(f func(*Settings)) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	n := st.s.clone()
+	f(&n)
+	n.clamp()
+	st.s = n
+	st.dirty = true
+	if st.path == "" || st.closed {
+		return
+	}
+	if st.timer == nil {
+		st.timer = time.AfterFunc(SaveDelay, st.timerFlush)
+	} else {
+		st.timer.Reset(SaveDelay)
+	}
+}
+
+// SetUser stores a per-user preference; default values remove the entry.
+func (st *Store) SetUser(key string, p UserPref) {
+	st.Update(func(s *Settings) {
+		if p.Percent == 100 && !p.Muted {
+			delete(s.Users, key)
+			return
+		}
+		if s.Users == nil {
+			s.Users = map[string]UserPref{}
+		}
+		if _, ok := s.Users[key]; !ok && len(s.Users) >= maxUsers {
+			return
+		}
+		s.Users[key] = p
+	})
+}
+
+// Flush writes pending changes now.
+func (st *Store) Flush() error {
+	st.flushMu.Lock()
+	defer st.flushMu.Unlock()
+	st.mu.Lock()
+	if !st.dirty || st.path == "" {
+		st.mu.Unlock()
+		return nil
+	}
+	data, err := json.MarshalIndent(st.s, "", "  ")
+	st.dirty = false
+	st.mu.Unlock()
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(st.path), 0o700)
+	}
+	if err == nil {
+		err = atomicfile.Write(st.path, data, 0o600)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if err != nil {
+		st.dirty = true
+		st.failures++
+		st.saveErr = err.Error()
+		return err
+	}
+	st.failures, st.saveErr = 0, ""
+	return nil
+}
+
+// timerFlush is the debounce callback: a failed save is retried with backoff
+// (1 s, 2 s, 4 s, up to 30 s) instead of being dropped.
+func (st *Store) timerFlush() {
+	if err := st.Flush(); err == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.closed || st.timer == nil {
+		return
+	}
+	d := st.retryBase << min(st.failures-1, 5)
+	st.timer.Reset(min(d, 30*time.Second))
+}
+
+// SaveError describes a lasting failure to write the file, or "".
+func (st *Store) SaveError() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.failures < 2 {
+		return ""
+	}
+	return st.saveErr
+}
+
+// Close flushes and stops the debounce timer. Later updates are kept in
+// memory only.
+func (st *Store) Close() error {
+	st.mu.Lock()
+	st.closed = true
+	if st.timer != nil {
+		st.timer.Stop()
+	}
+	st.mu.Unlock()
+	return st.Flush()
+}
+
+// PortString is a helper for the UI.
+func (s Settings) PortString() string { return strconv.Itoa(s.Port) }

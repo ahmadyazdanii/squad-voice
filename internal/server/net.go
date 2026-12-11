@@ -1,0 +1,170 @@
+package server
+
+import (
+	"encoding/binary"
+	"errors"
+	"net"
+	"net/netip"
+	"time"
+
+	"squadvoice/internal/proto"
+)
+
+// reader owns one socket's receive loop and the scratch buffers used to
+// forward from it, so the forwarding path allocates nothing.
+type reader struct {
+	s    *Server
+	conn *net.UDPConn
+	out  []byte // plaintext being forwarded
+	dg   []byte // sealed datagram
+}
+
+func (r *reader) loop() {
+	buf := make([]byte, 1500)
+	fails := 0
+	for {
+		n, from, err := r.conn.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			if r.s.stopped.Load() || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// Transient (ICMP-induced reset, oversize datagram): keep reading,
+			// but do not spin if the error persists.
+			if fails++; fails > 8 {
+				time.Sleep(5 * time.Millisecond)
+			}
+			continue
+		}
+		fails = 0
+		r.handle(buf[:n], from)
+	}
+}
+
+// handle processes one datagram. It never replies to anything that does not
+// authenticate.
+func (r *reader) handle(d []byte, from netip.AddrPort) {
+	if len(d) == 0 || len(d) > proto.MaxDatagram {
+		return
+	}
+	from = netip.AddrPortFrom(from.Addr().Unmap(), from.Port())
+	switch d[0] {
+	case proto.TypeData:
+		r.data(d, from)
+	case proto.TypeInit:
+		if len(d) >= 8 && binary.BigEndian.Uint32(d[4:]) == 0x2112A442 && r.s.stun.Handle(from, d) {
+			return
+		}
+		r.init(d, from)
+	default:
+		if len(d) >= 20 {
+			r.s.stun.Handle(from, d)
+		}
+	}
+}
+
+func (r *reader) init(d []byte, from netip.AddrPort) {
+	s := r.s
+	if !proto.CheckInitMAC1(&s.mac1, d) {
+		return
+	}
+	if !s.lim.allow(from.Addr(), time.Now()) {
+		return
+	}
+	var job initJob
+	copy(job.d[:], d)
+	job.from, job.conn = from, r.conn
+	select {
+	case s.hsQ <- job:
+	default: // queue full: shed load rather than delay voice
+	}
+}
+
+func (r *reader) data(d []byte, from netip.AddrPort) {
+	s := r.s
+	sid, ok := proto.DatagramSessionID(d)
+	if !ok {
+		return
+	}
+	sc := s.lookup(sid)
+	if sc == nil {
+		return
+	}
+	pl, newest, err := sc.ps.Open(d[proto.DataHeaderLen:proto.DataHeaderLen], d)
+	if err != nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	sc.lastRecv.Store(now)
+	if newest {
+		if ep := sc.loc.Load(); ep.addr != from || ep.conn != r.conn {
+			sc.loc.Store(&endpoint{addr: from, conn: r.conn})
+		}
+	}
+	if !sc.confirmed.Load() {
+		if !s.confirm(sc) {
+			return
+		}
+	}
+	if len(pl) == 0 {
+		return
+	}
+	if pl[0] != proto.MsgVoiceC2S && !sc.cl.allowAt(now, ctlRate, ctlBurst) {
+		return // authenticated flood protection; lastRecv was already updated
+	}
+	switch pl[0] {
+	case proto.MsgVoiceC2S:
+		r.voice(sc, pl, now)
+	case proto.MsgPing:
+		r.ping(sc, pl)
+	case proto.MsgBye:
+		if _, err := proto.ParseBye(pl); err == nil {
+			s.leave(sc)
+		}
+	}
+}
+
+func (r *reader) voice(sc *sess, pl []byte, now int64) {
+	if sc.state.Load() != stAdmitted || sc.srvMuted.Load() {
+		return
+	}
+	seq, flags, opus, err := proto.ParseVoiceC2S(pl)
+	if err != nil || len(opus) == 0 || len(opus) > proto.MaxOpus {
+		return
+	}
+	if !sc.vl.allow(now) {
+		return
+	}
+	r.out = proto.AppendVoiceS2C(r.out[:0], sc.uid, seq, flags, opus)
+	for _, rc := range *r.s.room.Load() {
+		if rc == sc || rc.deaf.Load() {
+			continue
+		}
+		ep := rc.loc.Load()
+		dg, err := rc.ps.AppendData(r.dg[:0], r.out)
+		if err != nil {
+			continue
+		}
+		_, _ = ep.conn.WriteToUDPAddrPort(dg, ep.addr)
+	}
+}
+
+func (r *reader) ping(sc *sess, pl []byte) {
+	p, err := proto.ParsePing(pl)
+	if err != nil {
+		return
+	}
+	muted := p.State&proto.PingMuted != 0
+	deaf := p.State&proto.PingDeafened != 0
+	changed := sc.muted.Swap(muted) != muted
+	changed = sc.deaf.Swap(deaf) != deaf || changed
+	sc.rttMs.Store(uint32(p.RTTMs))
+	sc.lossPct.Store(uint32(p.LossPercent))
+	if changed && sc.state.Load() == stAdmitted {
+		r.s.kickMaintenance()
+	}
+	r.out = proto.AppendPong(r.out[:0], p.TimestampMs)
+	ep := sc.loc.Load()
+	if dg, err := sc.ps.AppendData(r.dg[:0], r.out); err == nil {
+		_, _ = ep.conn.WriteToUDPAddrPort(dg, ep.addr)
+	}
+}

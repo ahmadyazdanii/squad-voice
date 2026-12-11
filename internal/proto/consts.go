@@ -1,0 +1,125 @@
+// Package proto implements the SquadVoice wire protocol: message formats,
+// the Noise IKpsk2 handshake, and the encrypted transport.
+package proto
+
+import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"crypto/sha256"
+	"errors"
+)
+
+// Datagram types (first byte).
+const (
+	TypeInit     = 0x01
+	TypeResponse = 0x02
+	TypeData     = 0x10
+)
+
+// Payload types (first byte of a decrypted Data payload).
+const (
+	MsgVoiceC2S = 0x01
+	MsgVoiceS2C = 0x02
+	MsgPing     = 0x03
+	MsgPong     = 0x04
+	MsgRoster   = 0x05
+	MsgBye      = 0x06
+	MsgStatus   = 0x07
+)
+
+// Handshake modes in the Init payload.
+const (
+	ModeMember = 0
+	ModeInvite = 1
+)
+
+// Status values.
+const (
+	StatusWaiting  = 0
+	StatusAdmitted = 1
+	StatusDenied   = 2
+	StatusFull     = 3
+	StatusLocked   = 4
+)
+
+// Bye reasons.
+const (
+	ByeLeave      = 0
+	ByeKicked     = 1
+	ByeHostClosed = 2
+	ByeDenied     = 3
+)
+
+// Roster entry flags.
+const (
+	FlagMuted       = 1 << 0
+	FlagDeafened    = 1 << 1
+	FlagServerMuted = 1 << 2
+	FlagHost        = 1 << 3
+)
+
+// Size limits.
+const (
+	MaxDatagram    = 1200
+	DataHeaderLen  = 9
+	TagLen         = 16
+	MaxPlaintext   = MaxDatagram - DataHeaderLen - TagLen // 1175
+	MaxOpus        = 400
+	InitLen        = 164
+	ResponseLen    = 62
+	InitPayloadLen = 50
+	Version        = 1
+)
+
+// ErrMalformed is returned by parsers for input that is too short or
+// otherwise invalid.
+var ErrMalformed = errors.New("proto: malformed message")
+
+// Keypair is an X25519 key pair.
+type Keypair struct {
+	Private [32]byte
+	Public  [32]byte
+}
+
+// GenerateKeypair creates a fresh random X25519 key pair.
+func GenerateKeypair() (Keypair, error) {
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return Keypair{}, err
+	}
+	var kp Keypair
+	copy(kp.Private[:], k.Bytes())
+	copy(kp.Public[:], k.PublicKey().Bytes())
+	return kp, nil
+}
+
+// KeypairFromPrivate derives the public half of a private key.
+func KeypairFromPrivate(priv [32]byte) (Keypair, error) {
+	k, err := ecdh.X25519().NewPrivateKey(priv[:])
+	if err != nil {
+		return Keypair{}, err
+	}
+	kp := Keypair{Private: priv}
+	copy(kp.Public[:], k.PublicKey().Bytes())
+	return kp, nil
+}
+
+// Fingerprint returns a short, human-comparable identifier of a public key
+// (four groups of four Crockford characters).
+func Fingerprint(pub [32]byte) string {
+	h := sha256.New()
+	h.Write([]byte("squadvoice fingerprint"))
+	h.Write(pub[:])
+	s := EncodeBase32(h.Sum(nil)[:10])
+	return s[0:4] + "-" + s[4:8] + "-" + s[8:12] + "-" + s[12:16]
+}
+
+// SafetyCode derives the XXXX-XXXX code both sides display after a
+// handshake, from the Noise handshake hash.
+func SafetyCode(handshakeHash []byte) string {
+	h := sha256.New()
+	h.Write([]byte("squadvoice sas"))
+	h.Write(handshakeHash)
+	s := EncodeBase32(h.Sum(nil)[:5])
+	return s[:4] + "-" + s[4:]
+}

@@ -1,0 +1,341 @@
+// Package client implements a SquadVoice client session: connecting by
+// invite or saved room, reconnecting, roster, status, and voice transport.
+package client
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"squadvoice/internal/invite"
+	"squadvoice/internal/proto"
+)
+
+// State is the connection state shown to the user.
+type State int
+
+// States.
+const (
+	StateIdle State = iota
+	StateConnecting
+	StateWaiting // handshaken, waiting for the host's decision; SafetyCode is set
+	StateConnected
+	StateReconnecting
+	StateEnded
+)
+
+func (s State) String() string {
+	return [...]string{"idle", "connecting", "waiting", "connected", "reconnecting", "ended"}[s]
+}
+
+// Reason says why a session ended.
+type Reason int
+
+// Reasons.
+const (
+	ReasonNone Reason = iota
+	ReasonLeft
+	ReasonUnreachable // no answer: host offline, or invite expired/used/revoked, or no longer a member
+	ReasonDenied
+	ReasonKicked
+	ReasonHostClosed
+	ReasonFull
+	ReasonLocked
+	ReasonInvalidInvite
+)
+
+func (r Reason) String() string {
+	return [...]string{"none", "left", "unreachable", "denied", "kicked", "host closed", "full", "locked", "invalid invite"}[r]
+}
+
+// Timings are protocol timers; tests shorten them.
+type Timings struct {
+	HandshakeTimeout    time.Duration // default 5s: no Response means unreachable
+	HandshakeRetransmit time.Duration // default 250ms
+	PingInterval        time.Duration // default 1s
+	SilenceTimeout      time.Duration // default 5s: then reconnect
+	BackoffStart        time.Duration // default 500ms, doubling
+	BackoffMax          time.Duration // default 5s
+	ReconnectGiveUp     time.Duration // default 2m of failed reconnects
+}
+
+func (t *Timings) fill() {
+	def := func(p *time.Duration, v time.Duration) {
+		if *p <= 0 {
+			*p = v
+		}
+	}
+	def(&t.HandshakeTimeout, 5*time.Second)
+	def(&t.HandshakeRetransmit, 250*time.Millisecond)
+	def(&t.PingInterval, time.Second)
+	def(&t.SilenceTimeout, 5*time.Second)
+	def(&t.BackoffStart, 500*time.Millisecond)
+	def(&t.BackoffMax, 5*time.Second)
+	def(&t.ReconnectGiveUp, 2*time.Minute)
+}
+
+// Config configures a Session.
+type Config struct {
+	// Key is the device identity (or a fresh key for the hosting user).
+	Key  proto.Keypair
+	Name string
+	// Rooms, if set, receives the room after the first successful admission.
+	Rooms *RoomStore
+	// Label names the room in Rooms (default derived from the host key).
+	Label   string
+	Timings Timings
+	// Bind4 is the local address of the IPv4 socket (default 0.0.0.0:0).
+	Bind4 string
+	// OnVoice is called on the receive goroutine for each relayed voice
+	// frame. opus is only valid during the call and must be copied if kept.
+	// The callback must not block.
+	OnVoice func(user uint8, seq uint16, flags byte, opus []byte)
+	// OnChange is called (coalesced, from its own goroutine, never under a
+	// lock) when state, roster, or stats change.
+	OnChange func()
+	Logger   *slog.Logger
+}
+
+// Errors.
+var (
+	ErrNotConnected = errors.New("client: not connected")
+	ErrStarted      = errors.New("client: already started")
+	ErrTooLarge     = errors.New("client: opus frame too large")
+)
+
+type target struct {
+	host   [32]byte
+	cands  []netip.AddrPort
+	secret *[32]byte
+	save   bool
+}
+
+// Status is a consistent snapshot of the session.
+type Status struct {
+	State      State
+	Reason     Reason // set when State is StateEnded
+	SafetyCode string // set while waiting and after
+	UserID     uint8
+	Roster     []proto.RosterEntry
+	RTT        time.Duration
+	LossPct    int
+}
+
+// Session is one connection to a host. Create with New, start with one of
+// the Connect methods, end with Close.
+type Session struct {
+	cfg Config
+	log *slog.Logger
+	t0  time.Time
+
+	startOnce sync.Once
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	change    chan struct{}
+	pingNow   chan struct{}
+	closeOnce sync.Once
+	runDone   chan struct{}
+
+	tgt target
+
+	mu          sync.Mutex
+	state       State
+	reason      Reason
+	sas         string
+	uid         uint8
+	roster      []proto.RosterEntry
+	rosterRev   uint32
+	haveRoster  bool
+	admittedOne bool // reconnect in member mode from now on
+	lastTS      uint64
+
+	connected atomic.Bool
+	muted     atomic.Bool
+	deaf      atomic.Bool
+	rttMs     atomic.Int64
+	link      atomic.Pointer[link]
+	loss      lossTracker
+}
+
+// New creates an idle Session.
+func New(cfg Config) *Session {
+	cfg.Timings.fill()
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if cfg.Bind4 == "" {
+		cfg.Bind4 = "0.0.0.0:0"
+	}
+	cfg.Name = proto.SanitizeName(cfg.Name)
+	s := &Session{cfg: cfg, log: cfg.Logger, t0: time.Now(),
+		change: make(chan struct{}, 1), pingNow: make(chan struct{}, 1), runDone: make(chan struct{})}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	return s
+}
+
+// ConnectInvite connects using an invite code. It returns immediately; watch
+// State or OnChange.
+func (s *Session) ConnectInvite(code string) error {
+	inv, err := invite.Decode(code)
+	if err != nil {
+		return err
+	}
+	secret := inv.Secret
+	return s.start(target{host: inv.HostKey, cands: inv.Candidates, secret: &secret, save: true})
+}
+
+// ConnectRoom connects to a saved room as a remembered member.
+func (s *Session) ConnectRoom(r Room) error {
+	if len(r.Candidates) == 0 {
+		return errors.New("client: room has no addresses")
+	}
+	return s.start(target{host: r.HostKey, cands: r.Candidates, save: true})
+}
+
+// ConnectDirect connects the hosting user's client to its own server.
+func (s *Session) ConnectDirect(hostKey [32]byte, addr netip.AddrPort) error {
+	s.cfg.Bind4 = "127.0.0.1:0"
+	return s.start(target{host: hostKey, cands: []netip.AddrPort{addr}})
+}
+
+func (s *Session) start(t target) error {
+	started := false
+	s.startOnce.Do(func() {
+		started = true
+		if len(t.cands) > invite.MaxCandidates {
+			t.cands = t.cands[:invite.MaxCandidates]
+		}
+		s.tgt = t
+		s.state = StateConnecting
+		s.wg.Add(2)
+		go func() { defer s.wg.Done(); defer close(s.runDone); s.run() }()
+		go func() { defer s.wg.Done(); s.notifier() }()
+	})
+	if !started {
+		return ErrStarted
+	}
+	s.notify()
+	return nil
+}
+
+// Close leaves the room (sending Bye) and releases all resources. It is safe
+// to call more than once and from any goroutine except OnChange/OnVoice.
+func (s *Session) Close() {
+	s.closeOnce.Do(func() {
+		s.cancel()
+		s.wg.Wait()
+		s.mu.Lock()
+		if s.state != StateEnded {
+			s.state, s.reason = StateEnded, ReasonLeft
+		}
+		s.mu.Unlock()
+		s.connected.Store(false)
+	})
+}
+
+func (s *Session) notify() {
+	select {
+	case s.change <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Session) notifier() {
+	for {
+		select {
+		case <-s.runDone:
+			// Deliver a final notification for the Ended state.
+			if f := s.cfg.OnChange; f != nil {
+				f()
+			}
+			return
+		case <-s.change:
+			if f := s.cfg.OnChange; f != nil {
+				f()
+			}
+		}
+	}
+}
+
+// Status returns a snapshot.
+func (s *Session) Status() Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Status{
+		State: s.state, Reason: s.reason, SafetyCode: s.sas, UserID: s.uid,
+		Roster:  append([]proto.RosterEntry(nil), s.roster...),
+		RTT:     time.Duration(s.rttMs.Load()) * time.Millisecond,
+		LossPct: s.loss.percent(time.Now().UnixNano()),
+	}
+}
+
+// State returns the current state.
+func (s *Session) State() State { s.mu.Lock(); defer s.mu.Unlock(); return s.state }
+
+// Roster returns the latest roster.
+func (s *Session) Roster() []proto.RosterEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]proto.RosterEntry(nil), s.roster...)
+}
+
+// SafetyCode returns the code to compare with the host (empty before the
+// handshake completes).
+func (s *Session) SafetyCode() string { s.mu.Lock(); defer s.mu.Unlock(); return s.sas }
+
+// RTT returns the last measured round-trip time.
+func (s *Session) RTT() time.Duration { return time.Duration(s.rttMs.Load()) * time.Millisecond }
+
+// LossPercent returns the estimated receive loss.
+func (s *Session) LossPercent() int { return s.loss.percent(time.Now().UnixNano()) }
+
+// SetState announces mute and deafen state to the server immediately.
+func (s *Session) SetState(muted, deafened bool) {
+	changed := s.muted.Swap(muted) != muted
+	changed = s.deaf.Swap(deafened) != deafened || changed
+	if changed {
+		select {
+		case s.pingNow <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// SendVoice sends one Opus frame. seq must count only frames actually sent.
+// It is a no-op error unless the session is admitted and connected.
+func (s *Session) SendVoice(seq uint16, flags byte, opus []byte) error {
+	if !s.connected.Load() {
+		return ErrNotConnected
+	}
+	if len(opus) == 0 || len(opus) > proto.MaxOpus {
+		return ErrTooLarge
+	}
+	l := s.link.Load()
+	if l == nil {
+		return ErrNotConnected
+	}
+	return l.sendVoice(seq, flags, opus)
+}
+
+func (s *Session) setState(st State, r Reason) {
+	s.mu.Lock()
+	if s.state == StateEnded {
+		s.mu.Unlock()
+		return
+	}
+	changed := s.state != st || s.reason != r
+	s.state, s.reason = st, r
+	s.connected.Store(st == StateConnected)
+	s.mu.Unlock()
+	if changed {
+		s.notify()
+	}
+}
+
+func (s *Session) nowMs() uint64 { return uint64(time.Since(s.t0).Milliseconds()) }

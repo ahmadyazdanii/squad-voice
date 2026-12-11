@@ -1,0 +1,534 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/widget"
+
+	"squadvoice/internal/audio"
+	"squadvoice/internal/config"
+	"squadvoice/internal/engine"
+	"squadvoice/internal/hotkey"
+)
+
+type devSelect struct {
+	head widget.Clickable
+	open bool
+	opts []widget.Clickable
+}
+
+type settingsState struct {
+	open bool
+	list layout.List
+	back widget.Clickable
+
+	in, out        devSelect
+	inVol, master  widget.Float
+	thr            widget.Float
+	modeVoice      widget.Clickable
+	modePTT        widget.Clickable
+	ns, agc, sound widget.Bool
+	tray           widget.Bool
+	micTest        widget.Clickable
+	port, pubAddr  widget.Editor
+
+	rebind    [hotkey.NumActions]widget.Clickable
+	capturing int       // hotkey.Action+1, 0 when idle
+	capBlock  time.Time // ignore Change clicks until then, guarded by a.mu
+	cancelCap context.CancelFunc
+	togglesIn bool
+}
+
+func (a *App) openSettings() {
+	a.settings.open = true
+	go func() {
+		in, err1 := a.devices(audio.FlowCapture)
+		out, err2 := a.devices(audio.FlowRender)
+		a.mu.Lock()
+		a.devCap, a.devRen = in, out
+		a.devErr = ""
+		if err1 != nil {
+			a.devErr = "Could not list microphones: " + err1.Error()
+		} else if err2 != nil {
+			a.devErr = "Could not list speakers: " + err2.Error()
+		}
+		a.mu.Unlock()
+		a.invalidate()
+	}()
+}
+
+func (a *App) closeSettings() {
+	st := &a.settings
+	st.open = false
+	a.mu.Lock()
+	if st.cancelCap != nil {
+		st.cancelCap()
+		st.cancelCap = nil
+	}
+	st.capturing = 0
+	a.mu.Unlock()
+	a.setMicTest(false)
+	go func() { _ = a.cfg.Flush() }()
+}
+
+// startCapture begins listening for the next key press. Keyboard focus is
+// dropped from the Change button first, so that a bound Space or Enter is not
+// also delivered to the button as a click that would restart the capture.
+func (a *App) startCapture(gtx C, act hotkey.Action) {
+	st := &a.settings
+	gtx.Execute(key.FocusCmd{Tag: nil})
+	a.mu.Lock()
+	if time.Now().Before(st.capBlock) {
+		a.mu.Unlock()
+		return
+	}
+	if st.cancelCap != nil {
+		st.cancelCap()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	st.cancelCap, st.capturing = cancel, int(act)+1
+	a.mu.Unlock()
+	go func() {
+		b, ok := hotkey.Capture(ctx, nil, 0)
+		if ok {
+			a.cfg.Update(func(s *config.Settings) {
+				switch act {
+				case hotkey.ActionPTT:
+					s.Hotkeys.PTT = b
+				case hotkey.ActionMute:
+					s.Hotkeys.Mute = b
+				case hotkey.ActionDeafen:
+					s.Hotkeys.Deafen = b
+				}
+			})
+			a.applyCfg()
+		}
+		if ctx.Err() == nil {
+			a.mu.Lock()
+			if a.settings.capturing == int(act)+1 {
+				a.settings.capturing = 0
+				a.settings.capBlock = time.Now().Add(500 * time.Millisecond)
+			}
+			a.mu.Unlock()
+		}
+		a.invalidate()
+	}()
+}
+
+func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
+	st := &a.settings
+	if st.back.Clicked(gtx) {
+		a.closeSettings()
+	}
+	a.syncSettingsWidgets(gtx, s)
+
+	a.mu.Lock()
+	devIn, devOut, devErr := a.devCap, a.devRen, a.devErr
+	capturing := st.capturing
+	a.mu.Unlock()
+
+	var items []W
+	items = append(items, func(gtx C) D {
+		return layout.Inset{Top: 12, Bottom: 8}.Layout(gtx, func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &st.back, icBack, colText, 42) }),
+				layout.Rigid(spx(6).Layout),
+				layout.Rigid(func(gtx C) D { return a.h1(gtx, "Settings") }),
+			)
+		})
+	})
+	if snap.AudioError != "" {
+		items = append(items, func(gtx C) D {
+			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icWarning, colBad, snap.AudioError) })
+		})
+	}
+	if e := a.cfg.SaveError(); e != "" {
+		items = append(items, func(gtx C) D {
+			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icError, colBad, "Settings could not be saved. "+e) })
+		})
+	}
+	if devErr != "" {
+		items = append(items, func(gtx C) D {
+			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icWarning, colWarn, devErr) })
+		})
+	}
+	items = append(items,
+		a.section("Audio devices", func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D { return a.sub(gtx, "Microphone") }),
+				layout.Rigid(sp(4).Layout),
+				layout.Rigid(func(gtx C) D {
+					return a.deviceSelect(gtx, &st.in, s.InputDevice, devIn, func(id string) {
+						a.cfg.Update(func(c *config.Settings) { c.InputDevice = id })
+						a.applyCfg()
+					})
+				}),
+				layout.Rigid(sp(12).Layout),
+				layout.Rigid(func(gtx C) D { return a.sub(gtx, "Speakers or headphones") }),
+				layout.Rigid(sp(4).Layout),
+				layout.Rigid(func(gtx C) D {
+					return a.deviceSelect(gtx, &st.out, s.OutputDevice, devOut, func(id string) {
+						a.cfg.Update(func(c *config.Settings) { c.OutputDevice = id })
+						a.applyCfg()
+					})
+				}),
+			)
+		}),
+		a.section("Volume", func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D { return a.sliderRow(gtx, "Microphone", &st.inVol, percent(st.inVol.Value*2)) }),
+				layout.Rigid(sp(8).Layout),
+				layout.Rigid(func(gtx C) D { return a.sliderRow(gtx, "Everyone", &st.master, percent(st.master.Value*2)) }),
+			)
+		}),
+		a.section("Sending your voice", func(gtx C) D {
+			return a.gateSection(gtx, snap, s, capturing)
+		}),
+		a.section("Shortcuts", func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D { return a.hotkeyRow(gtx, hotkey.ActionMute, s.Hotkeys.Mute, capturing) }),
+				layout.Rigid(sp(8).Layout),
+				layout.Rigid(func(gtx C) D { return a.hotkeyRow(gtx, hotkey.ActionDeafen, s.Hotkeys.Deafen, capturing) }),
+				layout.Rigid(sp(8).Layout),
+				layout.Rigid(func(gtx C) D {
+					return a.sub(gtx, "Shortcuts work while a game is in front. If your game runs as administrator, run SquadVoice as administrator too.")
+				}),
+			)
+		}),
+		a.section("Sound processing", func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(a.toggleRow("Noise suppression", "Reduces steady background noise.", &st.ns)),
+				layout.Rigid(sp(10).Layout),
+				layout.Rigid(a.toggleRow("Automatic gain", "Evens out how loud you are.", &st.agc)),
+				layout.Rigid(sp(10).Layout),
+				layout.Rigid(a.toggleRow("Notification sounds", "Join, leave, mute and join-request sounds.", &st.sound)),
+			)
+		}),
+		a.section("Window", func(gtx C) D {
+			return a.toggleRow("Keep running in the tray when closed", "Closing the window keeps you in the room. Quit from the tray icon.", &st.tray)(gtx)
+		}),
+		a.section("Microphone test", func(gtx C) D {
+			txt, kind := "Start mic test", btnSecondary
+			if snap.MicTest {
+				txt, kind = "Stop mic test", btnDanger
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D {
+					return a.sub(gtx, "You hear your own processed voice. Nobody else does. Use headphones to avoid feedback.")
+				}),
+				layout.Rigid(sp(10).Layout),
+				layout.Rigid(func(gtx C) D {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return a.button(gtx, &st.micTest, txt, kind, 42)
+				}),
+				layout.Rigid(func(gtx C) D {
+					if !snap.Deafened {
+						return D{}
+					}
+					return layout.Inset{Top: 8}.Layout(gtx, func(gtx C) D { return a.sub(gtx, "You are deafened, so the test is silent. Undeafen to hear it.") })
+				}),
+			)
+		}),
+		a.section("Hosting", func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D { return a.sub(gtx, "UDP port (default 7788)") }),
+				layout.Rigid(sp(4).Layout),
+				layout.Rigid(func(gtx C) D { return a.field(gtx, &st.port, "7788") }),
+				layout.Rigid(sp(12).Layout),
+				layout.Rigid(func(gtx C) D { return a.sub(gtx, "Public address, only if you forwarded a port yourself (ip:port)") }),
+				layout.Rigid(sp(4).Layout),
+				layout.Rigid(func(gtx C) D { return a.field(gtx, &st.pubAddr, "203.0.113.5:7788") }),
+				layout.Rigid(func(gtx C) D {
+					if v := strings.TrimSpace(st.pubAddr.Text()); v != "" && !validAddr(v) {
+						return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D { return a.label(gtx, "Use the form 203.0.113.5:7788. Not saved yet.", 12.5, colBad) })
+					}
+					return D{}
+				}),
+				layout.Rigid(sp(8).Layout),
+				layout.Rigid(func(gtx C) D { return a.sub(gtx, "Port and address apply the next time you host a room.") }),
+			)
+		}),
+	)
+	items = append(items, func(gtx C) D {
+		return layout.Inset{Top: 4, Bottom: 20}.Layout(gtx, func(gtx C) D {
+			return a.label(gtx, "SquadVoice "+a.version, 12, colDim, center)
+		})
+	})
+	return a.scroll(gtx, &st.list, items)
+}
+
+func percent(v float32) string { return strconv.Itoa(int(math.Round(float64(v)*100))) + "%" }
+
+func validAddr(v string) bool {
+	_, err := netip.ParseAddrPort(v)
+	return err == nil
+}
+
+// syncSettingsWidgets applies widget input to the config and refreshes the
+// widgets from it.
+func (a *App) syncSettingsWidgets(gtx C, s config.Settings) {
+	st := &a.settings
+	apply := func(f func(*config.Settings)) {
+		a.cfg.Update(f)
+		a.applyCfg()
+	}
+	if !st.togglesIn {
+		st.togglesIn = true
+		st.ns.Value, st.agc.Value, st.sound.Value = s.NoiseSuppress, s.AutoGain, s.Sounds
+		st.tray.Value = s.KeepInTray
+	}
+	if st.ns.Update(gtx) {
+		apply(func(c *config.Settings) { c.NoiseSuppress = st.ns.Value })
+	}
+	if st.agc.Update(gtx) {
+		apply(func(c *config.Settings) { c.AutoGain = st.agc.Value })
+	}
+	if st.sound.Update(gtx) {
+		apply(func(c *config.Settings) { c.Sounds = st.sound.Value })
+	}
+	if st.tray.Update(gtx) {
+		apply(func(c *config.Settings) { c.KeepInTray = st.tray.Value })
+	}
+	if st.inVol.Update(gtx) {
+		v := snap01(float64(st.inVol.Value)*2, 1) // snap to 100%
+		st.inVol.Value = float32(v / 2)
+		apply(func(c *config.Settings) { c.InputVolume = v })
+	}
+	if st.master.Update(gtx) {
+		v := snap01(float64(st.master.Value)*2, 1)
+		st.master.Value = float32(v / 2)
+		apply(func(c *config.Settings) { c.MasterVolume = v })
+	}
+	if st.thr.Update(gtx) {
+		db := math.Round(-80 + 80*float64(st.thr.Value))
+		db = math.Min(-10, db)
+		st.thr.Value = float32((db + 80) / 80)
+		apply(func(c *config.Settings) { c.GateThresholdDB = db })
+	} else if !st.thr.Dragging() {
+		st.thr.Value = float32((s.GateThresholdDB + 80) / 80)
+	}
+	if !st.inVol.Dragging() {
+		st.inVol.Value = float32(s.InputVolume / 2)
+	}
+	if !st.master.Dragging() {
+		st.master.Value = float32(s.MasterVolume / 2)
+	}
+	if st.modeVoice.Clicked(gtx) {
+		apply(func(c *config.Settings) { c.GateMode = config.GateVoice })
+	}
+	if st.modePTT.Clicked(gtx) {
+		apply(func(c *config.Settings) { c.GateMode = config.GatePTT })
+	}
+	if st.micTest.Clicked(gtx) {
+		a.setMicTest(!a.be.Snapshot().MicTest)
+	}
+	for act := range st.rebind {
+		if st.rebind[act].Clicked(gtx) {
+			a.startCapture(gtx, hotkey.Action(act))
+		}
+	}
+	for {
+		ev, ok := st.port.Update(gtx)
+		if !ok {
+			break
+		}
+		if _, ch := ev.(widget.ChangeEvent); ch {
+			if p, err := strconv.Atoi(st.port.Text()); err == nil && p >= 1024 && p <= 65535 {
+				apply(func(c *config.Settings) { c.Port = p })
+			}
+		}
+	}
+	for {
+		ev, ok := st.pubAddr.Update(gtx)
+		if !ok {
+			break
+		}
+		if _, ch := ev.(widget.ChangeEvent); ch {
+			v := strings.TrimSpace(st.pubAddr.Text())
+			if v == "" || validAddr(v) {
+				apply(func(c *config.Settings) { c.PublicAddr = v })
+			}
+		}
+	}
+}
+
+// snap01 snaps v to target when it is within 4%.
+func snap01(v, target float64) float64 {
+	if math.Abs(v-target) < 0.04 {
+		return target
+	}
+	return math.Round(v*100) / 100
+}
+
+func (a *App) sliderRow(gtx C, label string, f *widget.Float, val string) D {
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			gtx.Constraints.Min.X = gtx.Dp(86)
+			return a.label(gtx, label, 13.5, colText, oneLine)
+		}),
+		layout.Flexed(1, func(gtx C) D { return a.slider(gtx, f, colAccent) }),
+		layout.Rigid(spx(10).Layout),
+		layout.Rigid(func(gtx C) D {
+			gtx.Constraints.Min.X = gtx.Dp(44)
+			return a.label(gtx, val, 13, colSub, oneLine)
+		}),
+	)
+}
+
+func (a *App) toggleRow(title, desc string, b *widget.Bool) W {
+	return func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, func(gtx C) D {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx C) D { return a.label(gtx, title, 14, colText) }),
+					layout.Rigid(func(gtx C) D { return a.sub(gtx, desc) }),
+				)
+			}),
+			layout.Rigid(spx(10).Layout),
+			layout.Rigid(func(gtx C) D { return a.toggle(gtx, b) }),
+		)
+	}
+}
+
+func (a *App) gateSection(gtx C, snap engine.Snapshot, s config.Settings, capturing int) D {
+	st := &a.settings
+	voice := s.GateMode != config.GatePTT
+	k1, k2 := btnSecondary, btnSecondary
+	if voice {
+		k1 = btnPrimary
+	} else {
+		k2 = btnPrimary
+	}
+	kids := []layout.FlexChild{
+		layout.Rigid(func(gtx C) D {
+			return layout.Flex{}.Layout(gtx,
+				layout.Flexed(1, func(gtx C) D {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return a.button(gtx, &st.modeVoice, "Voice activation", k1, 40)
+				}),
+				layout.Rigid(spx(8).Layout),
+				layout.Flexed(1, func(gtx C) D {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return a.button(gtx, &st.modePTT, "Push to talk", k2, 40)
+				}),
+			)
+		}),
+		layout.Rigid(sp(12).Layout),
+	}
+	if voice {
+		kids = append(kids,
+			layout.Rigid(func(gtx C) D {
+				return a.sub(gtx, fmt.Sprintf("Sensitivity: you are heard above %.0f dB. Drag the marker to the right of your background noise.", s.GateThresholdDB))
+			}),
+			layout.Rigid(sp(10).Layout),
+			layout.Rigid(func(gtx C) D {
+				return layout.Inset{Top: 4, Bottom: 4}.Layout(gtx, func(gtx C) D {
+					return a.meter(gtx, snap.MicLevelDB, snap.MicPeakDB, &st.thr, 22, snap.AudioRunning)
+				})
+			}),
+			layout.Rigid(func(gtx C) D {
+				if snap.AudioRunning {
+					return D{}
+				}
+				return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D {
+					return a.sub(gtx, "The level bar is live in a room, or while the mic test runs.")
+				})
+			}),
+		)
+	} else {
+		kids = append(kids, layout.Rigid(func(gtx C) D { return a.hotkeyRow(gtx, hotkey.ActionPTT, s.Hotkeys.PTT, capturing) }))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
+}
+
+func (a *App) hotkeyRow(gtx C, act hotkey.Action, b hotkey.Binding, capturing int) D {
+	st := &a.settings
+	txt := b.String()
+	col := colText
+	if capturing == int(act)+1 {
+		txt, col = "Press a key… (Esc cancels)", colAccent
+	}
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		layout.Flexed(1, func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D { return a.label(gtx, act.String(), 14, colText) }),
+				layout.Rigid(func(gtx C) D { return a.label(gtx, txt, 13, col, bold, oneLine) }),
+			)
+		}),
+		layout.Rigid(func(gtx C) D { return a.button(gtx, &st.rebind[act], "Change", btnSecondary, 36) }),
+	)
+}
+
+func (a *App) deviceSelect(gtx C, d *devSelect, cur string, devs []audio.DeviceInfo, pick func(id string)) D {
+	if len(d.opts) < len(devs)+1 {
+		d.opts = append(d.opts, make([]widget.Clickable, len(devs)+1-len(d.opts))...)
+	}
+	if d.head.Clicked(gtx) {
+		d.open = !d.open
+	}
+	curName := "System default"
+	if cur != "" {
+		curName = "Unavailable device"
+		for _, v := range devs {
+			if v.ID == cur {
+				curName = v.Name
+			}
+		}
+	}
+	rows := []audio.DeviceInfo{{ID: "", Name: "System default"}}
+	rows = append(rows, devs...)
+	for i := range rows {
+		if d.opts[i].Clicked(gtx) {
+			pick(rows[i].ID)
+			d.open = false
+		}
+	}
+	kids := []layout.FlexChild{layout.Rigid(func(gtx C) D {
+		return d.head.Layout(gtx, func(gtx C) D {
+			return outlined(gtx, colPanel2, colLine, 10, 0, func(gtx C) D {
+				return layout.Inset{Left: 12, Right: 8, Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Flexed(1, func(gtx C) D { return a.label(gtx, curName, 14, colText, oneLine) }),
+						layout.Rigid(func(gtx C) D {
+							ic := icExpandMore
+							if d.open {
+								ic = icExpandLess
+							}
+							return a.icon(gtx, ic, 22, colSub)
+						}),
+					)
+				})
+			})
+		})
+	})}
+	if d.open {
+		for i, v := range rows {
+			i, v := i, v
+			kids = append(kids, layout.Rigid(func(gtx C) D {
+				return d.opts[i].Layout(gtx, func(gtx C) D {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					col := colText
+					if v.ID == cur {
+						col = colAccent
+					}
+					name := v.Name
+					if v.IsDefault {
+						name += " (default)"
+					}
+					return layout.Inset{Left: 12, Right: 8, Top: 9, Bottom: 9}.Layout(gtx, func(gtx C) D {
+						return a.label(gtx, name, 13.5, col, oneLine)
+					})
+				})
+			}))
+		}
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
+}

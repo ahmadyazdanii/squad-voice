@@ -1,0 +1,1004 @@
+// Package engine joins audio, dsp, codec, jitter, hotkeys, the client and (when
+// hosting) the server into one object the UI can drive and observe.
+package engine
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"squadvoice/internal/audio"
+	"squadvoice/internal/client"
+	"squadvoice/internal/codec"
+	"squadvoice/internal/config"
+	"squadvoice/internal/dsp"
+	"squadvoice/internal/hotkey"
+	"squadvoice/internal/identity"
+	"squadvoice/internal/invite"
+	"squadvoice/internal/jitter"
+	"squadvoice/internal/members"
+	"squadvoice/internal/proto"
+	"squadvoice/internal/server"
+)
+
+// AudioFactory creates the audio streams. The default uses WASAPI; tests
+// substitute fakes.
+type AudioFactory interface {
+	NewCapture(onFrame func(frame []float32), onState func(audio.State)) audio.CaptureStream
+	NewRender(fill func(frame []float32), onState func(audio.State)) audio.RenderStream
+}
+
+type wasapiFactory struct{}
+
+func (wasapiFactory) NewCapture(f func([]float32), s func(audio.State)) audio.CaptureStream {
+	return audio.NewCapture(f, s)
+}
+func (wasapiFactory) NewRender(f func([]float32), s func(audio.State)) audio.RenderStream {
+	return audio.NewRender(f, s)
+}
+
+// Options configure an Engine.
+type Options struct {
+	// DataDir holds identity.bin, members.json and rooms.json.
+	DataDir string
+	// Config is the settings store (required).
+	Config *config.Store
+	// Audio defaults to WASAPI.
+	Audio AudioFactory
+	// KeyState overrides the hotkey key-state source (default: system).
+	KeyState func(vk uint8) bool
+	Logger   *slog.Logger
+
+	// Test hooks.
+	ServerHook     func(*server.Config)
+	ClientTimings  client.Timings
+	ClientBind4    string
+	DisableHotkeys bool
+}
+
+// Errors returned to the UI.
+var (
+	ErrBusy       = errors.New("already in a room")
+	ErrNotHosting = errors.New("not hosting")
+	ErrBadInvite  = errors.New("That invite code is not valid.")
+	ErrNoRoom     = errors.New("That saved room no longer exists.")
+)
+
+// Engine is the application core. All exported methods are safe for
+// concurrent use.
+type Engine struct {
+	opt Options
+	cfg *config.Store
+	log *slog.Logger
+	fac AudioFactory
+
+	changed chan struct{}
+
+	// opMu serializes lifecycle operations (Host, Join, Leave, teardown, Close)
+	// so a new session waits for the previous one to finish shutting down. It
+	// is never held by code that an e.mu holder waits for.
+	opMu sync.Mutex
+
+	// Lifecycle, guarded by mu.
+	mu          sync.Mutex
+	ident       *proto.Keypair
+	identErr    error
+	rooms       *client.RoomStore
+	mem         *members.Store
+	srv         *server.Server
+	sess        *client.Session
+	hostKey     [32]byte // pinned host key of the current room, for per-user prefs
+	gen         uint64
+	endReason   client.Reason
+	dismissGen  uint64 // session generation whose end message the user dismissed
+	prevRoster  map[uint8]string
+	rosterInit  bool
+	seenPending map[uint32]bool
+	labelSaved  bool
+	closed      bool
+	lastCfgDev  [2]string
+
+	// Audio lifecycle, guarded by audioMu.
+	audioMu  sync.Mutex
+	capture  audio.CaptureStream
+	render   audio.RenderStream
+	hk       *hotkey.Listener
+	audioOn  bool
+	stMu     sync.Mutex
+	capState audio.State
+	renState audio.State
+
+	// Shared with the audio threads.
+	cur         atomic.Pointer[client.Session]
+	capSet      atomic.Pointer[capSettings]
+	muted       atomic.Bool
+	deaf        atomic.Bool
+	canSend     atomic.Bool
+	micTest     atomic.Bool
+	ptt         atomic.Bool
+	sounds      atomic.Bool
+	selfTalking atomic.Bool
+	master      atomic.Uint32
+	levelBits   atomic.Uint64
+	peakBits    atomic.Uint64
+	cueReq      atomic.Uint32
+	audioRun    atomic.Bool
+	meterDetail atomic.Bool
+	loop        loopRing
+	cap         captureState
+	ren         renderState
+
+	rmu     sync.Mutex
+	remotes [256]atomic.Pointer[remote]
+	nRemote int
+	selfID  atomic.Int32
+}
+
+// New creates an idle engine.
+func New(opt Options) (*Engine, error) {
+	if opt.Config == nil {
+		return nil, errors.New("engine: Config is required")
+	}
+	if opt.Logger == nil {
+		opt.Logger = slog.New(slog.DiscardHandler)
+	}
+	if opt.DataDir != "" {
+		if err := os.MkdirAll(opt.DataDir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	e := &Engine{opt: opt, cfg: opt.Config, log: opt.Logger, fac: opt.Audio,
+		changed: make(chan struct{}, 1)}
+	if e.fac == nil {
+		e.fac = wasapiFactory{}
+	}
+	enc, err := codec.NewEncoder()
+	if err != nil {
+		return nil, err
+	}
+	e.cap = captureState{chain: dsp.NewCaptureChain(), enc: enc}
+	e.ren.lim = dsp.NewSoftLimiter()
+	e.levelBits.Store(f64bits(dsp.FloorDB))
+	e.peakBits.Store(f64bits(dsp.FloorDB))
+	e.selfID.Store(-1)
+	e.loadRooms()
+	e.ApplyConfig()
+	if !opt.DisableHotkeys {
+		e.hk = hotkey.NewListener(opt.KeyState, 0, e.onHotkey)
+		e.hk.SetBindings(e.bindings())
+	}
+	return e, nil
+}
+
+func (e *Engine) loadRooms() {
+	path := ""
+	if e.opt.DataDir != "" {
+		path = filepath.Join(e.opt.DataDir, "rooms.json")
+	}
+	rs, err := client.OpenRoomStore(path)
+	if err != nil {
+		// A corrupt rooms file is kept for inspection; start with an empty store.
+		if path != "" {
+			_ = os.Rename(path, path+".bak")
+		}
+		rs, _ = client.OpenRoomStore(path)
+	}
+	e.rooms = rs
+}
+
+// Changes returns a channel that receives a value (coalesced) whenever the
+// Snapshot may have changed, except for the continuously changing mic level.
+func (e *Engine) Changes() <-chan struct{} { return e.changed }
+
+func (e *Engine) notify() {
+	select {
+	case e.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) bindings() [hotkey.NumActions]hotkey.Binding {
+	s := e.cfg.Get()
+	return [hotkey.NumActions]hotkey.Binding{
+		hotkey.ActionPTT: s.Hotkeys.PTT, hotkey.ActionMute: s.Hotkeys.Mute, hotkey.ActionDeafen: s.Hotkeys.Deafen,
+	}
+}
+
+// ApplyConfig makes the current settings effective. The capture thread picks
+// up the new snapshot at its next frame.
+func (e *Engine) ApplyConfig() {
+	s := e.cfg.Get()
+	gain := -60.0
+	if s.InputVolume > 0.001 {
+		gain = 20 * math.Log10(s.InputVolume)
+	}
+	e.capSet.Store(&capSettings{
+		gainDB: gain, ns: s.NoiseSuppress, agc: s.AutoGain,
+		ptt: s.GateMode == config.GatePTT, threshold: s.GateThresholdDB,
+	})
+	e.master.Store(math.Float32bits(float32(s.MasterVolume)))
+	e.sounds.Store(s.Sounds)
+	if e.hk != nil {
+		e.hk.SetBindings(e.bindings())
+	}
+	e.audioMu.Lock()
+	if e.audioOn {
+		if e.capture != nil && e.lastCfgDev[0] != s.InputDevice {
+			e.capture.SetDevice(s.InputDevice)
+		}
+		if e.render != nil && e.lastCfgDev[1] != s.OutputDevice {
+			e.render.SetDevice(s.OutputDevice)
+		}
+		e.lastCfgDev = [2]string{s.InputDevice, s.OutputDevice}
+	}
+	e.audioMu.Unlock()
+	e.notify()
+}
+
+func (e *Engine) onHotkey(ev hotkey.Event) {
+	switch ev.Action {
+	case hotkey.ActionPTT:
+		e.ptt.Store(ev.Down)
+	case hotkey.ActionMute:
+		if ev.Down {
+			e.SetMuted(!e.muted.Load() && !e.deaf.Load())
+		}
+	case hotkey.ActionDeafen:
+		if ev.Down {
+			e.SetDeafened(!e.deaf.Load())
+		}
+	}
+}
+
+// PlayCue plays a notification sound if sounds are enabled and audio is running.
+func (e *Engine) PlayCue(c Cue) {
+	if e.sounds.Load() && e.audioRun.Load() {
+		e.cueReq.Or(1 << c)
+	}
+}
+
+func (e *Engine) loadIdentity() (proto.Keypair, error) {
+	if e.ident != nil {
+		return *e.ident, nil
+	}
+	if e.identErr != nil && !errors.Is(e.identErr, identity.ErrUnreadable) {
+		e.identErr = nil
+	}
+	if e.identErr != nil {
+		return proto.Keypair{}, e.identErr
+	}
+	path := ""
+	if e.opt.DataDir != "" {
+		path = filepath.Join(e.opt.DataDir, "identity.bin")
+	}
+	kp, _, err := identity.LoadOrCreate(path)
+	if err != nil {
+		e.identErr = err
+		if errors.Is(err, identity.ErrUnreadable) {
+			return kp, errors.New("Your device identity file could not be read. It may belong to another Windows user.")
+		}
+		return kp, fmt.Errorf("Could not load your device identity: %w", err)
+	}
+	e.ident = &kp
+	return kp, nil
+}
+
+func (e *Engine) userName() string {
+	n := proto.SanitizeName(e.cfg.Get().Name)
+	return n
+}
+
+func (e *Engine) newSession(key proto.Keypair, rooms *client.RoomStore) *client.Session {
+	var s *client.Session
+	cc := client.Config{
+		Key: key, Name: e.userName(), Rooms: rooms, Timings: e.opt.ClientTimings,
+		Bind4: e.opt.ClientBind4, Logger: e.log,
+		OnVoice: e.onVoice,
+	}
+	cc.OnChange = func() { e.onClientChange(s) }
+	s = client.New(cc)
+	return s
+}
+
+// Host starts a server and joins it as the hosting user.
+func (e *Engine) Host() error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sess != nil || e.closed {
+		return ErrBusy
+	}
+	ident, err := e.loadIdentity()
+	if err != nil {
+		return err
+	}
+	if e.mem == nil {
+		path := ""
+		if e.opt.DataDir != "" {
+			path = filepath.Join(e.opt.DataDir, "members.json")
+		}
+		m, err := members.Open(path)
+		if err != nil {
+			return errors.New("The remembered-members file is damaged. Move members.json away and try again.")
+		}
+		e.mem = m
+	}
+	hostKey, err := proto.GenerateKeypair()
+	if err != nil {
+		return err
+	}
+	st := e.cfg.Get()
+	sc := server.Config{
+		Identity: ident, HostClientKey: hostKey.Public, Members: e.mem,
+		Listen4:  fmt.Sprintf("0.0.0.0:%d", st.Port),
+		NAT:      server.NATConfig{ManualAddr: st.PublicAddr},
+		OnChange: e.onServerChange, Logger: e.log,
+	}
+	if e.opt.ServerHook != nil {
+		e.opt.ServerHook(&sc)
+	}
+	srv, err := server.Start(sc)
+	if err != nil {
+		return fmt.Errorf("Could not start hosting on UDP port %d. Is another program using it? (%w)", st.Port, err)
+	}
+	sess := e.newSession(hostKey, nil)
+	addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), srv.Addr().Port())
+	e.beginLocked(sess, srv, ident.Public)
+	if err := sess.ConnectDirect(ident.Public, addr); err != nil {
+		e.abortUnlocked()
+		return err
+	}
+	return nil
+}
+
+// Join connects with an invite code.
+func (e *Engine) Join(code string) error {
+	inv, err := invite.Decode(code)
+	if err != nil {
+		return ErrBadInvite
+	}
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sess != nil || e.closed {
+		return ErrBusy
+	}
+	ident, err := e.loadIdentity()
+	if err != nil {
+		return err
+	}
+	sess := e.newSession(ident, e.rooms)
+	e.beginLocked(sess, nil, inv.HostKey)
+	if err := sess.ConnectInvite(code); err != nil {
+		e.abortUnlocked()
+		return ErrBadInvite
+	}
+	return nil
+}
+
+// JoinRoom rejoins a saved room as a remembered member.
+func (e *Engine) JoinRoom(id string) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sess != nil || e.closed {
+		return ErrBusy
+	}
+	var room *client.Room
+	for _, r := range e.rooms.List() {
+		if r.ID() == id {
+			r := r
+			room = &r
+			break
+		}
+	}
+	if room == nil {
+		return ErrNoRoom
+	}
+	ident, err := e.loadIdentity()
+	if err != nil {
+		return err
+	}
+	sess := e.newSession(ident, e.rooms)
+	e.beginLocked(sess, nil, room.HostKey)
+	if err := sess.ConnectRoom(*room); err != nil {
+		e.abortUnlocked()
+		return err
+	}
+	return nil
+}
+
+// Rooms lists the saved rooms, most recent first.
+func (e *Engine) Rooms() []client.Room { return e.rooms.List() }
+
+// RemoveRoom forgets a saved room.
+func (e *Engine) RemoveRoom(id string) {
+	for _, r := range e.rooms.List() {
+		if r.ID() == id {
+			_ = e.rooms.Remove(r.HostKey)
+		}
+	}
+	e.notify()
+}
+
+// beginLocked installs a new session. e.mu must be held.
+func (e *Engine) beginLocked(sess *client.Session, srv *server.Server, hostKey [32]byte) {
+	e.gen++
+	e.sess, e.srv, e.hostKey = sess, srv, hostKey
+	e.endReason = client.ReasonNone
+	e.prevRoster, e.rosterInit, e.labelSaved = nil, false, false
+	e.seenPending = map[uint32]bool{}
+	e.selfID.Store(-1)
+	e.canSend.Store(false)
+	m, d := e.muted.Load() || e.deaf.Load(), e.deaf.Load()
+	sess.SetState(m, d)
+	e.cur.Store(sess)
+	e.notify()
+}
+
+// abortUnlocked tears down a session that failed to start. e.mu must be held;
+// it is released while the session and server shut down, because both wait for
+// goroutines that take e.mu.
+func (e *Engine) abortUnlocked() {
+	e.mu.Unlock()
+	e.teardownOp(client.ReasonNone, 0)
+	e.mu.Lock()
+}
+
+// Leave leaves the room (sending Bye), stops the server if hosting, and stops
+// the audio streams unless the mic test is running.
+func (e *Engine) Leave() { e.teardown(client.ReasonNone, 0) }
+
+// DismissEnded clears the "room ended" message.
+//
+// A session that has ended but is still being torn down already shows as idle
+// with its end reason; dismissing it must stick, so the teardown that follows
+// does not bring the message back.
+func (e *Engine) DismissEnded() {
+	e.mu.Lock()
+	sess, gen := e.sess, e.gen
+	e.mu.Unlock()
+	ended := sess != nil && sess.Status().State == client.StateEnded
+	e.mu.Lock()
+	e.endReason = client.ReasonNone
+	if ended && e.sess == sess {
+		e.dismissGen = gen
+	}
+	e.mu.Unlock()
+	e.notify()
+}
+
+// teardown ends the current session. If gen is non-zero it only acts when it
+// still matches (so a stale end notification cannot kill a newer session).
+func (e *Engine) teardown(reason client.Reason, gen uint64) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	e.teardownOp(reason, gen)
+}
+
+func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
+	e.mu.Lock()
+	if e.sess == nil || (gen != 0 && gen != e.gen) {
+		e.mu.Unlock()
+		return
+	}
+	sess, srv := e.sess, e.srv
+	e.sess, e.srv = nil, nil
+	if e.dismissGen == e.gen {
+		reason = client.ReasonNone // the user already dismissed this end
+	}
+	e.endReason = reason
+	e.cur.Store(nil)
+	e.canSend.Store(false)
+	e.selfID.Store(-1)
+	e.mu.Unlock()
+
+	// Close sends Bye; the server stops last so it can tell the others.
+	sess.Close()
+	if srv != nil {
+		srv.Stop()
+	}
+	e.clearRemotes()
+	e.ptt.Store(false)
+	e.updateAudio()
+	e.notify()
+}
+
+// Close ends everything and releases the audio devices. The engine cannot be
+// used afterwards.
+func (e *Engine) Close() {
+	e.mu.Lock()
+	e.closed = true
+	e.mu.Unlock()
+	e.micTest.Store(false)
+	e.teardown(client.ReasonNone, 0)
+	e.updateAudio()
+}
+
+func (e *Engine) onServerChange() {
+	e.mu.Lock()
+	srv := e.srv
+	e.mu.Unlock()
+	if srv == nil {
+		return
+	}
+	newReq := false
+	e.mu.Lock()
+	for _, p := range srv.Pending() {
+		if !e.seenPending[p.ID] {
+			e.seenPending[p.ID] = true
+			newReq = true
+		}
+	}
+	e.mu.Unlock()
+	if newReq {
+		e.PlayCue(CueRequest)
+	}
+	e.notify()
+}
+
+func (e *Engine) onClientChange(s *client.Session) {
+	if s == nil || e.cur.Load() != s {
+		return
+	}
+	st := s.Status()
+	e.mu.Lock()
+	gen := e.gen
+	if e.sess != s {
+		e.mu.Unlock()
+		return
+	}
+	self := -1
+	if st.State == client.StateConnected || st.State == client.StateReconnecting {
+		self = int(st.UserID)
+	}
+	e.selfID.Store(int32(self))
+	serverMuted := false
+	for _, u := range st.Roster {
+		if int(u.ID) == self && u.Flags&proto.FlagServerMuted != 0 {
+			serverMuted = true
+		}
+	}
+	e.canSend.Store(st.State == client.StateConnected && !serverMuted)
+	if st.State == client.StateConnected {
+		// Announce the current mute and deafen state again on every (re)connect.
+		s.SetState(e.muted.Load() || e.deaf.Load(), e.deaf.Load())
+	}
+	var cues []Cue
+	if st.State == client.StateConnected {
+		cues = e.diffRosterLocked(st.Roster, self)
+		e.saveLabelLocked(st.Roster)
+	}
+	hostKey := e.hostKey
+	e.mu.Unlock()
+
+	if st.State == client.StateConnected {
+		e.reconcileRemotes(st.Roster, self, hostKey)
+	}
+	for _, c := range cues {
+		e.PlayCue(c)
+	}
+	e.updateAudio()
+	e.notify()
+	if st.State == client.StateEnded {
+		go e.teardown(st.Reason, gen)
+	}
+}
+
+func (e *Engine) diffRosterLocked(roster []proto.RosterEntry, self int) []Cue {
+	cur := make(map[uint8]string, len(roster))
+	for _, u := range roster {
+		cur[u.ID] = u.Name
+	}
+	var cues []Cue
+	if e.rosterInit {
+		join, leave := false, false
+		for id, n := range cur {
+			if int(id) != self && e.prevRoster[id] != n {
+				join = true
+			}
+		}
+		for id := range e.prevRoster {
+			if _, ok := cur[id]; !ok && int(id) != self {
+				leave = true
+			}
+		}
+		if join {
+			cues = append(cues, CueJoin)
+		}
+		if leave {
+			cues = append(cues, CueLeave)
+		}
+	}
+	e.prevRoster, e.rosterInit = cur, true
+	return cues
+}
+
+// saveLabelLocked names a saved room after its host once the roster shows who
+// that is.
+func (e *Engine) saveLabelLocked(roster []proto.RosterEntry) {
+	if e.labelSaved || e.srv != nil {
+		return
+	}
+	for _, u := range roster {
+		if u.Flags&proto.FlagHost != 0 && u.Name != "" {
+			e.labelSaved = true
+			if r, ok := e.rooms.Get(e.hostKey); ok {
+				r.Label = u.Name + "'s room"
+				_ = e.rooms.Upsert(r)
+			}
+			return
+		}
+	}
+}
+
+// onVoice runs on the client's receive goroutine.
+func (e *Engine) onVoice(user uint8, seq uint16, flags byte, opus []byte) {
+	rm := e.remotes[user].Load()
+	if rm == nil {
+		rm = e.addRemote(user, "")
+		if rm == nil {
+			return
+		}
+	}
+	rm.buf.Push(seq, flags, opus, time.Now())
+}
+
+// addRemote creates the playback state for a user, or returns the existing one.
+func (e *Engine) addRemote(id uint8, name string) *remote {
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	if rm := e.remotes[id].Load(); rm != nil {
+		return rm
+	}
+	if e.nRemote >= MaxRemotes {
+		return nil
+	}
+	dec, err := codec.NewDecoder()
+	if err != nil {
+		return nil
+	}
+	rm := &remote{id: id, created: time.Now(), buf: jitter.New(dec)}
+	rm.name.set(name)
+	rm.setGain(1)
+	e.applyPrefLocked(rm)
+	e.remotes[id].Store(rm)
+	e.nRemote++
+	return rm
+}
+
+func (e *Engine) applyPrefLocked(rm *remote) {
+	if rm.name.get() == "" {
+		return
+	}
+	e.mu.Lock()
+	hk := e.hostKey
+	e.mu.Unlock()
+	p := e.cfg.Get().User(config.UserKey(hk, rm.name.get()))
+	rm.setGain(float32(p.Percent) / 100)
+	rm.muted.Store(p.Muted)
+}
+
+func (e *Engine) clearRemotes() {
+	e.rmu.Lock()
+	for i := range e.remotes {
+		e.remotes[i].Store(nil)
+	}
+	e.nRemote = 0
+	e.rmu.Unlock()
+}
+
+// reconcileRemotes aligns playback state with the roster: users who left are
+// dropped and an ID reused by another name starts with a fresh buffer.
+func (e *Engine) reconcileRemotes(roster []proto.RosterEntry, self int, hostKey [32]byte) {
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	inRoster := [256]bool{}
+	for _, u := range roster {
+		if int(u.ID) == self {
+			continue
+		}
+		inRoster[u.ID] = true
+		rm := e.remotes[u.ID].Load()
+		if rm != nil && rm.name.get() != "" && rm.name.get() != u.Name {
+			e.remotes[u.ID].Store(nil)
+			e.nRemote--
+			rm = nil
+		}
+		if rm == nil {
+			if e.nRemote >= MaxRemotes {
+				continue
+			}
+			dec, err := codec.NewDecoder()
+			if err != nil {
+				continue
+			}
+			rm = &remote{id: u.ID, created: time.Now(), buf: jitter.New(dec)}
+			rm.name.set(u.Name)
+			rm.setGain(1)
+			p := e.cfg.Get().User(config.UserKey(hostKey, u.Name))
+			rm.setGain(float32(p.Percent) / 100)
+			rm.muted.Store(p.Muted)
+			e.remotes[u.ID].Store(rm)
+			e.nRemote++
+		} else if rm.name.get() == "" {
+			// Created by an early voice packet: adopt the name and preferences.
+			rm.name.set(u.Name)
+			p := e.cfg.Get().User(config.UserKey(hostKey, u.Name))
+			rm.setGain(float32(p.Percent) / 100)
+			rm.muted.Store(p.Muted)
+		}
+	}
+	for i := range e.remotes {
+		rm := e.remotes[i].Load()
+		if rm != nil && !inRoster[i] && time.Since(rm.created) > 2*time.Second {
+			e.remotes[i].Store(nil)
+			e.nRemote--
+		}
+	}
+}
+
+func (e *Engine) remoteByID(id uint8) *remote { return e.remotes[id].Load() }
+
+// SetUserVolume sets a remote user's local playback volume in percent (0-200).
+func (e *Engine) SetUserVolume(id uint8, percent int) {
+	percent = min(200, max(0, percent))
+	if rm := e.remoteByID(id); rm != nil {
+		rm.setGain(float32(percent) / 100)
+		e.saveUserPref(rm)
+	}
+	e.notify()
+}
+
+// SetUserMuted mutes a remote user for this listener only.
+func (e *Engine) SetUserMuted(id uint8, muted bool) {
+	if rm := e.remoteByID(id); rm != nil {
+		rm.muted.Store(muted)
+		e.saveUserPref(rm)
+	}
+	e.notify()
+}
+
+func (e *Engine) saveUserPref(rm *remote) {
+	if rm.name.get() == "" {
+		return
+	}
+	e.mu.Lock()
+	hk := e.hostKey
+	e.mu.Unlock()
+	e.cfg.SetUser(config.UserKey(hk, rm.name.get()), config.UserPref{
+		Percent: int(math.Round(float64(math.Float32frombits(rm.gain.Load())) * 100)), Muted: rm.muted.Load(),
+	})
+}
+
+// SetMuted mutes or unmutes the microphone. Unmuting also undeafens.
+func (e *Engine) SetMuted(m bool) {
+	wasEff := e.muted.Load() || e.deaf.Load()
+	e.muted.Store(m)
+	if !m {
+		e.deaf.Store(false)
+	}
+	e.afterSelfState(wasEff)
+}
+
+// SetDeafened deafens or undeafens. Deafening also mutes the microphone.
+func (e *Engine) SetDeafened(d bool) {
+	wasEff := e.muted.Load() || e.deaf.Load()
+	e.deaf.Store(d)
+	e.afterSelfState(wasEff)
+}
+
+func (e *Engine) afterSelfState(wasEffMuted bool) {
+	m, d := e.muted.Load() || e.deaf.Load(), e.deaf.Load()
+	if s := e.cur.Load(); s != nil {
+		s.SetState(m, d)
+	}
+	if !d {
+		switch {
+		case m && !wasEffMuted:
+			e.PlayCue(CueMute)
+		case !m && wasEffMuted:
+			e.PlayCue(CueUnmute)
+		}
+	}
+	e.notify()
+}
+
+// SetMicTest turns the local loopback on or off. Audio streams run for the
+// test even outside a room.
+func (e *Engine) SetMicTest(on bool) {
+	if on {
+		e.loop.clear()
+	}
+	e.micTest.Store(on)
+	e.updateAudio()
+	e.notify()
+}
+
+// SetPTT sets the push-to-talk state directly (used when the key is not a hotkey).
+func (e *Engine) SetPTT(held bool) { e.ptt.Store(held) }
+
+func (e *Engine) onCapState(s audio.State) {
+	e.stMu.Lock()
+	e.capState = s
+	e.stMu.Unlock()
+	e.notify()
+}
+
+func (e *Engine) onRenState(s audio.State) {
+	e.stMu.Lock()
+	e.renState = s
+	e.stMu.Unlock()
+	e.notify()
+}
+
+// updateAudio starts or stops the audio streams and hotkey polling to match
+// the need: in a connected room, or the mic test is running.
+func (e *Engine) updateAudio() {
+	e.audioMu.Lock()
+	defer e.audioMu.Unlock()
+	sess := e.cur.Load()
+	want := e.micTest.Load()
+	if sess != nil {
+		switch sess.State() {
+		case client.StateConnected, client.StateReconnecting:
+			want = true
+		}
+	}
+	if want == e.audioOn {
+		return
+	}
+	if want {
+		s := e.cfg.Get()
+		e.lastCfgDev = [2]string{s.InputDevice, s.OutputDevice}
+		e.cap.seq, e.cap.talking = 0, false
+		e.cap.chain.Gate.Reset()
+		e.loop.clear()
+		e.stMu.Lock()
+		e.capState, e.renState = audio.State{}, audio.State{}
+		e.stMu.Unlock()
+		e.capture = e.fac.NewCapture(e.onCapture, e.onCapState)
+		e.render = e.fac.NewRender(e.onRender, e.onRenState)
+		e.render.Start(s.OutputDevice)
+		e.capture.Start(s.InputDevice)
+		if e.hk != nil {
+			e.hk.Start()
+		}
+		e.audioOn = true
+		e.audioRun.Store(true)
+		return
+	}
+	e.audioRun.Store(false)
+	if e.hk != nil {
+		e.hk.Stop()
+	}
+	e.ptt.Store(false)
+	e.capture.Stop()
+	e.render.Stop()
+	if c, ok := e.capture.(interface{ Close() }); ok {
+		c.Close()
+	}
+	if c, ok := e.render.(interface{ Close() }); ok {
+		c.Close()
+	}
+	e.capture, e.render = nil, nil
+	e.audioOn = false
+	e.selfTalking.Store(false)
+	e.levelBits.Store(f64bits(dsp.FloorDB))
+	e.peakBits.Store(f64bits(dsp.FloorDB))
+	e.stMu.Lock()
+	e.capState, e.renState = audio.State{}, audio.State{}
+	e.stMu.Unlock()
+	e.notify()
+}
+
+// Server management (host only).
+
+func (e *Engine) server() (*server.Server, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.srv == nil {
+		return nil, ErrNotHosting
+	}
+	return e.srv, nil
+}
+
+// CreateInvite makes an invite and returns its code for the clipboard. The UI
+// must never display the code.
+func (e *Engine) CreateInvite(expiry time.Duration, uses int) (string, error) {
+	srv, err := e.server()
+	if err != nil {
+		return "", err
+	}
+	code, _, err := srv.CreateInvite(invite.Options{Expiry: expiry, Uses: uses})
+	if errors.Is(err, server.ErrNoAddress) {
+		return "", errors.New("No reachable address is known yet. Wait a few seconds and try again.")
+	}
+	e.notify()
+	return code, err
+}
+
+// InviteCode returns the code of an existing invite, for copying again.
+func (e *Engine) InviteCode(id [8]byte) (string, bool) {
+	srv, err := e.server()
+	if err != nil {
+		return "", false
+	}
+	return srv.InviteCode(id)
+}
+
+// RevokeInvite revokes an invite.
+func (e *Engine) RevokeInvite(id [8]byte) {
+	if srv, err := e.server(); err == nil {
+		srv.RevokeInvite(id)
+		e.notify()
+	}
+}
+
+// SetLocked locks or unlocks the room.
+func (e *Engine) SetLocked(l bool) {
+	if srv, err := e.server(); err == nil {
+		srv.SetLocked(l)
+		e.notify()
+	}
+}
+
+// Allow admits a waiting client.
+func (e *Engine) Allow(id uint32, remember bool) error {
+	srv, err := e.server()
+	if err != nil {
+		return err
+	}
+	defer e.notify()
+	return srv.Allow(id, remember)
+}
+
+// Deny rejects a waiting client.
+func (e *Engine) Deny(id uint32) error {
+	srv, err := e.server()
+	if err != nil {
+		return err
+	}
+	defer e.notify()
+	return srv.Deny(id)
+}
+
+// Kick removes a user and bans the device until the server restarts.
+func (e *Engine) Kick(userID uint8) error {
+	srv, err := e.server()
+	if err != nil {
+		return err
+	}
+	defer e.notify()
+	return srv.Kick(userID)
+}
+
+// SetServerMuted mutes a user for everyone.
+func (e *Engine) SetServerMuted(userID uint8, m bool) error {
+	srv, err := e.server()
+	if err != nil {
+		return err
+	}
+	defer e.notify()
+	return srv.SetServerMuted(userID, m)
+}
+
+// RemoveMember forgets a remembered device and disconnects it.
+func (e *Engine) RemoveMember(key [32]byte) error {
+	srv, err := e.server()
+	if err != nil {
+		return err
+	}
+	defer e.notify()
+	return srv.RemoveMember(key)
+}

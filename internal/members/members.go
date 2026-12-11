@@ -1,0 +1,201 @@
+// Package members stores the devices a host has chosen to remember.
+package members
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"sync"
+	"time"
+
+	"squadvoice/internal/atomicfile"
+)
+
+// MaxMembers bounds the store so a hostile flood of approvals cannot grow it.
+const MaxMembers = 1024
+
+// maxFileSize bounds what Open will parse.
+const maxFileSize = 4 << 20
+
+// ErrFull is returned by Add when the store holds MaxMembers entries.
+var ErrFull = errors.New("members: store is full")
+
+// Member is a remembered device.
+type Member struct {
+	Key   [32]byte
+	Name  string
+	Added time.Time
+}
+
+type fileEntry struct {
+	Key   string    `json:"key"`
+	Name  string    `json:"name"`
+	Added time.Time `json:"added"`
+}
+
+type fileFormat struct {
+	Version int         `json:"version"`
+	Members []fileEntry `json:"members"`
+}
+
+// Store is safe for concurrent use.
+type Store struct {
+	wmu  sync.Mutex   // serializes mutations and disk writes
+	mu   sync.RWMutex // guards m only; never held during disk I/O
+	hook func() error // test hook, called before each disk write; an error fails the write
+	path string       // empty: memory only
+	m    map[[32]byte]Member
+}
+
+// Open loads members.json at path. A missing file gives an empty store; a
+// corrupt file is an error (it is never overwritten implicitly). An empty
+// path creates an in-memory store.
+func Open(path string) (*Store, error) {
+	s := &Store{path: path, m: map[[32]byte]Member{}}
+	if path == "" {
+		return s, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxFileSize {
+		return nil, errors.New("members: file too large")
+	}
+	var f fileFormat
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, fmt.Errorf("members: corrupt file: %w", err)
+	}
+	for _, e := range f.Members {
+		b, err := hex.DecodeString(e.Key)
+		if err != nil || len(b) != 32 {
+			return nil, errors.New("members: corrupt file: bad key")
+		}
+		var k [32]byte
+		copy(k[:], b)
+		s.m[k] = Member{Key: k, Name: e.Name, Added: e.Added}
+		if len(s.m) > MaxMembers {
+			return nil, errors.New("members: too many entries")
+		}
+	}
+	return s, nil
+}
+
+// Has reports whether key is remembered.
+func (s *Store) Has(key [32]byte) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.m[key]
+	return ok
+}
+
+// Add remembers key (or updates its name) and persists the store. The disk
+// write happens without holding the lock readers use, so Has never waits on I/O.
+func (s *Store) Add(key [32]byte, name string, now time.Time) error {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	s.mu.Lock()
+	old, had := s.m[key]
+	if !had && len(s.m) >= MaxMembers {
+		s.mu.Unlock()
+		return ErrFull
+	}
+	s.m[key] = Member{Key: key, Name: name, Added: now.UTC()}
+	data, err := s.marshalLocked()
+	s.mu.Unlock()
+	if err == nil {
+		err = s.write(data)
+	}
+	if err != nil {
+		s.mu.Lock()
+		if had {
+			s.m[key] = old
+		} else {
+			delete(s.m, key)
+		}
+		s.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// Remove forgets key. It reports whether the key was present.
+func (s *Store) Remove(key [32]byte) (bool, error) {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	s.mu.Lock()
+	old, ok := s.m[key]
+	if !ok {
+		s.mu.Unlock()
+		return false, nil
+	}
+	delete(s.m, key)
+	data, err := s.marshalLocked()
+	s.mu.Unlock()
+	if err == nil {
+		err = s.write(data)
+	}
+	if err != nil {
+		s.mu.Lock()
+		s.m[key] = old
+		s.mu.Unlock()
+		return false, err
+	}
+	return true, nil
+}
+
+// SetWriteHook installs f to run before every disk write (for tests). A
+// non-nil error from f makes the write fail.
+func (s *Store) SetWriteHook(f func() error) {
+	s.wmu.Lock()
+	s.hook = f
+	s.wmu.Unlock()
+}
+
+// List returns the members ordered by date added.
+func (s *Store) List() []Member {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Member, 0, len(s.m))
+	for _, m := range s.m {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Added.Equal(out[j].Added) {
+			return out[i].Added.Before(out[j].Added)
+		}
+		return string(out[i].Key[:]) < string(out[j].Key[:])
+	})
+	return out
+}
+
+func (s *Store) marshalLocked() ([]byte, error) {
+	list := make([]Member, 0, len(s.m))
+	for _, m := range s.m {
+		list = append(list, m)
+	}
+	sort.Slice(list, func(i, j int) bool { return string(list[i].Key[:]) < string(list[j].Key[:]) })
+	f := fileFormat{Version: 1, Members: make([]fileEntry, 0, len(list))}
+	for _, m := range list {
+		f.Members = append(f.Members, fileEntry{Key: hex.EncodeToString(m.Key[:]), Name: m.Name, Added: m.Added})
+	}
+	return json.MarshalIndent(f, "", "  ")
+}
+
+func (s *Store) write(data []byte) error {
+	if s.path == "" {
+		return nil
+	}
+	if s.hook != nil {
+		if err := s.hook(); err != nil {
+			return err
+		}
+	}
+	return atomicfile.Write(s.path, data, 0o600)
+}

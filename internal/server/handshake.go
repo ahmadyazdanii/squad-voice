@@ -1,0 +1,230 @@
+package server
+
+import (
+	"crypto/subtle"
+	"time"
+
+	"squadvoice/internal/proto"
+)
+
+func (s *Server) handshakeWorker() {
+	for {
+		select {
+		case <-s.done:
+			return
+		case job := <-s.hsQ:
+			s.processInit(&job)
+		}
+	}
+}
+
+func (s *Server) writeTo(job *initJob, b []byte) {
+	_, _ = job.conn.WriteToUDPAddrPort(b, job.from)
+}
+
+// approvedLocked reports whether key may join without the waiting room.
+func (s *Server) approvedLocked(key [32]byte) bool {
+	if subtle.ConstantTimeCompare(key[:], s.hostKey[:]) == 1 && s.hostKey != ([32]byte{}) {
+		return true
+	}
+	if _, ok := s.admittedRun[key]; ok {
+		return true
+	}
+	if _, ok := s.revoked[key]; ok {
+		return false
+	}
+	return s.members.Has(key)
+}
+
+func (s *Server) isHostKey(key [32]byte) bool {
+	return s.hostKey != ([32]byte{}) && subtle.ConstantTimeCompare(key[:], s.hostKey[:]) == 1
+}
+
+// processInit runs on the handshake goroutine. Every failure is silent.
+func (s *Server) processInit(job *initJob) {
+	// Byte-identical retransmit: replay the cached Response without any
+	// curve work.
+	s.mu.RLock()
+	old := s.byInit[job.d]
+	s.mu.RUnlock()
+	if old != nil {
+		s.writeTo(job, old.resp)
+		return
+	}
+
+	r, err := proto.NewResponder(s.cfg.Identity, job.d[:])
+	if err != nil {
+		return
+	}
+	key, pl := r.ClientStatic, r.Payload
+
+	s.mu.Lock()
+	if _, banned := s.banned[key]; banned {
+		s.mu.Unlock()
+		return
+	}
+	approved := s.approvedLocked(key)
+	var psk [32]byte
+	reservedNow := false
+	switch pl.Mode {
+	case proto.ModeMember:
+		if !approved {
+			s.mu.Unlock()
+			return
+		}
+	case proto.ModeInvite:
+		secret, ok := s.invites.Peek(pl.InviteID)
+		if !ok {
+			s.mu.Unlock()
+			return
+		}
+		psk = secret
+	}
+	// Timestamp check applies only to authorized Inits, which keeps the table
+	// bounded by the number of keys that hold a valid invite or membership.
+	if st, ok := s.stamps[key]; ok && pl.TimestampMs <= st.ts {
+		s.mu.Unlock()
+		return
+	}
+
+	existing := s.byKey[key]
+	var reject byte
+	switch {
+	case s.isHostKey(key):
+	case s.locked && !s.inRunLocked(key):
+		reject = proto.StatusLocked
+	case existing == nil && len(*s.room.Load()) >= MaxUsers && approved:
+		reject = proto.StatusFull
+	case !approved && s.pending[key] == nil && len(s.pending) >= MaxWaiting:
+		reject = proto.StatusFull
+	}
+	if reject == 0 && !approved {
+		if _, err := s.invites.Reserve(pl.InviteID, key); err != nil {
+			s.mu.Unlock()
+			return
+		}
+		reservedNow = true
+	}
+	release := func() {
+		if reservedNow {
+			s.invites.Release(pl.InviteID, key)
+		}
+	}
+	if s.unconfirmedLocked(key) >= MaxUnconfirmed {
+		release()
+		s.mu.Unlock()
+		return
+	}
+
+	var sid uint32
+	for {
+		sid = randUint32()
+		if _, taken := s.sessions[sid]; sid != 0 && !taken {
+			break
+		}
+	}
+	uid, ok := s.allocUIDLocked(key, existing)
+	if !ok {
+		release()
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+
+	// Handshake crypto runs without the lock so voice lookups never wait for it.
+	// Only this goroutine creates sessions, so sid and uid stay free meanwhile.
+	resp, ps, err := r.Respond(psk, sid, uid)
+	if err != nil {
+		s.mu.Lock()
+		release()
+		s.mu.Unlock()
+		return
+	}
+	now := time.Now().UnixNano()
+	name := proto.SanitizeName(pl.Name)
+	sc := &sess{
+		id: sid, uid: uid, key: key, ps: ps, sas: ps.SafetyCode(), init: job.d, resp: resp,
+		mode: pl.Mode, inviteID: pl.InviteID, reserved: reservedNow, approved: approved,
+		reject: reject, created: now, name: name, reqName: name,
+	}
+	sc.lastRecv.Store(now)
+	sc.loc.Store(&endpoint{addr: job.from, conn: job.conn})
+
+	s.mu.Lock()
+	if _, banned := s.banned[key]; banned {
+		release()
+		s.mu.Unlock()
+		return
+	}
+	s.sessions[sid] = sc
+	s.byInit[job.d] = sc
+	for _, o := range s.sessions {
+		if o != sc && o.key == key && !o.confirmed.Load() {
+			s.removeLocked(o) // at most one unconfirmed session per key
+		}
+	}
+	s.stampLocked(key, pl.TimestampMs, now)
+	s.mu.Unlock()
+
+	s.writeTo(job, resp)
+}
+
+// inRunLocked reports whether key was already admitted in this run (host key
+// included), the condition for reconnecting while the room is locked.
+func (s *Server) inRunLocked(key [32]byte) bool {
+	if s.isHostKey(key) {
+		return true
+	}
+	_, ok := s.admittedRun[key]
+	return ok
+}
+
+// unconfirmedLocked counts unconfirmed sessions of other keys: a key's own
+// older unconfirmed session is replaced by a newer Init, so it takes no slot.
+func (s *Server) unconfirmedLocked(key [32]byte) int {
+	n := 0
+	for _, sc := range s.sessions {
+		if !sc.confirmed.Load() && sc.key != key {
+			n++
+		}
+	}
+	return n
+}
+
+// allocUIDLocked picks a user ID: the same one a reconnecting key already
+// has, otherwise the lowest free one.
+func (s *Server) allocUIDLocked(key [32]byte, existing *sess) (uint8, bool) {
+	if existing != nil {
+		return existing.uid, true
+	}
+	var used [256]bool
+	for _, sc := range s.sessions {
+		used[sc.uid] = true
+	}
+	for i := 1; i < 256; i++ {
+		if !used[i] {
+			return uint8(i), true
+		}
+	}
+	return 0, false
+}
+
+func (s *Server) stampLocked(key [32]byte, ts uint64, now int64) {
+	if _, ok := s.stamps[key]; !ok && len(s.stamps) >= maxTimestampTable {
+		var oldest [32]byte
+		var oldestSeen int64 = 1<<63 - 1
+		for k, e := range s.stamps {
+			if _, live := s.byKey[k]; live {
+				continue
+			}
+			if e.seen < oldestSeen {
+				oldest, oldestSeen = k, e.seen
+			}
+		}
+		if oldestSeen == 1<<63-1 {
+			return
+		}
+		delete(s.stamps, oldest)
+	}
+	s.stamps[key] = tsEntry{ts: ts, seen: now}
+}

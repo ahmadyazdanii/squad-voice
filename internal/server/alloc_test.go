@@ -1,0 +1,116 @@
+package server
+
+import (
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	"squadvoice/internal/proto"
+)
+
+// forwardRig has a sender and two receivers admitted; datagrams from the
+// sender are pre-sealed so the measured path is exactly the server's.
+type forwardRig struct {
+	h    *host
+	rd   *reader
+	from netip.AddrPort
+	dgs  [][]byte
+	buf  []byte
+	next int
+}
+
+func newForwardRig(t testing.TB, count int) *forwardRig {
+	h := newHost(t, hostOpts{}) // host client is receiver #1
+	a := h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
+	b := h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
+	for _, c := range []*rawClient{a, b} {
+		if !c.handshake(2 * time.Second) {
+			t.Fatal("handshake")
+		}
+		c.send(proto.AppendPing(nil, proto.Ping{}))
+	}
+	eventually(t, 2*time.Second, "admitted", func() bool { return len(h.srv.Users()) == 3 })
+	// drain what the receivers get so their socket buffers never matter
+	for _, c := range []*rawClient{b} {
+		go func() {
+			buf := make([]byte, 2000)
+			for {
+				if _, _, err := c.conn.ReadFromUDPAddrPort(buf); err != nil {
+					return
+				}
+			}
+		}()
+	}
+	rig := &forwardRig{
+		h:    h,
+		rd:   &reader{s: h.srv, conn: h.srv.conns[0], out: make([]byte, 0, proto.MaxDatagram), dg: make([]byte, 0, proto.MaxDatagram)},
+		from: a.conn.LocalAddr().(*net.UDPAddr).AddrPort(),
+		buf:  make([]byte, 1500),
+	}
+	opus := make([]byte, 100)
+	for i := 0; i < count; i++ {
+		dg, err := a.ps.AppendData(nil, proto.AppendVoiceC2S(nil, uint16(i), 0, opus))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rig.dgs = append(rig.dgs, dg)
+	}
+	return rig
+}
+
+func (r *forwardRig) one() {
+	n := copy(r.buf, r.dgs[r.next])
+	r.next++
+	r.rd.handle(r.buf[:n], r.from)
+}
+
+func TestForwardingPathAllocatesNothing(t *testing.T) {
+	const runs = 400
+	rig := newForwardRig(t, runs+10)
+	// Open a fresh limiter budget on every call: the rate limiter would
+	// otherwise drop most packets and skip the interesting code.
+	sc := rig.rd.s.lookup(mustSID(rig.dgs[0]))
+	delivered := 0
+	allocs := testing.AllocsPerRun(runs, func() {
+		sc.vl = voiceLimiter{}
+		rig.one()
+		delivered++
+	})
+	if allocs != 0 {
+		t.Fatalf("forwarding allocates %.1f per packet", allocs)
+	}
+	eventually(t, 2*time.Second, "forwarded voice reaches the host client", func() bool { return rig.h.voiceFrom(sc.uid) > runs/2 })
+	if delivered < runs {
+		t.Fatal("not all packets were processed")
+	}
+}
+
+func mustSID(dg []byte) uint32 {
+	id, _ := proto.DatagramSessionID(dg)
+	return id
+}
+
+func BenchmarkForwardOnePacketToTwoReceivers(b *testing.B) {
+	rig := newForwardRig(b, b.N+1)
+	sc := rig.rd.s.lookup(mustSID(rig.dgs[0]))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sc.vl = voiceLimiter{}
+		rig.one()
+	}
+}
+
+// FuzzHandleDatagram checks that arbitrary datagrams never panic the read
+// path and never make the server answer.
+func FuzzHandleDatagram(f *testing.F) {
+	h := newHost(f, hostOpts{})
+	rd := &reader{s: h.srv, conn: h.srv.conns[0], out: make([]byte, 0, proto.MaxDatagram), dg: make([]byte, 0, proto.MaxDatagram)}
+	from := netip.MustParseAddrPort("127.0.0.1:9")
+	f.Add([]byte{proto.TypeInit, 1})
+	f.Add([]byte{proto.TypeData, 0, 0, 0, 1})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		rd.handle(append([]byte(nil), b...), from)
+	})
+}

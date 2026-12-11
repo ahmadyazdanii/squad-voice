@@ -1,0 +1,197 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"squadvoice/internal/hotkey"
+	"testing"
+	"time"
+)
+
+func TestDefaultsWhenMissing(t *testing.T) {
+	st := Open(filepath.Join(t.TempDir(), "config.json"))
+	s := st.Get()
+	if s.Port != 7788 || s.GateThresholdDB != -45 || !s.NoiseSuppress || !s.Sounds || s.Hotkeys.PTT.Key != 5 {
+		t.Fatalf("defaults: %+v", s)
+	}
+	if st.Note() != "" {
+		t.Fatal(st.Note())
+	}
+}
+
+func TestCorruptKeptAsBak(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	os.WriteFile(p, []byte("{not json"), 0o600)
+	st := Open(p)
+	if st.Note() == "" {
+		t.Fatal("expected note")
+	}
+	if b, err := os.ReadFile(p + ".bak"); err != nil || string(b) != "{not json" {
+		t.Fatalf("bak: %v %q", err, b)
+	}
+	if st.Get().Port != 7788 {
+		t.Fatal("defaults expected")
+	}
+	st.Update(func(s *Settings) { s.Name = "x" })
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := Open(p).Get().Name; got != "x" {
+		t.Fatal(got)
+	}
+}
+
+func TestPartialFileKeepsDefaults(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	os.WriteFile(p, []byte(`{"name":"Ali","port":99999,"masterVolume":7}`), 0o600)
+	s := Open(p).Get()
+	if s.Name != "Ali" || s.Port != 7788 || s.MasterVolume != 2 || !s.AutoGain {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestDebouncedSave(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	st := Open(p)
+	for i := 0; i < 5; i++ {
+		st.Update(func(s *Settings) { s.InputVolume = float64(i) / 4 })
+	}
+	if _, err := os.Stat(p); err == nil {
+		t.Fatal("must not save immediately")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(p); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if Open(p).Get().InputVolume != 1 {
+		t.Fatal("last value must win")
+	}
+}
+
+func TestUserPrefs(t *testing.T) {
+	st := Open("")
+	var host [32]byte
+	host[0] = 1
+	k := UserKey(host, "Sara")
+	st.SetUser(k, UserPref{Percent: 150, Muted: true})
+	if u := st.Get().User(k); u.Percent != 150 || !u.Muted {
+		t.Fatal(u)
+	}
+	if u := st.Get().User(UserKey([32]byte{}, "Sara")); u.Percent != 100 {
+		t.Fatal("other host must not share")
+	}
+	st.SetUser(k, UserPref{Percent: 100})
+	if len(st.Get().Users) != 0 {
+		t.Fatal("default must remove the entry")
+	}
+}
+
+func TestCloseFlushes(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	st := Open(p)
+	st.Update(func(s *Settings) { s.Name = "Z" })
+	st.Close()
+	if Open(p).Get().Name != "Z" {
+		t.Fatal("close must flush")
+	}
+}
+
+func TestHotkeyWithoutModifiersSurvivesRestart(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	st := Open(p)
+	st.Update(func(s *Settings) {
+		s.Hotkeys.Mute = hotkey.Binding{Key: 'V'} // no modifiers
+		s.Hotkeys.PTT = hotkey.Binding{Key: 0x11, Mods: 0}
+	})
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := Open(p).Get().Hotkeys
+	if got.Mute != (hotkey.Binding{Key: 'V'}) {
+		t.Fatalf("mute binding changed on reload: %+v", got.Mute)
+	}
+	if got.PTT.Mods != 0 {
+		t.Fatalf("ptt: %+v", got.PTT)
+	}
+}
+
+func TestOldFileWithoutModsLoadsAsNoModifiers(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	os.WriteFile(p, []byte(`{"hotkeys":{"mute":{"key":86}}}`), 0o600)
+	got := Open(p).Get().Hotkeys
+	if got.Mute != (hotkey.Binding{Key: 86}) {
+		t.Fatalf("mute: %+v", got.Mute)
+	}
+	// An entry that is missing altogether keeps its default.
+	if got.Deafen != hotkey.DefaultDeafen || got.PTT != hotkey.DefaultPTT {
+		t.Fatalf("defaults lost: %+v", got)
+	}
+}
+
+func TestFullRoundTripNonDefault(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	st := Open(p)
+	st.Update(func(s *Settings) {
+		*s = Settings{
+			Name: "Zed", InputDevice: "in-1", OutputDevice: "out-2", InputVolume: 1.5, MasterVolume: 0.25,
+			GateMode: GatePTT, GateThresholdDB: -33, NoiseSuppress: false, AutoGain: false, Sounds: false,
+			KeepInTray: false, TrayHintShown: true, Port: 4242, PublicAddr: "203.0.113.5:4242",
+			Hotkeys: Hotkeys{
+				PTT:    hotkey.Binding{Key: 0x11},
+				Mute:   hotkey.Binding{Key: 'Q', Mods: hotkey.ModAlt},
+				Deafen: hotkey.Binding{},
+			},
+			Users: map[string]UserPref{"a|b": {Percent: 0, Muted: true}, "c|d": {Percent: 175}, "e|f": {Percent: 0}},
+		}
+	})
+	want := st.Get()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := Open(p).Get()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("round trip differs:\n got %+v\nwant %+v", got, want)
+	}
+	if got.NoiseSuppress || got.AutoGain || got.Sounds || got.KeepInTray || got.Hotkeys.Deafen.Key != 0 {
+		t.Fatal("false values or unset hotkey were replaced by defaults")
+	}
+}
+
+func TestZeroVolumesSurvive(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	st := Open(p)
+	st.Update(func(s *Settings) { s.InputVolume, s.MasterVolume = 0, 0 })
+	st.Close()
+	if s := Open(p).Get(); s.InputVolume != 0 || s.MasterVolume != 0 {
+		t.Fatalf("%v %v", s.InputVolume, s.MasterVolume)
+	}
+}
+
+func TestFailedSaveIsRetriedAndReported(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "file")
+	os.WriteFile(blocker, []byte("x"), 0o600)
+	p := filepath.Join(blocker, "config.json") // parent is a file: every save fails
+	st := Open(p)
+	st.retryBase = 20 * time.Millisecond
+	st.Update(func(s *Settings) { s.Name = "Q" })
+	deadline := time.Now().Add(5 * time.Second)
+	for st.SaveError() == "" && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st.SaveError() == "" {
+		t.Fatal("lasting failure not reported")
+	}
+	// Fix the problem: the retry must now succeed and clear the error.
+	os.Remove(blocker)
+	for st.SaveError() != "" && time.Now().Before(deadline.Add(5*time.Second)) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st.SaveError() != "" || Open(p).Get().Name != "Q" {
+		t.Fatalf("not saved after recovery: %q", st.SaveError())
+	}
+}

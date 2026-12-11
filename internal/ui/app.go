@@ -1,0 +1,249 @@
+// Package ui is the SquadVoice window, built with Gio. It redraws only when
+// something changed, and not at all while minimized, so it stays out of the
+// way of a running game.
+package ui
+
+import (
+	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"gioui.org/app"
+	"gioui.org/layout"
+	"gioui.org/widget"
+	"gioui.org/widget/material"
+
+	"squadvoice/internal/audio"
+	"squadvoice/internal/client"
+	"squadvoice/internal/config"
+	"squadvoice/internal/engine"
+	"squadvoice/internal/server"
+)
+
+// Backend is what the UI needs from the engine. *engine.Engine implements it;
+// tests use a fake.
+type Backend interface {
+	Snapshot() engine.Snapshot
+	Activity() uint64
+	SetMeterDetail(bool)
+	Changes() <-chan struct{}
+	Rooms() []client.Room
+	Host() error
+	Join(code string) error
+	JoinRoom(id string) error
+	RemoveRoom(id string)
+	Leave()
+	DismissEnded()
+	SetMuted(bool)
+	SetDeafened(bool)
+	SetMicTest(bool)
+	SetUserVolume(id uint8, percent int)
+	SetUserMuted(id uint8, muted bool)
+	CreateInvite(expiry time.Duration, uses int) (string, error)
+	InviteCode(id [8]byte) (string, bool)
+	RevokeInvite(id [8]byte)
+	SetLocked(bool)
+	Allow(id uint32, remember bool) error
+	Deny(id uint32) error
+	Kick(userID uint8) error
+	SetServerMuted(userID uint8, muted bool) error
+	RemoveMember(key [32]byte) error
+	ApplyConfig()
+}
+
+// Options configure the UI.
+type Options struct {
+	Backend Backend
+	Config  *config.Store
+	// Devices lists audio devices (default: WASAPI).
+	Devices func(audio.Flow) ([]audio.DeviceInfo, error)
+	// Title is the window title.
+	Title string
+	// OnMinimized is called (off the UI goroutine, once per minimize) so the
+	// process can give memory back while it sits in the background.
+	OnMinimized func()
+	// OnChange is called on every engine change notification (for the tray).
+	OnChange func()
+	// TrayAvailable reports whether closing the window may keep the app in the
+	// tray; if it returns false, closing quits.
+	TrayAvailable func() bool
+	// Version is shown at the bottom of the settings screen (default "dev").
+	Version string
+}
+
+// App is the UI state.
+type App struct {
+	be      Backend
+	cfg     *config.Store
+	devices func(audio.Flow) ([]audio.DeviceInfo, error)
+	title   string
+	version string
+	onMin   func()
+
+	th    *material.Theme
+	win   atomic.Pointer[app.Window]
+	icons map[iconKey]*widget.Icon
+
+	minimized atomic.Bool
+	hwnd      atomic.Uint64
+	animating atomic.Bool
+	animWake  chan struct{}
+	quit      chan struct{}
+	startOnce sync.Once
+	shown     atomic.Bool
+	pulseMov  atomic.Bool
+	pulse     pulse
+	lastRect  winRect
+	onChange  func()
+	trayOK    func() bool
+
+	mu       sync.Mutex
+	errMsg   string
+	toast    string
+	toastEnd time.Time
+	devCap   []audio.DeviceInfo
+	devRen   []audio.DeviceInfo
+	devErr   string
+
+	home     homeState
+	room     roomState
+	settings settingsState
+	inviteUI inviteState
+	pasteTag struct{ _ int }
+}
+
+// New creates the UI. Call Run with a window.
+func New(o Options) *App {
+	a := &App{be: o.Backend, cfg: o.Config, devices: o.Devices, title: o.Title, onMin: o.OnMinimized, onChange: o.OnChange, trayOK: o.TrayAvailable,
+		th: newTheme(), animWake: make(chan struct{}, 1), quit: make(chan struct{})}
+	if a.devices == nil {
+		a.devices = audio.ListDevices
+	}
+	a.version = o.Version
+	if a.version == "" {
+		a.version = "dev"
+	}
+	if a.title == "" {
+		a.title = "SquadVoice"
+	}
+	a.initState()
+	return a
+}
+
+func (a *App) initState() {
+	s := a.cfg.Get()
+	a.home.name.SingleLine = true
+	a.home.name.Submit = true
+	a.home.name.MaxLen = 24
+	a.home.name.SetText(s.Name)
+	a.home.join.SingleLine = true
+	a.home.join.Submit = true
+	a.home.join.Mask = '•'
+	a.home.rows = map[string]*roomRow{}
+	a.room.users = map[uint8]*userRow{}
+	a.room.reqs = map[uint32]*reqRow{}
+	a.room.invs = map[[8]byte]*invRow{}
+	a.room.members = map[[32]byte]*widget.Clickable{}
+	a.room.list.Axis = layout.Vertical
+	a.room.hostList.Axis = layout.Vertical
+	a.home.list.Axis = layout.Vertical
+	a.settings.list.Axis = layout.Vertical
+	a.settings.port.SingleLine = true
+	a.settings.port.Filter = "0123456789"
+	a.settings.port.MaxLen = 5
+	a.settings.port.SetText(s.PortString())
+	a.settings.pubAddr.SingleLine = true
+	a.settings.pubAddr.SetText(s.PublicAddr)
+	a.room.expanded = -1
+	a.inviteUI.uses = 1
+	a.inviteUI.expiry = 1
+	a.settings.inVol.Value = float32(s.InputVolume / 2)
+	a.settings.master.Value = float32(s.MasterVolume / 2)
+	a.settings.thr.Value = float32((s.GateThresholdDB + 80) / 80)
+}
+
+func (a *App) setErr(msg string) {
+	a.mu.Lock()
+	a.errMsg = msg
+	a.mu.Unlock()
+	a.invalidate()
+}
+
+func (a *App) getErr() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.errMsg
+}
+
+// report shows a failed host action. ErrNotFound only means the target
+// vanished while the user clicked, which is not worth a message.
+func (a *App) report(err error) {
+	if err == nil || errors.Is(err, server.ErrNotFound) {
+		return
+	}
+	a.showToast(err.Error())
+}
+
+func (a *App) showToast(msg string) {
+	a.mu.Lock()
+	a.toast, a.toastEnd = msg, time.Now().Add(3*time.Second)
+	a.mu.Unlock()
+	time.AfterFunc(3100*time.Millisecond, a.invalidate)
+	a.invalidate()
+}
+
+func (a *App) currentToast() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if time.Now().Before(a.toastEnd) {
+		return a.toast
+	}
+	return ""
+}
+
+// Layout draws one frame.
+func (a *App) Layout(gtx C) D {
+	snap := a.be.Snapshot()
+	s := a.cfg.Get()
+	a.be.SetMeterDetail(a.settings.open)
+	inRoom := snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting
+	if !inRoom || a.settings.open {
+		a.pulseMov.Store(false)
+	}
+	// Meters animate only where a meter is visible.
+	a.setAnimating(snap.AudioRunning && !a.minimized.Load() &&
+		(a.settings.open || snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting))
+
+	fill(gtx, colBg)
+	dims := layout.UniformInset(0).Layout(gtx, func(gtx C) D {
+		overlay := snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting
+		base := func(gtx C) D {
+			switch {
+			case a.settings.open:
+				return a.layoutSettings(gtx, snap, s)
+			case snap.Phase == engine.PhaseIdle:
+				return a.layoutHome(gtx, snap, s)
+			case snap.Phase == engine.PhaseConnecting || snap.Phase == engine.PhaseWaiting:
+				return a.layoutWaiting(gtx, snap)
+			default:
+				return a.layoutRoom(gtx, snap, s)
+			}
+		}
+		if overlay && snap.Hosting && a.inviteUI.open && !a.settings.open {
+			base(gtx.Disabled())
+			return a.layoutInviteDialog(gtx)
+		}
+		a.inviteUI.open = a.inviteUI.open && overlay && !a.settings.open
+		return base(gtx)
+	})
+	return dims
+}
+
+var _ Backend = (*engine.Engine)(nil)
+
+// applyCfg and setMicTest may wait for audio streams to start or stop, so they
+// run off the frame loop.
+func (a *App) applyCfg() { go a.be.ApplyConfig() }
+
+func (a *App) setMicTest(on bool) { go a.be.SetMicTest(on) }

@@ -1,0 +1,103 @@
+# 3. Audio Pipeline
+
+## 3.1 Format
+
+- Sample rate: 48 kHz
+- Channels: mono, float32 internally
+- Frame: 20 ms = 960 samples
+
+## 3.2 Codec
+
+- Opus, VoIP application
+- **40 kbps CBR** (100-byte packets per 20 ms frame). CBR is used so packet sizes do not reveal speech patterns (RFC 6562).
+- Complexity 5
+- In-band FEC: on
+- Expected packet loss setting: 10%
+
+## 3.3 Capture chain
+
+```
+WASAPI capture
+  -> input gain
+  -> high-pass filter, 80 Hz
+  -> noise suppressor (toggle; spectral; maximum 12 dB attenuation)
+  -> AGC (toggle)
+  -> gate (voice activation or push-to-talk)
+  -> Opus encoder
+  -> network
+```
+
+- A muted or gated frame is not encoded and no packet is sent.
+
+## 3.4 Gate
+
+### 3.4.1 Voice activation
+
+- Threshold: dBFS, default **-45 dBFS**.
+- The gate opens when the level is above the threshold.
+- The gate closes at **6 dB below** the threshold.
+- Hang time: **300 ms** plus a random exponential overhang, per RFC 6562:
+  - overhang half-life: **200 ms**
+  - total hang time capped at **1 s**
+
+### 3.4.2 Push-to-talk
+
+- Release delay: **150 ms**. The overhang in 3.4.1 does not apply.
+
+### 3.4.3 Talkspurt end
+
+When a talkspurt ends, the last encoded frame is sent with the last-frame flag set (bit 0 of the flags byte, see [02-protocol.md](02-protocol.md)).
+
+## 3.5 Playback chain
+
+```
+network
+  -> per-user jitter buffer
+  -> Opus decoder
+  -> user volume (0-200%)
+  -> mix of all users
+  -> master volume
+  -> soft limiter
+  -> WASAPI render (stereo; mono signal duplicated to both channels)
+```
+
+Opus decoding is wrapped in `recover`. A decoder failure drops the affected frame.
+
+## 3.6 Jitter buffer
+
+- Indexed by sequence number (`seq`, u16). Comparisons are wraparound-aware.
+- Target depth: adaptive, between **40 ms** and **160 ms**.
+- Initial target: **40 ms**.
+- Target is computed from measured arrival jitter, in the style of RFC 3550.
+- Target changes are applied only between talkspurts.
+
+### 3.6.1 Missing frame handling
+
+1. If the next packet is present, decode the missing frame using Opus FEC.
+2. Otherwise, use packet loss concealment (PLC) for at most **5 consecutive frames**, with fade-out.
+3. After 5 consecutive frames, output silence.
+
+### 3.6.2 Clock drift
+
+- If the buffer depth stays above `target + 2 frames` for **1 s**, drop one frame.
+
+## 3.7 WASAPI
+
+- Shared mode, event driven.
+- Stream flags: `AUTOCONVERTPCM` and `SRC_DEFAULT_QUALITY`, so any device works at 48 kHz.
+- Device role: **eConsole**. No communications category is set, so Windows does not duck game volume.
+- Audio threads: locked OS thread, with MMCSS task "Pro Audio".
+
+### 3.7.1 Device selection and loss
+
+- Input and output devices can be selected separately.
+- When a device is set to **Default**, default device changes are followed.
+- On device loss, the device is reopened every **500 ms**.
+
+## 3.8 Latency budget
+
+Expected mouth-to-ear latency: about **100-130 ms** plus network latency.
+
+## 3.9 Out of scope
+
+- Echo cancellation. Headphones are assumed.

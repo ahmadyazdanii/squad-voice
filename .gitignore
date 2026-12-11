@@ -1,0 +1,12 @@
+bin/
+dist/
+*.exe
+*.exe~
+*.pprof
+*.test
+*.out
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

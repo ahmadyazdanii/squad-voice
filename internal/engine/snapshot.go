@@ -1,0 +1,238 @@
+package engine
+
+import (
+	"math"
+	"sort"
+	"time"
+
+	"squadvoice/internal/audio"
+	"squadvoice/internal/client"
+	"squadvoice/internal/dsp"
+	"squadvoice/internal/invite"
+	"squadvoice/internal/proto"
+	"squadvoice/internal/server"
+)
+
+// Phase is the connection phase the UI shows.
+type Phase int
+
+// Phases.
+const (
+	PhaseIdle Phase = iota
+	PhaseConnecting
+	PhaseWaiting
+	PhaseConnected
+	PhaseReconnecting
+)
+
+// UserView is one user in the room.
+type UserView struct {
+	ID          uint8
+	Name        string
+	Self        bool
+	Host        bool
+	Muted       bool
+	Deafened    bool
+	ServerMuted bool
+	PingMs      int
+	LossPct     int
+	Speaking    bool
+	// Local playback settings (not for Self).
+	VolumePct  int
+	LocalMuted bool
+}
+
+// HostView is the host-only part of a Snapshot.
+type HostView struct {
+	Pending []server.PendingInfo
+	Invites []invite.Info
+	Members []server.MemberInfo
+	Locked  bool
+	Network server.NetworkStatus
+}
+
+// Snapshot is a consistent view for the UI.
+type Snapshot struct {
+	Phase      Phase
+	Hosting    bool
+	SafetyCode string
+	// EndReason is set after a session ended on its own or was left; the UI
+	// shows EndText until DismissEnded or the next Host or Join.
+	EndReason client.Reason
+	EndText   string
+
+	Users []UserView
+	Self  UserView
+
+	Muted, Deafened bool
+	MicTest         bool
+	Talking         bool
+
+	// AudioRunning is true while streams run; the UI animates meters then.
+	AudioRunning bool
+	MicLevelDB   float64
+	MicPeakDB    float64
+	AudioError   string
+
+	Host *HostView
+}
+
+// ReasonText turns an end reason into a message for the user.
+func ReasonText(r client.Reason) string {
+	switch r {
+	case client.ReasonLeft:
+		return "You left the room."
+	case client.ReasonUnreachable:
+		return "Could not reach the host. The host may be offline, or the invite expired, was used up, or was revoked."
+	case client.ReasonDenied:
+		return "The host denied your request to join."
+	case client.ReasonKicked:
+		return "You were removed from the room by the host."
+	case client.ReasonHostClosed:
+		return "The host closed the room."
+	case client.ReasonFull:
+		return "The room is full."
+	case client.ReasonLocked:
+		return "The host has locked the room."
+	case client.ReasonInvalidInvite:
+		return "That invite is not valid."
+	}
+	return ""
+}
+
+// Snapshot captures the current state.
+func (e *Engine) Snapshot() Snapshot {
+	e.mu.Lock()
+	sess, srv, end, dismissed := e.sess, e.srv, e.endReason, e.dismissGen == e.gen
+	e.mu.Unlock()
+
+	var s Snapshot
+	s.EndReason, s.EndText = end, ReasonText(end)
+	s.Muted = e.muted.Load() || e.deaf.Load()
+	s.Deafened = e.deaf.Load()
+	s.MicTest = e.micTest.Load()
+	s.Talking = e.selfTalking.Load()
+	s.AudioRunning = e.audioRun.Load()
+	if s.AudioRunning {
+		s.MicLevelDB = bitsf64(e.levelBits.Load())
+		s.MicPeakDB = bitsf64(e.peakBits.Load())
+	} else {
+		s.MicLevelDB, s.MicPeakDB = dsp.FloorDB, dsp.FloorDB
+	}
+	s.AudioError = e.audioError()
+
+	if sess == nil {
+		return s
+	}
+	st := sess.Status()
+	s.Hosting = srv != nil
+	s.SafetyCode = st.SafetyCode
+	switch st.State {
+	case client.StateConnecting:
+		s.Phase = PhaseConnecting
+	case client.StateWaiting:
+		s.Phase = PhaseWaiting
+	case client.StateConnected:
+		s.Phase = PhaseConnected
+	case client.StateReconnecting:
+		s.Phase = PhaseReconnecting
+	case client.StateEnded:
+		s.Phase = PhaseIdle
+		if !dismissed {
+			s.EndReason, s.EndText = st.Reason, ReasonText(st.Reason)
+		}
+		return s
+	}
+	if s.Phase == PhaseConnected || s.Phase == PhaseReconnecting {
+		now := time.Now().UnixNano()
+		for _, u := range st.Roster {
+			v := UserView{
+				ID: u.ID, Name: u.Name, Host: u.Flags&proto.FlagHost != 0,
+				Muted: u.Flags&proto.FlagMuted != 0, Deafened: u.Flags&proto.FlagDeafened != 0,
+				ServerMuted: u.Flags&proto.FlagServerMuted != 0,
+				PingMs:      int(u.Ping), LossPct: int(u.Loss), VolumePct: 100,
+			}
+			if u.ID == st.UserID {
+				v.Self = true
+				v.Muted, v.Deafened = s.Muted, s.Deafened
+				v.PingMs, v.LossPct = int(st.RTT/time.Millisecond), st.LossPct
+				v.Speaking = s.Talking
+				s.Self = v
+			} else if rm := e.remoteByID(u.ID); rm != nil {
+				v.VolumePct = int(gainPct(rm))
+				v.LocalMuted = rm.muted.Load()
+				v.Speaking = time.Duration(now-rm.lastActive.Load()) < speakingHold && !s.Deafened
+			}
+			s.Users = append(s.Users, v)
+		}
+		sort.SliceStable(s.Users, func(i, j int) bool {
+			if s.Users[i].Self != s.Users[j].Self {
+				return s.Users[i].Self
+			}
+			return s.Users[i].ID < s.Users[j].ID
+		})
+	}
+	if srv != nil {
+		s.Host = &HostView{
+			Pending: srv.Pending(), Invites: srv.Invites(), Members: srv.Members(),
+			Locked: srv.Locked(), Network: srv.Status(),
+		}
+	}
+	return s
+}
+
+// audioError describes a capture or render problem for the banner.
+func (e *Engine) audioError() string {
+	e.stMu.Lock()
+	cs, rs := e.capState, e.renState
+	e.stMu.Unlock()
+	msg := ""
+	if cs.Phase == audio.PhaseRetrying && cs.Err != nil {
+		msg = "Microphone: " + cs.Err.Error()
+	}
+	if rs.Phase == audio.PhaseRetrying && rs.Err != nil {
+		if msg != "" {
+			msg += "\n"
+		}
+		msg += "Speakers: " + rs.Err.Error()
+	}
+	return msg
+}
+
+func gainPct(rm *remote) float32 {
+	return float32(math.Round(float64(math.Float32frombits(rm.gain.Load())) * 100))
+}
+
+// SetMeterDetail asks for a fine-grained mic level in Activity (the settings
+// meter) instead of the coarser level the voice circle needs.
+func (e *Engine) SetMeterDetail(on bool) { e.meterDetail.Store(on) }
+
+// Activity returns a cheap signature of the continuously changing visible
+// state: the quantized mic level and the self and remote speaking indicators.
+// The UI redraws only when it changes. The level is clamped to -60..-10 dBFS
+// (what the voice circle shows), so room noise below that never changes it.
+func (e *Engine) Activity() uint64 {
+	if !e.audioRun.Load() {
+		return 0
+	}
+	level := bitsf64(e.levelBits.Load())
+	var sig uint64 = 1
+	if e.meterDetail.Load() {
+		q := func(db float64) uint64 { return uint64(meterPos(db) * 80) }
+		sig += q(level)<<1 + q(bitsf64(e.peakBits.Load()))<<9
+	} else {
+		sig += uint64(math.Min(1, math.Max(0, (level+60)/50))*48) << 1
+	}
+	if e.selfTalking.Load() {
+		sig |= 1 << 20
+	}
+	now := time.Now().UnixNano()
+	for i := range e.remotes {
+		if rm := e.remotes[i].Load(); rm != nil && time.Duration(now-rm.lastActive.Load()) < speakingHold {
+			sig = sig*31 + uint64(i) + 1
+		}
+	}
+	return sig
+}
+
+func meterPos(db float64) float64 { return math.Min(1, math.Max(0, (db+80)/80)) }
