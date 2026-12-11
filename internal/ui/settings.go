@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/widget"
 
@@ -49,6 +50,14 @@ type settingsState struct {
 	capBlock  time.Time // ignore Change clicks until then, guarded by a.mu
 	cancelCap context.CancelFunc
 	togglesIn bool
+
+	// Screen share section.
+	shareOpen   bool
+	shareHead   widget.Clickable
+	shareQual   [len(shareQualities)]widget.Clickable
+	shareCursor widget.Bool
+	sharePolicy [len(sharePolicies)]widget.Clickable
+	shareLimit  [8]widget.Clickable // one per config.ShareUploadLimits entry
 }
 
 func (a *App) openSettings() {
@@ -111,6 +120,8 @@ func (a *App) startCapture(gtx C, act hotkey.Action) {
 					s.Hotkeys.Mute = b
 				case hotkey.ActionDeafen:
 					s.Hotkeys.Deafen = b
+				case hotkey.ActionShare:
+					s.Hotkeys.Share = b
 				}
 			})
 			a.applyCfg()
@@ -230,6 +241,7 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 				}),
 			)
 		}),
+		a.shareSettings(snap, s, capturing),
 		a.section("Sound processing", func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx C) D { return a.noiseSection(gtx, s) }),
@@ -289,6 +301,32 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 		st.togglesIn = true
 		st.agc.Value, st.sound.Value = s.AutoGain, s.Sounds
 		st.tray.Value = s.KeepInTray
+		st.shareCursor.Value = s.ShareCursor
+	}
+	if st.shareHead.Clicked(gtx) {
+		st.shareOpen = !st.shareOpen
+	}
+	for i := range st.shareQual {
+		if st.shareQual[i].Clicked(gtx) {
+			q := shareQualities[i].value
+			a.cfg.Update(func(c *config.Settings) { c.ShareQuality = q })
+		}
+	}
+	if st.shareCursor.Update(gtx) {
+		v := st.shareCursor.Value
+		a.cfg.Update(func(c *config.Settings) { c.ShareCursor = v })
+	} else {
+		st.shareCursor.Value = s.ShareCursor
+	}
+	for i := range st.sharePolicy {
+		if st.sharePolicy[i].Clicked(gtx) && snap.Host != nil {
+			a.be.SetSharePolicy(sharePolicies[i].value)
+		}
+	}
+	for i := range config.ShareUploadLimits {
+		if st.shareLimit[i].Clicked(gtx) && snap.Host != nil {
+			a.be.SetShareUploadLimit(config.ShareUploadLimits[i])
+		}
 	}
 	if st.auto.Update(gtx) {
 		apply(autoSensitivityChange(st.auto.Value, snap.ThresholdDB))
@@ -620,6 +658,9 @@ func (a *App) qualitySection(gtx C, snap engine.Snapshot, s config.Settings) D {
 		kids = append(kids, layout.Rigid(sp(10).Layout), layout.Rigid(func(gtx C) D {
 			return a.label(gtx, dataLine(snap.Data), 13, colSub)
 		}))
+		if l := shareDataLine(snap.Data); l != "" {
+			kids = append(kids, layout.Rigid(sp(4).Layout), layout.Rigid(func(gtx C) D { return a.label(gtx, l, 13, colSub) }))
+		}
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
 }
@@ -627,6 +668,15 @@ func (a *App) qualitySection(gtx C, snap engine.Snapshot, s config.Settings) D {
 // dataLine is the network use shown under the quality choice.
 func dataLine(d engine.DataView) string {
 	return fmt.Sprintf("Now: up %.0f kbit/s, down %.0f kbit/s. This session: %s.", d.UpKbps, d.DownKbps, formatBytes(d.UpBytes+d.DownBytes))
+}
+
+// shareDataLine is the screen share part of the data meter ("" when no video
+// was sent or received).
+func shareDataLine(d engine.DataView) string {
+	if d.VideoUpBytes == 0 && d.VideoDownBytes == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Screen share this session: sent %s, received %s.", formatBytes(d.VideoUpBytes), formatBytes(d.VideoDownBytes))
 }
 
 // formatBytes shows a byte count in decimal megabytes, as network use is
@@ -706,4 +756,110 @@ func (a *App) noiseSection(gtx C, s config.Settings) D {
 		layout.Rigid(sp(8).Layout),
 		layout.Rigid(func(gtx C) D { return a.sub(gtx, line) }),
 	)
+}
+
+var sharePolicies = [...]struct {
+	label string
+	value config.SharePolicy
+}{{"Everyone", config.PolicyEveryone}, {"Only me", config.PolicyHost}, {"Nobody", config.PolicyNobody}}
+
+// limitLabel names an upload limit choice in Mbit/s.
+func limitLabel(kbps int) string {
+	if kbps == 0 {
+		return "Auto"
+	}
+	return strconvI(kbps / 1000)
+}
+
+// shareSettings is the collapsed "Screen share" section.
+func (a *App) shareSettings(snap engine.Snapshot, s config.Settings, capturing int) W {
+	st := &a.settings
+	return func(gtx C) D {
+		return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D {
+			return panel(gtx, colPanel, 12, 14, func(gtx C) D {
+				head := func(gtx C) D {
+					return st.shareHead.Layout(gtx, func(gtx C) D {
+						pointer.CursorPointer.Add(gtx.Ops)
+						ic := icExpandMore
+						if st.shareOpen {
+							ic = icExpandLess
+						}
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Flexed(1, func(gtx C) D { return a.label(gtx, "Screen share", 15, colText, bold) }),
+							layout.Rigid(func(gtx C) D { return a.icon(gtx, ic, 22, colSub) }),
+						)
+					})
+				}
+				if !st.shareOpen {
+					return head(gtx)
+				}
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(head),
+					layout.Rigid(sp(10).Layout),
+					layout.Rigid(func(gtx C) D { return a.shareSettingsBody(gtx, snap, s, capturing) }),
+				)
+			})
+		})
+	}
+}
+
+func (a *App) shareSettingsBody(gtx C, snap engine.Snapshot, s config.Settings, capturing int) D {
+	st := &a.settings
+	var qb [len(shareQualities)]*widget.Clickable
+	var ql [len(shareQualities)]string
+	qsel := 0
+	for i, q := range shareQualities {
+		qb[i], ql[i] = &st.shareQual[i], q.label
+		if q.value == s.ShareQuality {
+			qsel = i
+		}
+	}
+	kids := []layout.FlexChild{
+		layout.Rigid(func(gtx C) D { return a.label(gtx, "Quality", 14, colText) }),
+		layout.Rigid(sp(6).Layout),
+		layout.Rigid(func(gtx C) D { return a.segmented(gtx, qb[:], ql[:], qsel, 38) }),
+		layout.Rigid(sp(6).Layout),
+		layout.Rigid(func(gtx C) D {
+			return a.sub(gtx, "Auto follows your connection and the window size. Higher qualities need more upload.")
+		}),
+		layout.Rigid(sp(12).Layout),
+		layout.Rigid(a.toggleRow("Show cursor", "Others see your mouse pointer in the share.", &st.shareCursor)),
+		layout.Rigid(sp(12).Layout),
+		layout.Rigid(func(gtx C) D { return a.hotkeyRow(gtx, hotkey.ActionShare, s.Hotkeys.Share, capturing) }),
+	}
+	if h := snap.Host; h != nil {
+		var pb [len(sharePolicies)]*widget.Clickable
+		var pl [len(sharePolicies)]string
+		psel := 0
+		for i, p := range sharePolicies {
+			pb[i], pl[i] = &st.sharePolicy[i], p.label
+			if p.value == h.SharePolicy {
+				psel = i
+			}
+		}
+		lb := make([]*widget.Clickable, len(config.ShareUploadLimits))
+		ll := make([]string, len(config.ShareUploadLimits))
+		lsel := 0
+		for i, k := range config.ShareUploadLimits {
+			lb[i], ll[i] = &st.shareLimit[i], limitLabel(k)
+			if k == h.ShareUploadLimitKbps {
+				lsel = i
+			}
+		}
+		kids = append(kids,
+			layout.Rigid(sp(16).Layout),
+			layout.Rigid(func(gtx C) D { return a.label(gtx, "Who can share", 14, colText) }),
+			layout.Rigid(sp(6).Layout),
+			layout.Rigid(func(gtx C) D { return a.segmented(gtx, pb[:], pl[:], psel, 38) }),
+			layout.Rigid(sp(12).Layout),
+			layout.Rigid(func(gtx C) D { return a.label(gtx, "Upload limit for video (Mbit/s)", 14, colText) }),
+			layout.Rigid(sp(6).Layout),
+			layout.Rigid(func(gtx C) D { return a.segmented(gtx, lb, ll, lsel, 38) }),
+			layout.Rigid(sp(6).Layout),
+			layout.Rigid(func(gtx C) D {
+				return a.sub(gtx, "What your PC sends to the room for screen sharing. Auto keeps room for voice.")
+			}),
+		)
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
 }

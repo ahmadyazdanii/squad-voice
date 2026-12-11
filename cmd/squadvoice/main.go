@@ -95,7 +95,7 @@ func main() {
 	}
 	a.gui = ui.New(ui.Options{
 		Backend: eng, Config: cfg, Title: windowTitle, OnMinimized: a.trimMemory,
-		OnChange: a.onChange, TrayAvailable: a.tr.Available, Version: version,
+		OnChange: a.onChange, TrayAvailable: a.tr.Available, Version: version, OnOpenRequest: a.open,
 	})
 
 	go func() {
@@ -161,6 +161,8 @@ func (a *application) command(id int) {
 		a.eng.SetDeafened(!s.Deafened)
 	case tray.CmdLeave:
 		a.eng.Leave()
+	case tray.CmdStopShare:
+		a.eng.StopShare()
 	case tray.CmdQuit:
 		a.quit()
 	}
@@ -238,7 +240,7 @@ func (a *application) onChange() {
 	}
 	a.tr.SetState(tray.State{
 		InRoom: inRoom, Reconnecting: s.Phase == engine.PhaseReconnecting,
-		Waiting: s.Phase == engine.PhaseWaiting, Muted: s.Muted, Deafened: s.Deafened, People: len(s.Users),
+		Waiting: s.Phase == engine.PhaseWaiting, Muted: s.Muted, Deafened: s.Deafened, People: len(s.Users), Sharing: inRoom && s.MyShare.Active,
 	})
 
 	hidden := !a.gui.WindowOpen()

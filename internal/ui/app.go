@@ -5,6 +5,7 @@ package ui
 
 import (
 	"errors"
+	"image"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"squadvoice/internal/config"
 	"squadvoice/internal/engine"
 	"squadvoice/internal/server"
+	"squadvoice/internal/share"
 )
 
 // Backend is what the UI needs from the engine. *engine.Engine implements it;
@@ -50,6 +52,20 @@ type Backend interface {
 	SetServerMuted(userID uint8, muted bool) error
 	RemoveMember(key [32]byte) error
 	ApplyConfig()
+
+	// Screen sharing (see engine/share.go for the rules of use).
+	ShareSources() ([]engine.ShareSource, error)
+	StartShare(srcID, quality string, cursor bool) error
+	StopShare()
+	SetSharePaused(bool)
+	DismissShareEnd()
+	Watch(uid uint8, on bool) error
+	SetViewerSize(uid uint8, w, h int)
+	VideoFrame(uid uint8) (*image.RGBA, share.ViewerStats, uint64)
+	VideoChanges() <-chan struct{}
+	StopUserShare(userID uint8) error
+	SetSharePolicy(config.SharePolicy)
+	SetShareUploadLimit(kbps int)
 }
 
 // Options configure the UI.
@@ -68,6 +84,10 @@ type Options struct {
 	// TrayAvailable reports whether closing the window may keep the app in the
 	// tray; if it returns false, closing quits.
 	TrayAvailable func() bool
+	// OnOpenRequest is called (off the UI goroutine) when the app should bring
+	// its window forward without one being open, for example when the share
+	// hotkey wants the source picker. Optional.
+	OnOpenRequest func()
 	// Version is shown at the bottom of the settings screen (default "dev").
 	Version string
 }
@@ -106,6 +126,10 @@ type App struct {
 	devRen   []audio.DeviceInfo
 	devErr   string
 
+	onOpenReq func()
+	share     shareUI
+	viewers   viewerSet
+
 	home     homeState
 	room     roomState
 	settings settingsState
@@ -115,7 +139,7 @@ type App struct {
 
 // New creates the UI. Call Run with a window.
 func New(o Options) *App {
-	a := &App{be: o.Backend, cfg: o.Config, devices: o.Devices, title: o.Title, onMin: o.OnMinimized, onChange: o.OnChange, trayOK: o.TrayAvailable,
+	a := &App{be: o.Backend, cfg: o.Config, devices: o.Devices, title: o.Title, onMin: o.OnMinimized, onChange: o.OnChange, trayOK: o.TrayAvailable, onOpenReq: o.OnOpenRequest,
 		th: newTheme(), animWake: make(chan struct{}, 1), quit: make(chan struct{})}
 	if a.devices == nil {
 		a.devices = audio.ListDevices
@@ -207,6 +231,7 @@ func (a *App) Layout(gtx C) D {
 	snap := a.be.Snapshot()
 	s := a.cfg.Get()
 	a.be.SetMeterDetail(a.settings.open)
+	a.shareInput(gtx, snap)
 	inRoom := snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting
 	if !inRoom || a.settings.open {
 		a.pulseMov.Store(false)
@@ -233,6 +258,10 @@ func (a *App) Layout(gtx C) D {
 		if overlay && snap.Hosting && a.inviteUI.open && !a.settings.open {
 			base(gtx.Disabled())
 			return a.layoutInviteDialog(gtx)
+		}
+		if overlay && !a.settings.open && a.share.sheet != sheetNone {
+			base(gtx.Disabled())
+			return a.layoutShareSheet(gtx, snap, s)
 		}
 		a.inviteUI.open = a.inviteUI.open && overlay && !a.settings.open
 		return base(gtx)

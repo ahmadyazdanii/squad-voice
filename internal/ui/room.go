@@ -26,6 +26,8 @@ type userRow struct {
 	vol          widget.Float
 	mute         widget.Clickable
 	smute        widget.Clickable
+	watch        widget.Clickable
+	stopShare    widget.Clickable
 	kick         widget.Clickable
 	confirm      bool
 	confirmUntil time.Time
@@ -204,6 +206,9 @@ func (a *App) roomNotices(snap engine.Snapshot) []W {
 	if snap.Self.ServerMuted {
 		add(icBlock, colWarn, "The host has muted you.")
 	}
+	if snap.MyShare.EndReason != "" && !snap.MyShare.Active {
+		items = append(items, a.shareEndBanner(snap))
+	}
 	if e := a.cfg.SaveError(); e != "" {
 		add(icError, colBad, "Settings could not be saved. "+e)
 	}
@@ -308,6 +313,13 @@ func (a *App) userRows(gtx C, snap engine.Snapshot) []W {
 			row = &userRow{}
 			r.users[u.ID] = row
 		}
+		if u.Self {
+			// Your own roster flags can lag behind the share itself.
+			u.Sharing = u.Sharing || snap.MyShare.Active
+			u.SharePaused = snap.MyShare.Active && snap.MyShare.Paused || (!snap.MyShare.Active && u.SharePaused)
+		} else if row.watch.Clicked(gtx) && u.Sharing {
+			a.toggleWatch(u.ID, u.Name, u.Viewing)
+		}
 		if !u.Self && row.click.Clicked(gtx) {
 			if r.expanded == int(u.ID) {
 				r.expanded = -1
@@ -368,6 +380,9 @@ func (a *App) userControls(gtx C, snap engine.Snapshot, u engine.UserView, row *
 		if row.smute.Clicked(gtx) {
 			a.report(a.be.SetServerMuted(u.ID, !u.ServerMuted))
 		}
+		if row.stopShare.Clicked(gtx) {
+			a.report(a.be.StopUserShare(u.ID))
+		}
 		if row.kick.Clicked(gtx) {
 			if row.confirm && time.Now().Before(row.confirmUntil) {
 				row.confirm = false
@@ -402,6 +417,12 @@ func (a *App) userHeader(gtx C, u engine.UserView, row *userRow, expanded bool) 
 												return layout.Inset{Left: 6}.Layout(gtx, func(gtx C) D { return a.chip(gtx, "YOU", colSub, colPanel2) })
 											}
 											return D{}
+										}),
+										layout.Rigid(func(gtx C) D {
+											if !u.Sharing {
+												return D{}
+											}
+											return layout.Inset{Left: 6}.Layout(gtx, func(gtx C) D { return a.shareChip(gtx, u, &row.watch) })
 										}),
 										layout.Rigid(func(gtx C) D {
 											if u.Host {
@@ -503,6 +524,9 @@ func (a *App) userIcons(gtx C, u engine.UserView) D {
 			})
 		}))
 	}
+	if u.Watching {
+		add(icEye, colSub, false)
+	}
 	if u.ServerMuted {
 		add(icBlock, colWarn, false)
 	}
@@ -560,6 +584,15 @@ func (a *App) userExpanded(gtx C, snap engine.Snapshot, u engine.UserView, row *
 					}))
 				}
 				return layout.Flex{}.Layout(gtx, kids...)
+			}),
+			layout.Rigid(func(gtx C) D {
+				if !snap.Hosting || !u.Sharing {
+					return D{}
+				}
+				return layout.Inset{Top: 8}.Layout(gtx, func(gtx C) D {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return a.buttonIcon(gtx, &row.stopShare, icScreen, "Stop sharing", btnSecondary, 38, true)
+				})
 			}),
 			layout.Rigid(func(gtx C) D {
 				if !snap.Hosting {
@@ -641,8 +674,16 @@ func (a *App) bottomBar(gtx C, snap engine.Snapshot, s config.Settings) D {
 			}),
 			layout.Rigid(sp(3).Layout),
 			layout.Rigid(func(gtx C) D {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				return a.label(gtx, statusTxt, 12.5, statusCol, bold, center, oneLine)
+				// The share button sits at the left of the status line; an equal
+				// spacer on the right keeps the text centred.
+				bw := gtx.Dp(36)
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx C) D { return a.shareButton(gtx, snap) }),
+					layout.Flexed(1, func(gtx C) D {
+						return a.label(gtx, statusTxt, 12.5, statusCol, bold, center, oneLine)
+					}),
+					layout.Rigid(func(gtx C) D { return D{Size: image.Pt(bw, bw)} }),
+				)
 			}),
 		)
 	})
