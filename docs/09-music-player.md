@@ -95,7 +95,7 @@ None of this allocates on the render thread or on the voice path; the existing a
 - The picker sheet lists the apps that produce sound (icon from one of their windows, name, file, "Playing now"), a refresh button, the quality choice and **Start music**.
 - The Music player card is the first card of the list while music plays: avatar, "Playing from <player>'s <app>", the track with its cover, an equalizer that moves only while sound flows, volume and mute for listeners, and for the player the transport buttons and **Stop music**. The host sees **Stop music** for anyone's music.
 - The equalizer asks for frames only while the music is playing and the window is visible; nothing redraws when it is silent or minimized.
-- Settings, General: a Music card with "Lower music while people talk", the music quality and, for the host, who can play music. Data usage has a Music row.
+- Settings, Music tab (after Screen): a Music player card with "Lower music while people talk", the music quality and, for the host, who can play music. Data usage has a Music row.
 - The tray tooltip adds "Playing music" while you play, and the menu has **Stop music**.
 
 ## 9.9 Tests

@@ -209,9 +209,10 @@ func musicScenarios() []scenario {
 	data("75-data-usage-music-guest", false, withMusic, tabGeneral, 420, 760)
 	data("75b-data-usage-music-host", true, withMusic, tabGeneral, 420, 860)
 	data("75c-data-usage-no-music", false, func(*engine.DataView) {}, tabGeneral, 420, 760)
-	data("76-settings-music-guest", false, func(*engine.DataView) {}, tabGeneral, 420, 760)
-	data("76b-settings-music-host", true, func(*engine.DataView) {}, tabGeneral, 420, 900)
-	data("76c-settings-music-host-narrow", true, func(*engine.DataView) {}, tabGeneral, 340, 900)
+	data("76-settings-music-guest", false, func(*engine.DataView) {}, tabMusic, 420, 760)
+	data("76b-settings-music-host", true, func(*engine.DataView) {}, tabMusic, 420, 900)
+	data("76c-settings-music-host-narrow", true, func(*engine.DataView) {}, tabMusic, 340, 900)
+	data("76d-settings-general-without-music", false, func(*engine.DataView) {}, tabGeneral, 420, 640)
 	return out
 }
 
@@ -545,7 +546,7 @@ func TestAnimationOnlyWhileMusicFlowsAndVisible(t *testing.T) {
 }
 
 func TestMusicSettingsReachTheBackend(t *testing.T) {
-	a := settingsApp(tabGeneral, func(s *engine.Snapshot) {
+	a := settingsApp(tabMusic, func(s *engine.Snapshot) {
 		*s = shareRoom(true)
 		s.Music = engine.MusicView{Supported: true, MayPlay: true, CaptureOK: true, Percent: 100}
 	}, nil)
@@ -562,7 +563,7 @@ func TestMusicSettingsReachTheBackend(t *testing.T) {
 	}
 	// Sweep the page from the top: the Music card has the ducking toggle, the
 	// quality buttons and the host's policy buttons.
-	for y := 300; y < 1000 && !(hit("duck off") && hit("quality low") && hit("policy host")); y += 3 {
+	for y := 150; y < 1000 && !(hit("duck off") && hit("quality low") && hit("policy host")); y += 3 {
 		f.click(a, image.Pt(f.w-50, y))
 		for x := 60; x < f.w-30; x += 70 {
 			f.click(a, image.Pt(x, y))

@@ -37,6 +37,7 @@ const (
 	tabAudio
 	tabVoice
 	tabScreen
+	tabMusic
 	tabShortcuts
 	tabHosting
 	numSettingsTabs
@@ -47,7 +48,7 @@ var settingsTabInfo = [numSettingsTabs]struct {
 	icon iconID
 }{
 	{"General", icTune}, {"Audio", icVolumeUp}, {"Voice", icMic},
-	{"Screen", icScreen}, {"Shortcuts", icKeyboard}, {"Hosting", icRouter},
+	{"Screen", icScreen}, {"Music", icMusic}, {"Shortcuts", icKeyboard}, {"Hosting", icRouter},
 }
 
 type settingsState struct {
@@ -87,7 +88,7 @@ type settingsState struct {
 	sharePolicy [len(sharePolicies)]widget.Clickable
 	shareLimit  [8]widget.Clickable // one per config.ShareUploadLimits entry
 
-	// Music section of the General page.
+	// Music page.
 	musicDuck   widget.Bool
 	musicQual   [len(musicQualities)]widget.Clickable
 	musicPolicy [len(sharePolicies)]widget.Clickable
@@ -212,6 +213,8 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 		items = append(items, a.voicePage(snap, s, capturing)...)
 	case tabScreen:
 		items = append(items, a.screenPage(snap, s)...)
+	case tabMusic:
+		items = append(items, a.musicPage(snap, s)...)
 	case tabShortcuts:
 		items = append(items, a.shortcutsPage(s, capturing)...)
 	case tabHosting:
@@ -287,7 +290,7 @@ func (t settingsTab) meterPage() bool {
 }
 
 // settingsTabs is the row of page tabs. The selected page shows its name; the
-// others are icons only, which is what lets six fit at the narrowest window.
+// others are icons only, which is what lets seven fit at the narrowest window.
 func (a *App) settingsTabs(gtx C) D {
 	st := &a.settings
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -366,7 +369,6 @@ func (a *App) generalPage(snap engine.Snapshot, s config.Settings) []W {
 	st := &a.settings
 	return []W{
 		a.card("Data usage", "", func(gtx C) D { return a.dataUsage(gtx, snap) }),
-		a.card("Music", "Play an app's sound to the room from the music button at the top of the room.", func(gtx C) D { return a.musicSettings(gtx, snap, s) }),
 		a.card("Window", "", a.toggleRow("Keep running in the tray when closed", "Closing the window keeps you in the room. Quit from the tray icon.", &st.tray)),
 		a.card("Sounds", "", a.toggleRow("Notification sounds", "Join, leave, mute and join-request sounds.", &st.sound)),
 		func(gtx C) D {
@@ -374,6 +376,18 @@ func (a *App) generalPage(snap engine.Snapshot, s config.Settings) []W {
 				return a.label(gtx, "SquadVoice "+a.version, 12, colDim, center)
 			})
 		},
+	}
+}
+
+// musicPage is the Music tab: the settings of the Music player.
+func (a *App) musicPage(snap engine.Snapshot, s config.Settings) []W {
+	return []W{
+		func(gtx C) D {
+			return layout.Inset{Bottom: 12, Left: 2, Right: 2}.Layout(gtx, func(gtx C) D {
+				return a.sub(gtx, "Play an app's sound to the room from the music button at the top of the room.")
+			})
+		},
+		a.card("Music player", "", func(gtx C) D { return a.musicSettings(gtx, snap, s) }),
 	}
 }
 

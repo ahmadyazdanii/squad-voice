@@ -85,7 +85,7 @@ func TestMeterDetailOnlyWhileSettingsOpen(t *testing.T) {
 		t.Fatal("detail not requested with settings open")
 	}
 	// Only the pages with live numbers ask: General (data), Audio (mic test)
-	// and Voice (level meter), not Screen, Shortcuts or Hosting.
+	// and Voice (level meter), not Screen, Music, Shortcuts or Hosting.
 	for tab := settingsTab(0); tab < numSettingsTabs; tab++ {
 		a.settings.tab = tab
 		layoutOnce()
@@ -93,7 +93,7 @@ func TestMeterDetailOnlyWhileSettingsOpen(t *testing.T) {
 			t.Errorf("tab %v: detail = %v", settingsTabInfo[tab].name, fb.detail)
 		}
 	}
-	if tabScreen.meterPage() || tabShortcuts.meterPage() || tabHosting.meterPage() || !tabGeneral.meterPage() || !tabVoice.meterPage() {
+	if tabScreen.meterPage() || tabMusic.meterPage() || tabShortcuts.meterPage() || tabHosting.meterPage() || !tabGeneral.meterPage() || !tabVoice.meterPage() {
 		t.Error("meterPage")
 	}
 	a.settings.open = false

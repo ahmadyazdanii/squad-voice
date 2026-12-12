@@ -65,7 +65,7 @@ Change hotkeys under **Settings → Shortcuts**.
 
 Settings are saved to `%AppData%\SquadVoice\config.json`. Your device identity is saved to `%AppData%\SquadVoice\identity.bin`, encrypted for your Windows user account.
 
-Settings has six tabs: **General**, **Audio**, **Voice**, **Screen**, **Shortcuts**, and **Hosting**. Press **Ctrl+Tab** and **Ctrl+Shift+Tab** to switch tabs, and **Esc** to close Settings. While SquadVoice runs, Settings opens on the tab you used last.
+Settings has seven tabs: **General**, **Audio**, **Voice**, **Screen**, **Music**, **Shortcuts**, and **Hosting**. Press **Ctrl+Tab** and **Ctrl+Shift+Tab** to switch tabs, and **Esc** to close Settings. While SquadVoice runs, Settings opens on the tab you used last.
 
 Available settings:
 
@@ -268,11 +268,11 @@ Deafening yourself silences the Music player like everyone else.
 
 ### Lower music while people talk
 
-Under **Settings → General → Music**, **Lower music while people talk** (on by default) makes the music quieter within a moment whenever somebody speaks, and brings it back about 0.6 s after they stop.
+Under **Settings → Music**, **Lower music while people talk** (on by default) makes the music quieter within a moment whenever somebody speaks, and brings it back about 0.6 s after they stop.
 
 ### Host settings
 
-Under **Settings → General → Music**, **Who can play music**: **Everyone** (default), **Only me** or **Nobody**. Changing it stops the music of a person who is no longer allowed. A person you muted for everyone cannot play.
+Under **Settings → Music**, **Who can play music**: **Everyone** (default), **Only me** or **Nobody**. Changing it stops the music of a person who is no longer allowed. A person you muted for everyone cannot play.
 
 ### Data use
 
