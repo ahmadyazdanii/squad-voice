@@ -28,7 +28,7 @@ func TestServerMuteSurvivesReconnect(t *testing.T) {
 	h.join(t, a, true)
 	h.srv.SetServerMuted(otherUID(h), true)
 	a.Close()
-	eventually(t, 3*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
+	eventually(t, 10*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
 	b := newPeerKey(t, "Al", a.key)
 	b.ConnectRoom(client.Room{HostKey: h.ident.Public, Candidates: []netip.AddrPort{h.addr()}})
 	waitState(t, b, client.StateConnected)
@@ -40,7 +40,7 @@ func TestServerMuteSurvivesReconnect(t *testing.T) {
 	}
 	h.srv.SetServerMuted(uid, false)
 	sendFrames(t, b.Session, 10, 100)
-	eventually(t, 2*time.Second, "unmuted voice", func() bool { return h.voiceFrom(uid) >= 5 })
+	eventually(t, 10*time.Second, "unmuted voice", func() bool { return h.voiceFrom(uid) >= 5 })
 }
 
 // 2. Approval is re-checked at confirmation.

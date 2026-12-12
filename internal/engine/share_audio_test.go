@@ -212,6 +212,9 @@ func TestShareAudioEndToEnd(t *testing.T) {
 
 	// Deafen silences everything, then it all returns.
 	alice.e.SetDeafened(true)
+	// Frames already queued in the playback path still drain after the
+	// switch; wait until the output is silent, then it must stay silent.
+	waitFor(t, "deafened output to drain", func() bool { return alice.fac.r().avg(100*time.Millisecond) == 0 })
 	if v := alice.fac.r().avg(300 * time.Millisecond); v != 0 {
 		t.Fatalf("deafened output must be silence, got %v", v)
 	}

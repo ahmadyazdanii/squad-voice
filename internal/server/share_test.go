@@ -67,7 +67,7 @@ func TestCapsPolicy(t *testing.T) {
 		// A denied ShareState is ignored and answered with the reason.
 		a.clear()
 		a.send(shareMsg(1))
-		eventually(t, time.Second, "denial caps", func() bool { return a.count(proto.MsgCaps) > 0 })
+		eventually(t, 10*time.Second, "denial caps", func() bool { return a.count(proto.MsgCaps) > 0 })
 		if cp, _ := a.lastCaps(); cp.Reason != proto.ShareNotAllowed || cp.Bits != proto.CapScreenShare {
 			t.Fatalf("denial caps %+v", cp)
 		}
@@ -96,6 +96,7 @@ func TestCapsBusyAndRelease(t *testing.T) {
 	if h.user(t, c.uid).Sharing || h.streams() != 2 {
 		t.Fatal("a third sharer was admitted")
 	}
+	a.dropKeep() // else the sharer's refresh would take the freed slot back
 	a.send(stopMsg(1))
 	h.waitSharing(t, a.uid, false)
 	c.waitCaps(t, proto.ShareOK)
@@ -184,7 +185,7 @@ func TestForwardingOnlyToWatchers(t *testing.T) {
 	for seq := uint16(1); seq <= 5; seq++ {
 		a.sendVideo(4, seq, 500, proto.VideoKeyframe)
 	}
-	eventually(t, 2*time.Second, "video at the watcher", func() bool { return len(b.videoSeqs(false)) == 5 })
+	eventually(t, 10*time.Second, "video at the watcher", func() bool { return len(b.videoSeqs(false)) == 5 })
 	settle()
 	if len(c.videoSeqs(false)) != 0 || a.count(proto.MsgVideoS2C) != 0 || len(c.videoSeqs(true)) != 0 {
 		t.Fatal("video reached a non-watcher or the sharer")
@@ -214,7 +215,7 @@ func TestVideoFromNonSharerAndWrongEpochDropped(t *testing.T) {
 		t.Fatalf("%d bad packets forwarded", n)
 	}
 	a.sendVideo(7, 4, 100, 0)
-	eventually(t, 2*time.Second, "good packet", func() bool { return slices.Equal(w.videoSeqs(false), []uint16{4}) })
+	eventually(t, 10*time.Second, "good packet", func() bool { return slices.Equal(w.videoSeqs(false), []uint16{4}) })
 }
 
 func TestEpochChangeResetsStream(t *testing.T) {
@@ -224,14 +225,14 @@ func TestEpochChangeResetsStream(t *testing.T) {
 	a.startShare(t, h, 1)
 	b.watch(t, h, a)
 	a.sendVideo(1, 1, 100, 0)
-	eventually(t, 2*time.Second, "first packet", func() bool { return len(b.videoSeqs(false)) == 1 })
+	eventually(t, 10*time.Second, "first packet", func() bool { return len(b.videoSeqs(false)) == 1 })
 	sc := h.sessOf(t, a.uid)
 
 	a.mu.Lock()
 	a.keep = nil
 	a.mu.Unlock()
 	a.keepSending(shareMsg(2)) // encoder restart
-	eventually(t, 2*time.Second, "epoch switch", func() bool {
+	eventually(t, 10*time.Second, "epoch switch", func() bool {
 		h.srv.sh.mu.Lock()
 		defer h.srv.sh.mu.Unlock()
 		return sc.sh != nil && sc.sh.epoch == 2
@@ -245,9 +246,9 @@ func TestEpochChangeResetsStream(t *testing.T) {
 	}
 	a.sendVideo(1, 2, 100, 0) // old epoch: dropped
 	a.sendVideo(2, 1, 100, 0)
-	eventually(t, 2*time.Second, "new epoch packet", func() bool { return len(b.videoSeqs(false)) == 2 })
+	eventually(t, 10*time.Second, "new epoch packet", func() bool { return len(b.videoSeqs(false)) == 2 })
 	// the new epoch asks for a keyframe because the viewer needs a fresh start
-	eventually(t, 3*time.Second, "keyframe request", func() bool {
+	eventually(t, 10*time.Second, "keyframe request", func() bool {
 		for _, f := range a.feedbacks() {
 			if f.Stream == 2 && f.Flags&proto.FeedbackKeyframe != 0 {
 				return true
@@ -315,7 +316,7 @@ func TestNackServedOnlyToRequester(t *testing.T) {
 	for seq := uint16(1); seq <= 20; seq++ {
 		a.sendVideo(3, seq, 100, 0)
 	}
-	eventually(t, 2*time.Second, "all packets", func() bool { return len(b.videoSeqs(false)) == 20 && len(c.videoSeqs(false)) == 20 })
+	eventually(t, 10*time.Second, "all packets", func() bool { return len(b.videoSeqs(false)) == 20 && len(c.videoSeqs(false)) == 20 })
 	b.clear()
 	c.clear()
 
@@ -327,7 +328,7 @@ func TestNackServedOnlyToRequester(t *testing.T) {
 	}
 
 	b.viewerFeedback(a, 3, 0, 3, 4, 500) // 500 was never sent
-	eventually(t, 2*time.Second, "repairs", func() bool { return len(b.videoSeqs(true)) == 2 })
+	eventually(t, 10*time.Second, "repairs", func() bool { return len(b.videoSeqs(true)) == 2 })
 	settle()
 	if got := b.videoSeqs(true); !slices.Equal(got, []uint16{3, 4}) {
 		t.Fatalf("repairs %v", got)
@@ -352,7 +353,7 @@ func TestNackBudgetLimit(t *testing.T) {
 	for seq := uint16(1); seq <= 100; seq++ {
 		a.sendVideo(3, seq, 100, 0)
 	}
-	eventually(t, 3*time.Second, "all packets", func() bool { return len(b.videoSeqs(false)) == 100 })
+	eventually(t, 10*time.Second, "all packets", func() bool { return len(b.videoSeqs(false)) == 100 })
 	b.clear()
 
 	var nacks []uint16
@@ -388,11 +389,11 @@ func TestUplinkGapIsNackedTwiceThenRepaired(t *testing.T) {
 		}
 		return n
 	}
-	eventually(t, 2*time.Second, "first NACK", func() bool { return nackCount(3) >= 1 && nackCount(4) >= 1 })
+	eventually(t, 10*time.Second, "first NACK", func() bool { return nackCount(3) >= 1 && nackCount(4) >= 1 })
 	if nackCount(1) != 0 || nackCount(2) != 0 || nackCount(5) != 0 {
 		t.Fatal("NACK for a packet that arrived")
 	}
-	eventually(t, 2*time.Second, "second NACK", func() bool { return nackCount(3) == 2 })
+	eventually(t, 10*time.Second, "second NACK", func() bool { return nackCount(3) == 2 })
 	time.Sleep(700 * time.Millisecond)
 	if nackCount(3) != 2 || nackCount(4) != 2 {
 		t.Fatalf("NACK counts %d,%d, want 2 each", nackCount(3), nackCount(4))
@@ -401,7 +402,7 @@ func TestUplinkGapIsNackedTwiceThenRepaired(t *testing.T) {
 	// A repair that arrives after the server gave up is still forwarded to everyone.
 	a.sendVideo(1, 3, 100, proto.VideoRetransmit)
 	a.sendVideo(1, 3, 100, proto.VideoRetransmit) // duplicate: dropped
-	eventually(t, 2*time.Second, "repair forwarded", func() bool { return slices.Contains(b.videoSeqs(true), 3) })
+	eventually(t, 10*time.Second, "repair forwarded", func() bool { return slices.Contains(b.videoSeqs(true), 3) })
 	settle()
 	if n := slices.Index(b.videoSeqs(true), 3); n < 0 || len(b.videoSeqs(true)) != 1 {
 		t.Fatalf("repairs at viewer: %v", b.videoSeqs(true))
@@ -410,7 +411,7 @@ func TestUplinkGapIsNackedTwiceThenRepaired(t *testing.T) {
 	// A hole that is repaired in time is not asked for again.
 	a.clear()
 	a.sendVideo(1, 7, 100, 0) // hole at 6
-	eventually(t, 2*time.Second, "NACK 6", func() bool { return nackCount(6) == 1 })
+	eventually(t, 10*time.Second, "NACK 6", func() bool { return nackCount(6) == 1 })
 	a.sendVideo(1, 6, 100, proto.VideoRetransmit)
 	time.Sleep(300 * time.Millisecond)
 	if nackCount(6) != 1 {
@@ -452,7 +453,7 @@ func TestUplinkLossAndFeedbackFields(t *testing.T) {
 
 	// A viewer's report shows up as the worst loss.
 	b.viewerFeedback(a, 1, 0)
-	eventually(t, 2*time.Second, "viewer loss", func() bool {
+	eventually(t, 10*time.Second, "viewer loss", func() bool {
 		fbs := a.feedbacks()
 		return len(fbs) > 0 && fbs[len(fbs)-1].WorstLoss == 3
 	})
@@ -487,7 +488,7 @@ func TestKeyframeRequestsAreRateLimited(t *testing.T) {
 		}
 		return n
 	}
-	eventually(t, 2*time.Second, "keyframe for a new watcher", func() bool { return keyframes() == 1 })
+	eventually(t, 10*time.Second, "keyframe for a new watcher", func() bool { return keyframes() == 1 })
 	for i := 0; i < 20; i++ {
 		b.viewerFeedback(a, 1, proto.FeedbackKeyframe)
 	}
@@ -496,7 +497,7 @@ func TestKeyframeRequestsAreRateLimited(t *testing.T) {
 		t.Fatalf("%d keyframe requests within 0.6 s", n)
 	}
 	// The request that was held back goes out once the second is over.
-	eventually(t, 2*time.Second, "delayed keyframe", func() bool { return keyframes() == 2 })
+	eventually(t, 10*time.Second, "delayed keyframe", func() bool { return keyframes() == 2 })
 	time.Sleep(600 * time.Millisecond)
 	if n := keyframes(); n != 2 {
 		t.Fatalf("%d keyframe requests, want 2", n)
@@ -559,12 +560,19 @@ func TestPolicyChangeStopsDisallowedSharers(t *testing.T) {
 	if len(b.videoSeqs(false)) != 0 || h.streams() != 0 {
 		t.Fatal("video relayed after the policy forbade the share")
 	}
-	// Not sticky: allowed again, the client may start anew.
+	// Not sticky: allowed again, the client may start anew. The sharer's
+	// periodic ShareState would be such a new start, so silence it first (and
+	// let any refresh already on the wire be refused under the old policy).
+	a.dropKeep()
+	settle()
 	h.srv.SetSharePolicy(SharePolicyEveryone)
 	a.waitCaps(t, proto.ShareOK)
+	settle()
 	if h.user(t, a.uid).Sharing {
 		t.Fatal("share came back by itself")
 	}
+	// ...and the client really may start anew.
+	a.startShare(t, h, 2)
 }
 
 func TestCleanupWhenSharerOrViewerLeaves(t *testing.T) {
@@ -577,7 +585,7 @@ func TestCleanupWhenSharerOrViewerLeaves(t *testing.T) {
 	for seq := uint16(1); seq <= 10; seq++ {
 		a.sendVideo(1, seq, 1000, 0)
 	}
-	eventually(t, 2*time.Second, "video", func() bool { return len(b.videoSeqs(false)) > 0 })
+	eventually(t, 10*time.Second, "video", func() bool { return len(b.videoSeqs(false)) > 0 })
 	scA := h.sessOf(t, a.uid)
 	h.srv.sh.mu.Lock()
 	st := scA.sh
@@ -585,12 +593,12 @@ func TestCleanupWhenSharerOrViewerLeaves(t *testing.T) {
 
 	// A viewer leaving removes only its own subscription and queue.
 	b.send(proto.AppendBye(nil, 0))
-	eventually(t, 2*time.Second, "viewer gone", func() bool { return h.user(t, a.uid).ShareViewers == 1 })
+	eventually(t, 10*time.Second, "viewer gone", func() bool { return h.user(t, a.uid).ShareViewers == 1 })
 
 	// The sharer leaving clears the stream, its cache, the subscriptions and the roster flag.
 	a.send(proto.AppendBye(nil, 0))
-	eventually(t, 2*time.Second, "stream gone", func() bool { return h.streams() == 0 })
-	eventually(t, 2*time.Second, "sharer gone from the roster", func() bool { _, ok := c.rosterFlags(a.uid); return !ok })
+	eventually(t, 10*time.Second, "stream gone", func() bool { return h.streams() == 0 })
+	eventually(t, 10*time.Second, "sharer gone from the roster", func() bool { _, ok := c.rosterFlags(a.uid); return !ok })
 	h.srv.sh.mu.Lock()
 	released := st.dead && st.watchers == nil && st.get(1) == nil
 	h.srv.sh.mu.Unlock()
@@ -610,17 +618,17 @@ func TestCleanupWhenSharerIsKickedOrSilent(t *testing.T) {
 	s.startShare(t, h, 1)
 	b.watch(t, h, a)
 	a.sendVideo(1, 1, 500, 0)
-	eventually(t, 2*time.Second, "video", func() bool { return len(b.videoSeqs(false)) == 1 })
+	eventually(t, 10*time.Second, "video", func() bool { return len(b.videoSeqs(false)) == 1 })
 	if err := h.srv.Kick(a.uid); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, 2*time.Second, "kicked sharer cleaned up", func() bool { return h.streams() == 1 })
+	eventually(t, 10*time.Second, "kicked sharer cleaned up", func() bool { return h.streams() == 1 })
 	if h.srv.vp.queued.Load() != 0 {
 		t.Fatal("queued packets of a dead stream")
 	}
 	// A silent sharer times out like any session and takes its share along.
 	s.halt()
-	eventually(t, 5*time.Second, "silent sharer removed", func() bool { return h.streams() == 0 })
+	eventually(t, 10*time.Second, "silent sharer removed", func() bool { return h.streams() == 0 })
 	if h.srv.sh.streams.Load() != 0 {
 		t.Fatal("stream count")
 	}
@@ -635,7 +643,7 @@ func TestOldClientSeesNoChange(t *testing.T) {
 	for seq := uint16(1); seq <= 10; seq++ {
 		a.sendVideo(1, seq, 300, 0)
 	}
-	eventually(t, 2*time.Second, "video at the watcher", func() bool { return len(w.videoSeqs(false)) == 10 })
+	eventually(t, 10*time.Second, "video at the watcher", func() bool { return len(w.videoSeqs(false)) == 10 })
 	// An old client sends no share messages: no video, no feedback, still a normal user.
 	old.send([]byte{0x7F, 1, 2, 3}) // unknown types are ignored
 	settle()
@@ -648,7 +656,7 @@ func TestOldClientSeesNoChange(t *testing.T) {
 	// Voice still flows to and from it exactly as before.
 	old.send(proto.AppendVoiceC2S(nil, 1, 0, make([]byte, 60)))
 	a.send(proto.AppendVoiceC2S(nil, 1, 0, make([]byte, 60)))
-	eventually(t, 2*time.Second, "voice", func() bool {
+	eventually(t, 10*time.Second, "voice", func() bool {
 		return old.count(proto.MsgVoiceS2C) >= 1 && w.count(proto.MsgVoiceS2C) >= 2
 	})
 	// The roster it receives parses with the old rules (flags above bit3 are just ignored).

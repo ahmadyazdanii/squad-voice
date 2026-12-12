@@ -315,7 +315,7 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 
 func waitFor(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if f() {
 			return

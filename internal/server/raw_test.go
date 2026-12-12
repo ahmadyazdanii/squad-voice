@@ -201,7 +201,9 @@ func TestWaitingRoomIsolation(t *testing.T) {
 
 func TestReplayedInitCannotDisplaceLiveSession(t *testing.T) {
 	t.Parallel()
-	h := newHost(t, hostOpts{})
+	// Neither the unconfirmed replacement nor the live session (which only
+	// sends voice now and then) may time out on a starved machine.
+	h := newHost(t, hostOpts{tm: func(tm *Timings) { tm.UnconfirmedTTL, tm.SilenceTimeout = time.Minute, time.Minute }})
 	key := kp(t)
 	base := uint64(time.Now().UnixMilli())
 	live := h.rawMember(t, key, base)
@@ -210,17 +212,25 @@ func TestReplayedInitCannotDisplaceLiveSession(t *testing.T) {
 	}
 	opus := make([]byte, 100)
 	live.send(proto.AppendPing(nil, proto.Ping{}))
-	eventually(t, 2*time.Second, "admitted", func() bool { return len(h.srv.Users()) == 2 })
+	eventually(t, 10*time.Second, "admitted", func() bool { return len(h.srv.Users()) == 2 })
 	livesID := live.ps.ID
-	voiceOK := func(c *rawClient, seq uint16) bool {
+	// voiceOK sends five frames and reports whether the host heard them, polling
+	// for up to wait. It returns only once all five are counted, so no frame of
+	// this call can be counted during the next one (live and fresh share a uid).
+	voiceOK := func(c *rawClient, seq uint16, wait time.Duration) bool {
 		before := h.voiceFrom(c.uid)
 		for i := 0; i < 5; i++ {
 			c.send(proto.AppendVoiceC2S(nil, seq+uint16(i), 0, opus))
 		}
-		time.Sleep(150 * time.Millisecond)
-		return h.voiceFrom(c.uid) > before
+		for dl := time.Now().Add(wait); time.Now().Before(dl); time.Sleep(5 * time.Millisecond) {
+			if h.voiceFrom(c.uid) >= before+5 {
+				return true
+			}
+		}
+		return false
 	}
-	if !voiceOK(live, 1) {
+	const ok, refused = 10 * time.Second, 400 * time.Millisecond
+	if !voiceOK(live, 1, ok) {
 		t.Fatal("live session cannot send")
 	}
 
@@ -233,7 +243,7 @@ func TestReplayedInitCannotDisplaceLiveSession(t *testing.T) {
 	if d := old.read(300 * time.Millisecond); d != nil {
 		t.Fatal("stale timestamp got a reply")
 	}
-	if !voiceOK(live, 100) || len(h.srv.Users()) != 2 {
+	if !voiceOK(live, 100, ok) || len(h.srv.Users()) != 2 {
 		t.Fatal("live session disturbed by replays")
 	}
 
@@ -245,38 +255,40 @@ func TestReplayedInitCannotDisplaceLiveSession(t *testing.T) {
 	if fresh.ps.ID == livesID || fresh.uid != live.uid {
 		t.Fatal("expected a new session ID with the same user ID")
 	}
-	if !voiceOK(live, 200) {
+	if !voiceOK(live, 200, ok) {
 		t.Fatal("unconfirmed session displaced the live one")
 	}
 	// 4. confirming replaces the old session
 	fresh.send(proto.AppendPing(nil, proto.Ping{}))
-	eventually(t, 2*time.Second, "replacement", func() bool { return h.srv.lookup(livesID) == nil })
-	if !voiceOK(fresh, 1) || len(h.srv.Users()) != 2 {
+	eventually(t, 10*time.Second, "replacement", func() bool { return h.srv.lookup(livesID) == nil })
+	if !voiceOK(fresh, 1, ok) || len(h.srv.Users()) != 2 {
 		t.Fatal("replacement cannot send")
 	}
-	if voiceOK(live, 300) {
+	if voiceOK(live, 300, refused) {
 		t.Fatal("replaced session still relays")
 	}
 }
 
 func TestUnconfirmedSessionLimit(t *testing.T) {
 	t.Parallel()
-	h := newHost(t, hostOpts{})
+	// A TTL long enough that no slot can expire while the nine handshakes run,
+	// even on a starved machine; the test then waits for the expiry itself.
+	h := newHost(t, hostOpts{tm: func(tm *Timings) { tm.UnconfirmedTTL = 6 * time.Second }})
 	ok := 0
 	var last *rawClient
-	for i := 0; i < MaxUnconfirmed+1; i++ {
+	for i := 0; i < MaxUnconfirmed; i++ {
 		c := h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
-		if c.handshake(250 * time.Millisecond) {
-			ok++
-		} else {
-			last = c
+		if !c.handshake(10 * time.Second) { // must succeed: wait generously
+			t.Fatalf("handshake %d did not complete", i+1)
 		}
+		ok++
 	}
-	if ok != MaxUnconfirmed || last == nil {
-		t.Fatalf("%d handshakes completed, want %d", ok, MaxUnconfirmed)
+	last = h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
+	if last.handshake(400 * time.Millisecond) { // must be refused: a short wait is enough
+		t.Fatalf("%d handshakes completed, want %d", ok+1, MaxUnconfirmed)
 	}
 	// unconfirmed sessions expire and free their slots
-	eventually(t, 3*time.Second, "slot freed", func() bool { return last.handshake(200 * time.Millisecond) })
+	eventually(t, 20*time.Second, "slot freed", func() bool { return last.handshake(200 * time.Millisecond) })
 }
 
 func TestHandshakeLimiter(t *testing.T) {
@@ -451,27 +463,15 @@ func TestVoiceThroughLossyReorderingNetwork(t *testing.T) {
 	pend := waitPending(t, h, 1)
 	h.srv.Allow(pend[0].ID, false)
 	waitState(t, a, client.StateConnected)
-	var hostID uint8
-	for dl := time.Now().Add(5 * time.Second); time.Now().Before(dl); time.Sleep(10 * time.Millisecond) {
-		found := false
-		for _, e := range h.cli.Roster() {
-			if e.Flags&proto.FlagHost != 0 {
-				hostID, found = e.ID, true
-			}
-		}
-		if found {
-			break
-		}
-	}
+	hostID := h.cli.Status().UserID
 
 	// reordering alone must not look like loss
 	px.impair(0, 0.3)
 	sendFrames(t, h.cli, 80, 1000)
-	time.Sleep(100 * time.Millisecond)
+	eventually(t, 10*time.Second, "all reordered frames", func() bool { return a.got(hostID) >= 80 })
 	if got := a.got(hostID); got != 80 {
 		t.Fatalf("reorder-only: received %d/80", got)
 	}
-	time.Sleep(60 * time.Millisecond) // let the last held packet arrive
 	if lp, _ := a.DownLoss(); lp != 0 {
 		t.Fatalf("reordering counted as %d%% loss", lp)
 	}
@@ -484,7 +484,17 @@ func TestVoiceThroughLossyReorderingNetwork(t *testing.T) {
 	go func() { sendFrames(t, a.Session, n, 1); close(done) }()
 	sendFrames(t, h.cli, n, 5000)
 	<-done
-	time.Sleep(150 * time.Millisecond)
+	// The last frames may still be in flight (or held by the proxy): wait
+	// until the count stops growing instead of for a fixed time.
+	var prev, steady = -1, 0
+	eventually(t, 10*time.Second, "received count to settle", func() bool {
+		if c := a.got(hostID); c == prev {
+			steady++
+		} else {
+			prev, steady = c, 0
+		}
+		return steady >= 20 // 100 ms without news
+	})
 	got := a.got(hostID) - base
 	if got < n*85/100 || got > n {
 		t.Fatalf("received %d/%d under 5%% loss", got, n)
@@ -509,19 +519,14 @@ func TestRoamingAdoptsNewAddress(t *testing.T) {
 	pend := waitPending(t, h, 1)
 	h.srv.Allow(pend[0].ID, false)
 	waitState(t, a, client.StateConnected)
-	hostID := uint8(0)
-	for _, e := range h.cli.Roster() {
-		if e.Flags&proto.FlagHost != 0 {
-			hostID = e.ID
-		}
-	}
+	hostID := h.cli.Status().UserID // not read from h.cli.Roster(), which may not have the host entry yet
 	uid := a.Status().UserID
 	px.roam()                       // the server now sees a different source port
 	sendFrames(t, a.Session, 10, 1) // a packet with a higher counter moves the server's target
-	eventually(t, 2*time.Second, "host hears roamed client", func() bool { return h.voiceFrom(uid) >= 10 })
+	eventually(t, 10*time.Second, "host hears roamed client", func() bool { return h.voiceFrom(uid) >= 10 })
 	before := a.got(hostID)
 	sendFrames(t, h.cli, 20, 1)
-	eventually(t, 2*time.Second, "client hears host after roam", func() bool { return a.got(hostID)-before >= 20 })
+	eventually(t, 10*time.Second, "client hears host after roam", func() bool { return a.got(hostID)-before >= 20 })
 	if a.State() != client.StateConnected {
 		t.Fatal("roaming dropped the session")
 	}

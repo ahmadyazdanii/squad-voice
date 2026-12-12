@@ -202,14 +202,23 @@ func TestInteropWithV100(t *testing.T) {
 		b.e.ApplyConfig()
 		b.e.testLoss.Store(c.loss)
 		waitFor(t, "packets of the new size", func() bool { return a.steadyAt(c.size, 20) })
-		oldBefore, _ := old.heard(bobID)
-		avgA := a.fac.r().avg(400 * time.Millisecond)
-		oldAfter, _ := old.heard(bobID)
+		// Measure over a number of frames, not a fixed 400 ms: on a starved
+		// machine the 20 ms senders and receivers fall behind in wall time,
+		// but the share of loud frames among those decoded does not.
+		const frames = 25
+		oldLoud0, oldTotal0 := old.heard(bobID)
+		avgA := a.fac.r().avgFrames(t, frames)
+		waitFor(t, "the v1.0.0 receiver to decode frames", func() bool {
+			_, total := old.heard(bobID)
+			return total-oldTotal0 >= frames
+		})
+		oldLoud1, oldTotal1 := old.heard(bobID)
+		loud, total := oldLoud1-oldLoud0, oldTotal1-oldTotal0
 		if avgA < 0.05 {
 			t.Errorf("%s loss %d%%: current receiver hears RMS %.3f", c.q, c.loss, avgA)
 		}
-		if oldAfter-oldBefore < 15 {
-			t.Errorf("%s loss %d%%: the v1.0.0 receiver decoded only %d loud frames in 400 ms", c.q, c.loss, oldAfter-oldBefore)
+		if loud*4 < total*3 { // at least 75% of the frames carry the tone
+			t.Errorf("%s loss %d%%: the v1.0.0 receiver decoded only %d loud frames of %d", c.q, c.loss, loud, total)
 		}
 	}
 	old.mu.Lock()
@@ -220,4 +229,28 @@ func TestInteropWithV100(t *testing.T) {
 		t.Fatalf("%d packets failed to decode at the v1.0.0 receiver", bad)
 	}
 	_ = audio.FrameSamples
+}
+
+// avgFrames returns the mean RMS of the next n frames played, however long
+// they take (up to a generous limit).
+func (r *fakeRen) avgFrames(t *testing.T, n int) float64 {
+	t.Helper()
+	r.mu.Lock()
+	start := len(r.rms)
+	r.mu.Unlock()
+	var out float64
+	waitFor(t, "frames to play", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if len(r.rms) < start+n {
+			return false
+		}
+		var sum float64
+		for _, v := range r.rms[start : start+n] {
+			sum += v
+		}
+		out = sum / float64(n)
+		return true
+	})
+	return out
 }

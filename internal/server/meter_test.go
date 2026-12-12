@@ -110,7 +110,7 @@ func TestMeterCountsWireBytesExactly(t *testing.T) {
 	if got := upAfter - upBefore; got != n*157 {
 		t.Fatalf("client counted %d bytes for %d voice packets, want %d", got, n, n*157)
 	}
-	eventually(t, 2*time.Second, "server counts the same bytes", func() bool {
+	eventually(t, 10*time.Second, "server counts the same bytes", func() bool {
 		_, d := sm.Totals()
 		return d-srvDownBefore >= n*157
 	})

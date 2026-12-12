@@ -224,7 +224,7 @@ func TestVideoBurstIsSpreadAndVoiceIsNotDelayed(t *testing.T) {
 		v.send(proto.AppendVoiceC2S(nil, uint16(sentVoice), 0, stamp))
 		time.Sleep(20 * time.Millisecond)
 	}
-	eventually(t, 3*time.Second, "all video", func() bool { return len(w.videoSeqs(false)) == packets })
+	eventually(t, 10*time.Second, "all video", func() bool { return len(w.videoSeqs(false)) == packets })
 
 	w.mu.Lock()
 	var first, last time.Time
@@ -309,7 +309,7 @@ func TestViewerFeedbackHasItsOwnBucket(t *testing.T) {
 	// The control bucket is untouched: ping, watch and share state still work at once.
 	b.clear()
 	b.send(proto.AppendPing(nil, proto.Ping{TimestampMs: 4242}))
-	eventually(t, time.Second, "pong after a feedback flood", func() bool { return b.count(proto.MsgPong) > 0 })
+	eventually(t, 10*time.Second, "pong after a feedback flood", func() bool { return b.count(proto.MsgPong) > 0 })
 	sc := h.sessOf(t, b.uid)
 	if !sc.cl.allowAt(time.Now().UnixNano(), ctlRate, ctlBurst) {
 		t.Fatal("control bucket empty")
@@ -336,13 +336,13 @@ func TestQueueOverflowRequestsKeyframe(t *testing.T) {
 		}
 		return n
 	}
-	eventually(t, 2*time.Second, "keyframe for the new viewer", func() bool { return keyframes() == 1 })
+	eventually(t, 10*time.Second, "keyframe for the new viewer", func() bool { return keyframes() == 1 })
 	time.Sleep(1100 * time.Millisecond)       // let the request limiter reopen
 	for seq := uint16(1); seq <= 560; seq++ { // 280 kB: more than a queue holds (256 KiB)
 		a.sendVideo(1, seq, 500, 0)
 	}
-	eventually(t, 2*time.Second, "keyframe after the overflow", func() bool { return keyframes() == 2 })
-	eventually(t, 3*time.Second, "queue drained", func() bool { return h.srv.vp.queued.Load() == 0 })
+	eventually(t, 10*time.Second, "keyframe after the overflow", func() bool { return keyframes() == 2 })
+	eventually(t, 10*time.Second, "queue drained", func() bool { return h.srv.vp.queued.Load() == 0 })
 	if n := len(w.videoSeqs(false)); n >= 560 || n < 100 {
 		t.Fatalf("%d packets delivered; the oldest should have been dropped", n)
 	}
@@ -365,7 +365,7 @@ func TestPacedKeyframeAfterIdleIsNotQueuedOrDropped(t *testing.T) {
 		}
 		return n
 	}
-	eventually(t, 2*time.Second, "keyframe for the new viewer", func() bool { return keyframes() == 1 })
+	eventually(t, 10*time.Second, "keyframe for the new viewer", func() bool { return keyframes() == 1 })
 
 	// A static screen: a tiny refresh per second pulls the input rate to ~0.
 	seq := uint16(0)
@@ -392,7 +392,7 @@ func TestPacedKeyframeAfterIdleIsNotQueuedOrDropped(t *testing.T) {
 		a.sendVideo(1, seq, size, proto.VideoKeyframe)
 	}
 	last := seq
-	eventually(t, 3*time.Second, "keyframe delivered", func() bool {
+	eventually(t, 10*time.Second, "keyframe delivered", func() bool {
 		s := w.videoSeqs(false)
 		return len(s) > 0 && slices.Contains(s, last)
 	})

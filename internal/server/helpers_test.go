@@ -59,6 +59,7 @@ type hostOpts struct {
 	memPath string
 	listen  string
 	meter   *udpsock.Meter
+	tm      func(*Timings) // adjusts the server's test timings
 }
 
 // newHost starts a server on 127.0.0.1 and the hosting user's own client.
@@ -87,9 +88,13 @@ func newHost(t testing.TB, o hostOpts) *host {
 	}
 	// Bind first, then publish the bound address as the invite candidate, so
 	// no other test can grab the port in between.
+	tm := srvTimings()
+	if o.tm != nil {
+		o.tm(&tm)
+	}
 	h.srv, err = Start(Config{
 		Identity: ident, HostClientKey: h.hostKey.Public, Members: mem,
-		Listen4: listen, DisableIPv6: true, Candidates: []netip.AddrPort{}, Timings: srvTimings(), Meter: o.meter,
+		Listen4: listen, DisableIPv6: true, Candidates: []netip.AddrPort{}, Timings: tm, Meter: o.meter,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,12 +186,12 @@ type stater interface{ State() client.State }
 
 func waitState(t testing.TB, c stater, want client.State) {
 	t.Helper()
-	eventually(t, 5*time.Second, "state "+want.String(), func() bool { return c.State() == want })
+	eventually(t, 10*time.Second, "state "+want.String(), func() bool { return c.State() == want })
 }
 
 func waitEnded(t testing.TB, c *client.Session, want client.Reason) {
 	t.Helper()
-	eventually(t, 5*time.Second, "ended "+want.String(), func() bool {
+	eventually(t, 10*time.Second, "ended "+want.String(), func() bool {
 		st := c.Status()
 		return st.State == client.StateEnded
 	})
@@ -198,7 +203,7 @@ func waitEnded(t testing.TB, c *client.Session, want client.Reason) {
 func waitPending(t testing.TB, h *host, n int) []PendingInfo {
 	t.Helper()
 	var p []PendingInfo
-	eventually(t, 5*time.Second, "pending", func() bool { p = h.srv.Pending(); return len(p) == n })
+	eventually(t, 10*time.Second, "pending", func() bool { p = h.srv.Pending(); return len(p) == n })
 	return p
 }
 

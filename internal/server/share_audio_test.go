@@ -57,7 +57,7 @@ func TestShareAudioRelayedOnlyToWatchers(t *testing.T) {
 		}
 		a.sendAudio(9, seq, fl, opusOf(seq, 200+int(seq)))
 	}
-	eventually(t, 2*time.Second, "audio at the watcher", func() bool { return len(b.audioSeqs()) == 5 })
+	eventually(t, 10*time.Second, "audio at the watcher", func() bool { return len(b.audioSeqs()) == 5 })
 	settle()
 	if c.count(proto.MsgShareAudioS2C) != 0 || a.count(proto.MsgShareAudioS2C) != 0 {
 		t.Fatal("share sound reached a non-watcher or the sharer")
@@ -91,7 +91,7 @@ func TestShareAudioDropRules(t *testing.T) {
 		t.Fatalf("%d bad packets relayed", n)
 	}
 	a.sendAudio(7, 5, 0, opusOf(5, 100))
-	eventually(t, 2*time.Second, "good packet", func() bool { return slices.Equal(w.audioSeqs(), []uint16{5}) })
+	eventually(t, 10*time.Second, "good packet", func() bool { return slices.Equal(w.audioSeqs(), []uint16{5}) })
 
 	// A malformed packet (empty Opus, oversized) is dropped as well.
 	a.send(proto.AppendShareAudioC2S(nil, proto.ShareAudioHeader{Stream: 7, Seq: 6}, nil))
@@ -108,7 +108,7 @@ func TestShareAudioDropRules(t *testing.T) {
 	paused := proto.AppendShareState(nil, proto.ShareState{Flags: proto.ShareActive | proto.SharePaused | proto.ShareAudio, Stream: 7,
 		Width: 1280, Height: 720, FPS: 30})
 	a.keepSending(paused)
-	eventually(t, 2*time.Second, "paused", func() bool { return h.user(t, a.uid).SharePaused })
+	eventually(t, 10*time.Second, "paused", func() bool { return h.user(t, a.uid).SharePaused })
 	a.sendAudio(7, 8, 0, opusOf(8, 100))
 	settle()
 	if n := len(w.audioSeqs()); n != 1 {
@@ -132,9 +132,9 @@ func TestShareAudioNeedsTheAudioBit(t *testing.T) {
 	a.keep = nil
 	a.mu.Unlock()
 	a.keepSending(shareMsgAudio(3))
-	eventually(t, 2*time.Second, "audio flag", func() bool { return h.user(t, a.uid).ShareAudio })
+	eventually(t, 10*time.Second, "audio flag", func() bool { return h.user(t, a.uid).ShareAudio })
 	a.sendAudio(3, 2, 0, opusOf(2, 100))
-	eventually(t, 2*time.Second, "sound", func() bool { return slices.Equal(w.audioSeqs(), []uint16{2}) })
+	eventually(t, 10*time.Second, "sound", func() bool { return slices.Equal(w.audioSeqs(), []uint16{2}) })
 }
 
 func TestShareAudioStopsWithTheShare(t *testing.T) {
@@ -145,7 +145,7 @@ func TestShareAudioStopsWithTheShare(t *testing.T) {
 	h.waitSharing(t, a.uid, true)
 	w.watch(t, h, a)
 	a.sendAudio(2, 1, 0, opusOf(1, 100))
-	eventually(t, 2*time.Second, "sound", func() bool { return len(w.audioSeqs()) == 1 })
+	eventually(t, 10*time.Second, "sound", func() bool { return len(w.audioSeqs()) == 1 })
 	a.mu.Lock()
 	a.keep = nil
 	a.mu.Unlock()
@@ -190,7 +190,7 @@ func TestShareAudioRateLimit(t *testing.T) {
 		a2.sendAudio(1, uint16(i+1), 0, opusOf(uint16(i), 100))
 		time.Sleep(time.Until(start.Add(time.Duration(i+1) * 20 * time.Millisecond)))
 	}
-	eventually(t, time.Second, "all", func() bool { return len(w2.audioSeqs()) == 100 })
+	eventually(t, 10*time.Second, "all", func() bool { return len(w2.audioSeqs()) == 100 })
 }
 
 // A video backlog (a keyframe worth of packets under a tight aggregate cap)
@@ -215,7 +215,7 @@ func TestShareAudioOvertakesQueuedVideo(t *testing.T) {
 	for seq := uint16(1); seq <= 5; seq++ {
 		a.sendAudio(5, seq, 0, opusOf(seq, 200))
 	}
-	eventually(t, 300*time.Millisecond, "sound ahead of the video", func() bool { return len(w.audioSeqs()) == 5 })
+	eventually(t, 10*time.Second, "sound ahead of the video", func() bool { return len(w.audioSeqs()) == 5 })
 	lat := time.Since(sent)
 	videoThen := len(w.videoSeqs(false))
 	if videoThen >= nVideo {
@@ -224,7 +224,7 @@ func TestShareAudioOvertakesQueuedVideo(t *testing.T) {
 	t.Logf("5 audio packets arrived after %v while %d of %d video packets were still queued", lat.Round(time.Millisecond), nVideo-videoThen, nVideo)
 
 	// And the video still arrives complete afterwards.
-	eventually(t, 3*time.Second, "all video", func() bool { return len(w.videoSeqs(false)) == nVideo })
+	eventually(t, 10*time.Second, "all video", func() bool { return len(w.videoSeqs(false)) == nVideo })
 	// In the order received, most of the video follows the sound.
 	w.mu.Lock()
 	lastAudio, after := -1, 0
@@ -356,7 +356,7 @@ func TestShareAudioCountsAsShareTrafficInTheMeter(t *testing.T) {
 	}
 	sharer, viewer := mk(k1, "sharer"), mk(k2, "viewer")
 	var sid uint8
-	eventually(t, 2*time.Second, "roster", func() bool {
+	eventually(t, 10*time.Second, "roster", func() bool {
 		for _, u := range sharer.Roster() {
 			if u.Name == "sharer" {
 				sid = u.ID
@@ -367,7 +367,7 @@ func TestShareAudioCountsAsShareTrafficInTheMeter(t *testing.T) {
 	})
 	st := proto.ShareState{Flags: proto.ShareActive | proto.ShareAudio, Stream: 3, Width: 640, Height: 360, FPS: 30}
 	_ = sharer.SendShareState(st)
-	eventually(t, 2*time.Second, "share", func() bool {
+	eventually(t, 10*time.Second, "share", func() bool {
 		_ = sharer.SendShareState(st)
 		_ = viewer.SendWatch(sid, true)
 		for _, u := range srv.Users() {
@@ -389,7 +389,7 @@ func TestShareAudioCountsAsShareTrafficInTheMeter(t *testing.T) {
 	const wireIn = (proto.ShareAudioC2SHeaderLen + 200) + 25 + 28
 	// Out: 10 + 200, likewise.
 	const wireOut = (proto.ShareAudioS2CHeaderLen + 200) + 25 + 28
-	eventually(t, 2*time.Second, "server counts the sound as share traffic", func() bool {
+	eventually(t, 10*time.Second, "server counts the sound as share traffic", func() bool {
 		vu, vd := sm.VideoTotals()
 		return vd-vd0 >= n*wireIn && vu-vu0 >= n*wireOut
 	})

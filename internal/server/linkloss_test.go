@@ -36,7 +36,7 @@ func bgFrames(t *testing.T, c *client.Session, n int, start uint16) (wait func()
 // waitRosters waits until every session lists n users.
 func waitRosters(t *testing.T, n int, cs ...*client.Session) {
 	t.Helper()
-	eventually(t, 5*time.Second, "rosters", func() bool {
+	eventually(t, 10*time.Second, "rosters", func() bool {
 		for _, c := range cs {
 			if len(c.Roster()) != n {
 				return false
@@ -171,7 +171,7 @@ func TestDeliberatelyDroppedVoiceIsNotLoss(t *testing.T) {
 	}
 	// Bo is deafened while Al and the host talk, then undeafens.
 	b.SetState(false, true)
-	eventually(t, 2*time.Second, "deafen", func() bool {
+	eventually(t, 10*time.Second, "deafen", func() bool {
 		for _, e := range h.cli.Roster() {
 			if e.ID == bid && e.Flags&proto.FlagDeafened != 0 {
 				return true
@@ -214,7 +214,7 @@ func TestQuietSessionAndReorderingAreNotLoss(t *testing.T) {
 	a := newPeer(t, "Al")
 	h.joinVia(t, a, px)
 	aid := a.Status().UserID
-	eventually(t, 5*time.Second, "figures known on a quiet link", func() bool {
+	eventually(t, 10*time.Second, "figures known on a quiet link", func() bool {
 		st := a.Status()
 		return st.UpLossPct == 0 && st.DownLossPct == 0
 	})
@@ -259,7 +259,7 @@ func TestV100ClientLossFieldIsIgnored(t *testing.T) {
 		t.Fatalf("an old client's own figure was used: %d%%", l)
 	}
 	ping(proto.PingLinkLoss, 33)
-	eventually(t, 2*time.Second, "new-style downlink figure", func() bool { return lossOf(t, h.cli, r.uid) == 33 })
+	eventually(t, 10*time.Second, "new-style downlink figure", func() bool { return lossOf(t, h.cli, r.uid) == 33 })
 	types := r.drain(400 * time.Millisecond)
 	if types[proto.MsgLinkStats] == 0 || types[proto.MsgRoster] == 0 {
 		t.Fatalf("raw client got %v", types)

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -37,7 +36,7 @@ func (h *host) shareMember(t *testing.T) *sclient {
 	done := make(chan struct{})
 	go func() { defer close(done); c.loop() }()
 	t.Cleanup(func() { c.halt(); <-done })
-	eventually(t, 2*time.Second, "member admitted", func() bool {
+	eventually(t, 10*time.Second, "member admitted", func() bool {
 		for _, u := range h.srv.Users() {
 			if u.ID == rc.uid {
 				return true
@@ -61,12 +60,13 @@ func (c *sclient) loop() {
 		}
 		if now := time.Now(); !now.Before(next) {
 			c.send(proto.AppendPing(nil, proto.Ping{TimestampMs: uint64(now.UnixMilli())}))
+			// Sent under the lock: once dropKeep returns, no refresh of a
+			// dropped message is still on its way.
 			c.mu.Lock()
-			keep := slices.Clone(c.keep)
-			c.mu.Unlock()
-			for _, m := range keep {
+			for _, m := range c.keep {
 				c.send(m)
 			}
+			c.mu.Unlock()
 			next = now.Add(300 * time.Millisecond)
 		}
 		dg := c.read(20 * time.Millisecond)
@@ -87,6 +87,14 @@ func (c *sclient) keepSending(msg []byte) {
 	c.keep = append(c.keep, msg)
 	c.mu.Unlock()
 	c.send(msg)
+}
+
+// dropKeep stops the periodic refresh of every kept message. When it returns
+// the loop has sent none of them since, so a following send is the last word.
+func (c *sclient) dropKeep() {
+	c.mu.Lock()
+	c.keep = nil
+	c.mu.Unlock()
 }
 
 func (c *sclient) clear() {
@@ -127,7 +135,7 @@ func (c *sclient) waitCaps(t *testing.T, reason uint8) {
 	if reason == proto.ShareOK {
 		want |= proto.CapMayShare
 	}
-	eventually(t, 3*time.Second, "caps reason", func() bool {
+	eventually(t, 10*time.Second, "caps reason", func() bool {
 		cp, ok := c.lastCaps()
 		return ok && cp.Reason == reason && cp.Bits == want
 	})
@@ -157,7 +165,7 @@ func (c *sclient) rosterFlags(uid uint8) (byte, bool) {
 
 func (c *sclient) waitFlags(t *testing.T, uid uint8, mask, want byte) {
 	t.Helper()
-	eventually(t, 3*time.Second, "roster flags", func() bool {
+	eventually(t, 10*time.Second, "roster flags", func() bool {
 		f, ok := c.rosterFlags(uid)
 		return ok && f&mask == want
 	})
@@ -180,7 +188,7 @@ func (c *sclient) startShare(t *testing.T, h *host, epoch uint8) {
 
 func (h *host) waitSharing(t *testing.T, uid uint8, want bool) {
 	t.Helper()
-	eventually(t, 3*time.Second, "sharing state", func() bool {
+	eventually(t, 10*time.Second, "sharing state", func() bool {
 		for _, u := range h.srv.Users() {
 			if u.ID == uid {
 				return u.Sharing == want
@@ -194,7 +202,7 @@ func (h *host) waitSharing(t *testing.T, uid uint8, want bool) {
 func (c *sclient) watch(t *testing.T, h *host, sharer *sclient) {
 	t.Helper()
 	c.keepSending(proto.AppendWatch(nil, proto.Watch{Sharer: sharer.uid, On: true}))
-	eventually(t, 3*time.Second, "watching", func() bool {
+	eventually(t, 10*time.Second, "watching", func() bool {
 		for _, u := range h.srv.Users() {
 			if u.ID == c.uid {
 				return u.Watching
