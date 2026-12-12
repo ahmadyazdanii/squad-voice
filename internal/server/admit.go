@@ -441,8 +441,10 @@ type User struct {
 
 	// Screen sharing: whether the user shares (paused or not), watches a
 	// share, and the size, frame rate and watcher count of their share.
-	Sharing      bool
-	SharePaused  bool
+	Sharing     bool
+	SharePaused bool
+	// ShareAudio: the share carries sound.
+	ShareAudio   bool
 	Watching     bool
 	ShareWidth   int
 	ShareHeight  int

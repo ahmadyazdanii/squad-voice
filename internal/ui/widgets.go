@@ -148,7 +148,10 @@ func (a *App) iconButton(gtx C, click *widget.Clickable, ic iconID, col color.NR
 }
 
 // toggle is an on/off switch bound to b.
-func (a *App) toggle(gtx C, b *widget.Bool) D {
+func (a *App) toggle(gtx C, b *widget.Bool) D { return a.toggleState(gtx, b, true) }
+
+// toggleState is toggle that is drawn dimmed when it cannot be used.
+func (a *App) toggleState(gtx C, b *widget.Bool, enabled bool) D {
 	w, h := gtx.Dp(40), gtx.Dp(22)
 	return b.Layout(gtx, func(gtx C) D {
 		pointer.CursorPointer.Add(gtx.Ops)
@@ -156,6 +159,9 @@ func (a *App) toggle(gtx C, b *widget.Bool) D {
 		knob := colSub
 		if b.Value {
 			track, knob = colAccent, rgb(0xffffff)
+		}
+		if !enabled {
+			track, knob = mix(colPanel, track, 0.5), mix(colPanel, knob, 0.35)
 		}
 		rrect(gtx, image.Pt(w, h), h/2, track)
 		d := h - gtx.Dp(6)

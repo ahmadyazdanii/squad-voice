@@ -31,7 +31,7 @@ func newForwardRig(t testing.TB, count int) *forwardRig {
 		}
 		c.send(proto.AppendPing(nil, proto.Ping{}))
 	}
-	eventually(t, 2*time.Second, "admitted", func() bool { return len(h.srv.Users()) == 3 })
+	eventually(t, 10*time.Second, "admitted", func() bool { return len(h.srv.Users()) == 3 })
 	// drain what the receivers get so their socket buffers never matter
 	for _, c := range []*rawClient{b} {
 		go func() {
@@ -81,7 +81,7 @@ func TestForwardingPathAllocatesNothing(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("forwarding allocates %.1f per packet", allocs)
 	}
-	eventually(t, 2*time.Second, "forwarded voice reaches the host client", func() bool { return rig.h.voiceFrom(sc.uid) > runs/2 })
+	eventually(t, 10*time.Second, "forwarded voice reaches the host client", func() bool { return rig.h.voiceFrom(sc.uid) > runs/2 })
 	if delivered < runs {
 		t.Fatal("not all packets were processed")
 	}

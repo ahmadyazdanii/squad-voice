@@ -81,6 +81,7 @@ Items to verify before a release:
 - [ ] The server sets the sender user ID; clients cannot impersonate each other
 - [ ] Voice rate limit (100 packets/s per user) and size limit (400-byte Opus) are enforced
 - [ ] Video limits are enforced: 1500 packets/s per sharer, 300 retransmissions/s per viewer, one keyframe request per second per stream, and at most two sharers
+- [ ] Share sound limits are enforced: 100 packets/s per sharer (burst 50), 400 Opus bytes at most, nothing relayed from a non-sharer, a paused share, or another epoch; the new parsers are covered by the fuzz test
 - [ ] Video fragment, frame, and picture size bounds are enforced (1100-byte fragments, 1024 per frame, pictures from 16 x 16 to 1920 x 1088)
 - [ ] Opus is CBR at the selected quality (20, 28 or 40 kbps), so packet sizes do not reveal speech level (RFC 6562); packet sizes change only when adaptive FEC switches, which reveals network conditions only
 - [ ] Voice gate hang time uses random exponential overhang per RFC 6562
@@ -111,6 +112,13 @@ Encryption and identity:
 
 - Video uses the existing Noise session and AES-256-GCM. It adds no keys, ports, or handshakes.
 - The server sets the sender's user ID on every video packet. A client cannot send video as another user.
+
+Share sound:
+
+- Share sound rides the same session and the same keys as voice and video (payload types `0x10` and `0x11`). It adds nothing to the handshake and opens no port. The server sets the sharer's ID on every sound packet, and relays it only to the users who watch that share, never to the sharer.
+- **Nothing is captured unless it is enabled.** The option "Share sound" is off by default. With it off, the sharer's PC opens no audio capture at all. With it on, the sound of the shared window's program is captured (a window share), or the sound of the whole computer without SquadVoice itself (a screen share, so that the voices of the room are not sent back). The status panel shows "Sound: On" while it is captured, and the roster shows a speaker next to the LIVE chip. A paused share sends no sound.
+- The host can hear a share's sound, like the picture and the voices, because it relays them (see 7.6).
+- Limits: a sharer may send 100 sound packets per second, with bursts of 50. A packet has at most 400 Opus bytes. The server drops sound from users who are not sharing, from a paused share, from a share that did not announce sound in its ShareState, and with a stale stream epoch. The viewer decodes the sound of a share only while it watches it, and the Opus decoder recovers from corrupt packets.
 
 Host control:
 
@@ -144,6 +152,7 @@ Privacy indicators:
 - Windows draws a yellow border around the window or monitor being shared. SquadVoice leaves it on.
 - While you share a whole screen, SquadVoice's own windows are excluded from capture by default (the option "Hide SquadVoice from the share" can turn this off). At other times they are not excluded, so screenshots and recordings of SquadVoice work normally.
 - Nothing starts automatically. The chosen source is not saved.
+- Capturing sound is a separate choice that is off by default. Windows shows no extra border for it.
 
 Metadata and host access:
 

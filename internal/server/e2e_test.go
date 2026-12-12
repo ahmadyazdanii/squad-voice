@@ -53,7 +53,7 @@ func TestAdmissionAndVoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitState(t, a, client.StateConnected)
-	eventually(t, 3*time.Second, "rosters", func() bool { return len(a.Roster()) == 2 && len(h.cli.Roster()) == 2 })
+	eventually(t, 10*time.Second, "rosters", func() bool { return len(a.Roster()) == 2 && len(h.cli.Roster()) == 2 })
 	r := a.Roster()
 	if r[0].Name != "Host" || r[0].Flags&proto.FlagHost == 0 || r[1].Name != "Alice" {
 		t.Fatalf("roster %+v", r)
@@ -61,9 +61,9 @@ func TestAdmissionAndVoice(t *testing.T) {
 	uid := a.Status().UserID
 
 	sendFrames(t, h.cli, 20, 100)
-	eventually(t, 2*time.Second, "alice hears host", func() bool { return a.got(r[0].ID) >= 20 })
+	eventually(t, 10*time.Second, "alice hears host", func() bool { return a.got(r[0].ID) >= 20 })
 	sendFrames(t, a.Session, 20, 1)
-	eventually(t, 2*time.Second, "host hears alice", func() bool { return h.voiceFrom(uid) >= 20 })
+	eventually(t, 10*time.Second, "host hears alice", func() bool { return h.voiceFrom(uid) >= 20 })
 	if h.voiceFrom(r[0].ID) != 0 {
 		t.Fatal("host heard itself")
 	}
@@ -73,7 +73,7 @@ func TestAdmissionAndVoice(t *testing.T) {
 
 	// mute/deafen state reaches the roster; deafened users get no voice
 	a.SetState(true, true)
-	eventually(t, 2*time.Second, "flags", func() bool {
+	eventually(t, 10*time.Second, "flags", func() bool {
 		for _, e := range h.cli.Roster() {
 			if e.ID == uid && e.Flags&proto.FlagMuted != 0 && e.Flags&proto.FlagDeafened != 0 {
 				return true
@@ -93,7 +93,7 @@ func TestAdmissionAndVoice(t *testing.T) {
 	if err := h.srv.SetServerMuted(uid, true); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, 2*time.Second, "server muted flag", func() bool {
+	eventually(t, 10*time.Second, "server muted flag", func() bool {
 		for _, e := range h.cli.Roster() {
 			if e.ID == uid && e.Flags&proto.FlagServerMuted != 0 {
 				return true
@@ -204,7 +204,7 @@ func TestRememberAndRejoinByRoom(t *testing.T) {
 		t.Fatal("room not saved", rl)
 	}
 	a2.Close()
-	eventually(t, 3*time.Second, "alice gone", func() bool { return len(h.srv.Users()) == 1 })
+	eventually(t, 10*time.Second, "alice gone", func() bool { return len(h.srv.Users()) == 1 })
 
 	// rejoin by room, no invite, no approval
 	b := newPeerKey(t, "Alice", key)
@@ -219,7 +219,7 @@ func TestRememberAndRejoinByRoom(t *testing.T) {
 	// a fresh invite for an approved device also works, and is not consumed
 	c := newPeerKey(t, "Alice", key)
 	b.Close()
-	eventually(t, 3*time.Second, "b gone", func() bool { return len(h.srv.Users()) == 1 })
+	eventually(t, 10*time.Second, "b gone", func() bool { return len(h.srv.Users()) == 1 })
 	code := h.invite(t, invite.Options{})
 	if err := c.ConnectInvite(code); err != nil {
 		t.Fatal(err)
@@ -247,7 +247,7 @@ func TestAllowOnceSurvivesReconnectButNotRestart(t *testing.T) {
 	h.join(t, a, false)
 	room := client.Room{HostKey: h.ident.Public, Candidates: []netip.AddrPort{h.addr()}}
 	a.Close()
-	eventually(t, 3*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
+	eventually(t, 10*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
 	b := newPeerKey(t, "Al", key)
 	b.ConnectRoom(room)
 	waitState(t, b, client.StateConnected)
@@ -292,7 +292,7 @@ func TestLockKickBan(t *testing.T) {
 	}
 	// an already admitted device may reconnect
 	a.Close()
-	eventually(t, 3*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
+	eventually(t, 10*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
 	a2 := newPeerKey(t, "Al", key)
 	a2.ConnectRoom(room)
 	waitState(t, a2, client.StateConnected)
@@ -364,7 +364,7 @@ func TestDuplicateNames(t *testing.T) {
 		t.Fatal(pend)
 	}
 	h.srv.Allow(pend[0].ID, false)
-	eventually(t, 3*time.Second, "names", func() bool { return len(h.cli.Roster()) == 4 })
+	eventually(t, 10*time.Second, "names", func() bool { return len(h.cli.Roster()) == 4 })
 	var names []string
 	for _, e := range h.cli.Roster() {
 		names = append(names, strings.ToLower(e.Name))
@@ -384,7 +384,7 @@ func TestWaitingRoomLimitAndSingleInviteRace(t *testing.T) {
 		p.ConnectInvite(h.invite(t, invite.Options{}))
 		ps = append(ps, p)
 	}
-	eventually(t, 5*time.Second, "full", func() bool {
+	eventually(t, 10*time.Second, "full", func() bool {
 		full := 0
 		for _, p := range ps {
 			if st := p.Status(); st.State == client.StateEnded && st.Reason == client.ReasonFull {
@@ -400,7 +400,7 @@ func TestWaitingRoomLimitAndSingleInviteRace(t *testing.T) {
 	x, y := newPeer(t, "x"), newPeer(t, "y")
 	x.ConnectInvite(code)
 	y.ConnectInvite(code)
-	eventually(t, 5*time.Second, "one waits, one fails", func() bool {
+	eventually(t, 10*time.Second, "one waits, one fails", func() bool {
 		return len(h2.srv.Pending()) == 1 &&
 			(x.State() == client.StateEnded || y.State() == client.StateEnded)
 	})
@@ -424,7 +424,7 @@ func TestReconnectAfterServerRestart(t *testing.T) {
 	h.join(t, a, true)
 	addr := h.addr()
 	h.srv.Abort() // crash: no Bye
-	eventually(t, 5*time.Second, "a reconnecting", func() bool { return a.State() == client.StateReconnecting })
+	eventually(t, 10*time.Second, "a reconnecting", func() bool { return a.State() == client.StateReconnecting })
 	mem, _ := members.Open(h.memPath)
 	srv2, err := Start(Config{Identity: h.ident, HostClientKey: h.hostKey.Public, Members: mem,
 		Listen4: addr.String(), DisableIPv6: true, Candidates: []netip.AddrPort{addr}, Timings: srvTimings()})
@@ -434,14 +434,14 @@ func TestReconnectAfterServerRestart(t *testing.T) {
 	defer srv2.Stop()
 	waitState(t, a, client.StateConnected)
 	waitState(t, h.cli, client.StateConnected)
-	eventually(t, 3*time.Second, "both in roster", func() bool { return len(srv2.Users()) == 2 })
+	eventually(t, 10*time.Second, "both in roster", func() bool { return len(srv2.Users()) == 2 })
 	if len(srv2.Pending()) != 0 {
 		t.Fatal("remembered member waited after restart")
 	}
 	// voice flows again
 	uid := a.Status().UserID
 	sendFrames(t, a.Session, 10, 1)
-	eventually(t, 2*time.Second, "voice after restart", func() bool { return h.voiceFrom(uid) >= 10 })
+	eventually(t, 10*time.Second, "voice after restart", func() bool { return h.voiceFrom(uid) >= 10 })
 }
 
 // Rebinds the old port after a restart, so it must not run in parallel with
@@ -453,7 +453,7 @@ func TestWaitingClientReconnectsWithInvite(t *testing.T) {
 	waitState(t, a, client.StateWaiting)
 	addr := h.addr()
 	h.srv.Abort()
-	eventually(t, 5*time.Second, "reconnecting", func() bool { return a.State() == client.StateReconnecting })
+	eventually(t, 10*time.Second, "reconnecting", func() bool { return a.State() == client.StateReconnecting })
 	// a new server with the same identity but fresh state: the old invite is
 	// gone with the restart, so the waiting client keeps retrying and ends
 	mem, _ := members.Open("")

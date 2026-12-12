@@ -41,7 +41,7 @@ func shareRoom(host bool) engine.Snapshot {
 	} else {
 		sn.Hosting, sn.Users[0].Host, sn.Users[1].Host = false, false, true
 	}
-	sn.ShareCaps = engine.ShareCapsView{Supported: true, MayShare: true}
+	sn.ShareCaps = engine.ShareCapsView{Supported: true, MayShare: true, AudioSupported: true}
 	return sn
 }
 
@@ -220,9 +220,46 @@ func shareScenarios() []scenario {
 	a.share.sources, a.share.loaded = fakeSources(), true // previews still being made
 	add("65-picker-loading-previews", 420, 700, a)
 
+	// Share sound: the toggle in the picker on both tabs, under the other toggles,
+	// also in the smallest window, and disabled with its reason.
+	sound := func(name string, tab int, on bool, supported bool, w, h int) {
+		sn := shareRoom(false)
+		if !supported {
+			sn.ShareCaps.AudioSupported, sn.ShareCaps.AudioReason = false, "Needs Windows 10 version 2004 or newer."
+		}
+		a, _ := room(sn)
+		a.cfg.Update(func(s *config.Settings) { s.ShareAudio = on })
+		a.share.sheet, a.share.tab = sheetPicker, tab
+		sel := "win:2"
+		if tab == 1 {
+			sel = "mon:1"
+		}
+		a.share.sources, a.share.loaded, a.share.sel = fakeSources(), true, sel
+		a.share.thumbs = fakeThumbs()
+		add(name, w, h, a)
+	}
+	sound("66-picker-windows-sound-off", 0, false, true, 420, 700)
+	sound("66b-picker-windows-sound-on", 0, true, true, 420, 700)
+	sound("66c-picker-screens-sound-on", 1, true, true, 420, 700)
+	sound("66d-picker-windows-sound-on-small-window", 0, true, true, 420, 520)
+	sound("66e-picker-screens-sound-on-small-window", 1, true, true, 420, 520)
+	sound("66f-picker-windows-sound-unsupported", 0, true, false, 420, 700)
+	sound("66g-picker-screens-sound-unsupported-small-window", 1, false, false, 420, 520)
+	sound("66h-picker-windows-sound-on-narrow", 0, true, true, 340, 600)
+
 	a, _ = room(sharingSnap(false, false))
 	a.share.sheet = sheetStatus
 	add("27-status-sheet", 420, 640, a)
+	sn = sharingSnap(false, false)
+	sn.MyShare.Audio, sn.MyShare.AudioKbps = true, 96
+	a, _ = room(sn)
+	a.share.sheet = sheetStatus
+	add("27c-status-sheet-sound-on", 420, 640, a)
+	sn = sharingSnap(false, false)
+	sn.MyShare.AudioNote = "The program's sound is gone because it closed."
+	a, _ = room(sn)
+	a.share.sheet = sheetStatus
+	add("27d-status-sheet-sound-failed", 420, 640, a)
 
 	a, _ = room(sharingSnap(true, true))
 	a.share.sheet = sheetStatus
@@ -234,6 +271,7 @@ func shareScenarios() []scenario {
 	sn.Users[4].Watching = true
 	sn.Users[2].Sharing = true
 	sn.Users[0].Sharing, sn.Users[0].Watching = true, true
+	sn.Users[1].ShareAudio, sn.Users[3].ShareAudio = true, true
 	sn.MyShare = engine.MyShareView{Active: true, SourceName: "Screen 1", W: 1920, H: 1080, FPS: 30, Kbps: 2400}
 	a, _ = room(sn)
 	add("28-roster-live-paused-eye", 420, 640, a)
@@ -270,6 +308,18 @@ func shareScenarios() []scenario {
 	out = append(out, viewerScenario("41-viewer-live", 960, 600, pic, live, false))
 	out = append(out, viewerScenario("41b-viewer-live-bar-hidden", 960, 600, pic, live, true))
 	out = append(out, viewerScenario("41c-viewer-live-narrow", 480, 700, pic, live, false))
+	soundBar := func(name string, w, h int, av engine.ShareAudioView) {
+		sc := viewerScenario(name, w, h, pic, live, false)
+		sc.view.(*viewerWin).be.(*fakeBackend).audio = av
+		sc.view.(*viewerWin).vol.Value = float32(av.Percent) / 200
+		out = append(out, sc)
+	}
+	soundBar("45-viewer-sound-100", 960, 600, engine.ShareAudioView{Present: true, Percent: 100, Playing: true})
+	soundBar("45b-viewer-sound-140", 960, 600, engine.ShareAudioView{Present: true, Percent: 140, Playing: true})
+	soundBar("45c-viewer-sound-muted", 960, 600, engine.ShareAudioView{Present: true, Percent: 100, Muted: true, Playing: true})
+	soundBar("45d-viewer-sound-narrow", 480, 700, engine.ShareAudioView{Present: true, Percent: 60, Playing: true})
+	soundBar("45e-viewer-sound-min-width", 320, 400, engine.ShareAudioView{Present: true, Percent: 100, Playing: true})
+	soundBar("45f-viewer-no-sound", 960, 600, engine.ShareAudioView{})
 	poor := live
 	poor.State = share.ViewerPoor
 	out = append(out, viewerScenario("42-viewer-poor", 960, 600, pic, poor, true))

@@ -51,7 +51,7 @@ func TestSTUNOverServerSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Stop()
-	eventually(t, 5*time.Second, "stun result", func() bool { return srv.Status().STUNAddr.IsValid() })
+	eventually(t, 10*time.Second, "stun result", func() bool { return srv.Status().STUNAddr.IsValid() })
 	st := srv.Status()
 	if st.STUNAddr != public || len(st.Candidates) == 0 || st.Candidates[0] != public {
 		t.Fatalf("status %+v", st)

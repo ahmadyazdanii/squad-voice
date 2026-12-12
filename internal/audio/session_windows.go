@@ -221,16 +221,19 @@ func (s *captureSession) consume(data unsafe.Pointer, frames int, silent bool) {
 type renderSession struct {
 	*base
 	fillFn func([]float32)
+	// stereo, if set, replaces fillFn: it fills left and right separately.
+	stereo func(l, r []float32)
 	pend   [FrameSamples]float32
+	pendR  [FrameSamples]float32
 	pos    int
 }
 
-func openRender(id string, wake windows.Handle, fill func([]float32)) (session, error) {
+func openRender(id string, wake windows.Handle, fill func([]float32), stereo func(l, r []float32)) (session, error) {
 	b, err := openBase(FlowRender, id, 2, wake)
 	if err != nil {
 		return nil, err
 	}
-	s := &renderSession{base: b, fillFn: fill, pos: FrameSamples}
+	s := &renderSession{base: b, fillFn: fill, stereo: stereo, pos: FrameSamples}
 	if b.service, err = b.client.getService(&iidIAudioRenderClient); err == nil {
 		// Prime the whole buffer so playback starts without an underrun.
 		err = s.write(int(b.bufSize))
@@ -266,7 +269,12 @@ func (s *renderSession) write(avail int) error {
 	for avail > 0 {
 		if s.pos >= FrameSamples {
 			clear(s.pend[:])
-			s.fillFn(s.pend[:])
+			if s.stereo != nil {
+				clear(s.pendR[:])
+				s.stereo(s.pend[:], s.pendR[:])
+			} else {
+				s.fillFn(s.pend[:])
+			}
 			s.pos = 0
 		}
 		n := min(avail, FrameSamples-s.pos)
@@ -275,9 +283,15 @@ func (s *renderSession) write(avail int) error {
 			return hrErr("IAudioRenderClient.GetBuffer", hr)
 		}
 		dst := unsafe.Slice((*float32)(data), n*2)
-		for i := 0; i < n; i++ {
-			v := s.pend[s.pos+i]
-			dst[2*i], dst[2*i+1] = v, v
+		if s.stereo != nil {
+			for i := 0; i < n; i++ {
+				dst[2*i], dst[2*i+1] = s.pend[s.pos+i], s.pendR[s.pos+i]
+			}
+		} else {
+			for i := 0; i < n; i++ {
+				v := s.pend[s.pos+i]
+				dst[2*i], dst[2*i+1] = v, v
+			}
 		}
 		if hr := s.service.renRelease(uint32(n), 0); int32(hr) < 0 {
 			return hrErr("IAudioRenderClient.ReleaseBuffer", hr)
@@ -316,17 +330,18 @@ func NewCapture(onFrame func(frame []float32), onState func(State)) *Capture {
 // Render is the WASAPI playback stream.
 type Render struct {
 	*runner
-	wake windows.Handle
+	wake   windows.Handle
+	stereo func(l, r []float32) // set before Start
 }
 
-var _ RenderStream = (*Render)(nil)
+var _ StereoRenderStream = (*Render)(nil)
 
 // NewRender creates a stopped render stream. fill must write 960 mono samples.
 func NewRender(fill func(frame []float32), onState func(State)) *Render {
 	r := &Render{}
 	r.wake, _ = windows.CreateEvent(nil, 0, 0, nil)
 	r.runner = newRunner(runnerConfig{
-		open:       func(id string) (session, error) { return openRender(id, r.wake, fill) },
+		open:       func(id string) (session, error) { return openRender(id, r.wake, fill, r.stereo) },
 		defaultID:  defaultDeviceID(FlowRender),
 		signal:     func() { windows.SetEvent(r.wake) },
 		initThread: initAudioThread,
@@ -334,6 +349,12 @@ func NewRender(fill func(frame []float32), onState func(State)) *Render {
 	})
 	return r
 }
+
+// SetStereoFill makes the stream play a stereo signal: fill then gets the left
+// and the right channel (960 samples each, zeroed) instead of the mono frame
+// the constructor was given, which is no longer called. It must be called
+// before Start.
+func (r *Render) SetStereoFill(fill func(l, r []float32)) { r.stereo = fill }
 
 // Close stops the stream and releases the wake event. The Capture must not be
 // used afterwards.

@@ -111,7 +111,11 @@ type Config struct {
 	// feedback for this client's own share. The Nacks slice is only valid
 	// during the call. The callback must not block.
 	OnSharerFeedback func(proto.SharerFeedback)
-	Logger           *slog.Logger
+	// OnShareAudio is called on the receive goroutine for each relayed frame of
+	// share sound of a sharer. opus is only valid during the call and must be
+	// copied if kept. The callback must not block.
+	OnShareAudio func(sharer uint8, h proto.ShareAudioHeader, opus []byte)
+	Logger       *slog.Logger
 	// Meter, if set, counts the bytes the session sends and receives on the
 	// network (loopback excluded).
 	Meter *udpsock.Meter

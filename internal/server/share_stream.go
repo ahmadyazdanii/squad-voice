@@ -60,8 +60,10 @@ type stream struct {
 	epoch  uint8
 	paused bool
 	dead   bool
-	w, h   uint16
-	fps    uint8
+	// audio: the share carries sound (the ShareState says so).
+	audio bool
+	w, h  uint16
+	fps   uint8
 	// quality is the sharer's preset, informative only.
 	quality uint8
 	lastNs  int64

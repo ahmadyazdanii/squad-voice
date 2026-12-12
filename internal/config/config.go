@@ -168,14 +168,22 @@ type Settings struct {
 	// can be screenshotted normally otherwise). SharePolicy and ShareUploadLimitKbps are
 	// host settings: who may share, and the cap on the video the host relays
 	// (0 = automatic). The chosen source is never stored.
-	ShareQuality         ShareQuality `json:"shareQuality"`
-	ShareCursor          bool         `json:"shareCursor"`
-	ShareHideApp         bool         `json:"shareHideApp"`
-	SharePolicy          SharePolicy  `json:"sharePolicy"`
-	ShareUploadLimitKbps int          `json:"shareUploadLimitKbps"`
+	ShareQuality ShareQuality `json:"shareQuality"`
+	ShareCursor  bool         `json:"shareCursor"`
+	ShareHideApp bool         `json:"shareHideApp"`
+	// ShareAudio: a share you start carries sound (the window's own sound for a
+	// window, the computer's sound without SquadVoice for a screen). Chosen
+	// before sharing; off by default.
+	ShareAudio           bool        `json:"shareAudio"`
+	SharePolicy          SharePolicy `json:"sharePolicy"`
+	ShareUploadLimitKbps int         `json:"shareUploadLimitKbps"`
 
 	// Users holds per-user playback preferences keyed by UserKey.
 	Users map[string]UserPref `json:"users,omitempty"`
+	// ShareAudioUsers holds the playback volume and mute of the sound of each
+	// sharer, keyed like Users (the same user can be at another volume as a
+	// sharer than as a voice).
+	ShareAudioUsers map[string]UserPref `json:"shareAudioUsers,omitempty"`
 }
 
 // Default returns the default settings.
@@ -200,6 +208,19 @@ func UserKey(hostKey [32]byte, name string) string {
 
 // maxUsers bounds the per-user table so it cannot grow without limit.
 const maxUsers = 512
+
+// clampPrefs limits the percentages of a preference table to 0..200 and drops
+// the entries that say what the default says.
+func clampPrefs(m map[string]UserPref) {
+	for k, u := range m {
+		u.Percent = min(max(u.Percent, 0), 200)
+		if u.Percent == 100 && !u.Muted {
+			delete(m, k)
+			continue
+		}
+		m[k] = u
+	}
+}
 
 func (s *Settings) clamp() {
 	clampF := func(v *float64, lo, hi, def float64) {
@@ -234,22 +255,17 @@ func (s *Settings) clamp() {
 	if s.Port < 1024 || s.Port > 65535 {
 		s.Port = DefaultPort
 	}
-	for k, u := range s.Users {
-		if u.Percent < 0 {
-			u.Percent = 0
-		}
-		if u.Percent > 200 {
-			u.Percent = 200
-		}
-		if u.Percent == 100 && !u.Muted {
-			delete(s.Users, k)
-			continue
-		}
-		s.Users[k] = u
-	}
+	clampPrefs(s.Users)
 	for len(s.Users) > maxUsers {
 		for k := range s.Users {
 			delete(s.Users, k)
+			break
+		}
+	}
+	clampPrefs(s.ShareAudioUsers)
+	for len(s.ShareAudioUsers) > maxUsers {
+		for k := range s.ShareAudioUsers {
+			delete(s.ShareAudioUsers, k)
 			break
 		}
 	}
@@ -263,12 +279,28 @@ func (s Settings) clone() Settings {
 		}
 		s.Users = m
 	}
+	if s.ShareAudioUsers != nil {
+		m := make(map[string]UserPref, len(s.ShareAudioUsers))
+		for k, v := range s.ShareAudioUsers {
+			m[k] = v
+		}
+		s.ShareAudioUsers = m
+	}
 	return s
 }
 
 // User returns the preference for key, defaulting to 100% and unmuted.
 func (s Settings) User(key string) UserPref {
 	if u, ok := s.Users[key]; ok {
+		return u
+	}
+	return UserPref{Percent: 100}
+}
+
+// ShareAudioPref returns the playback preference for the sound of the share of
+// key, defaulting to 100% and unmuted.
+func (s Settings) ShareAudioPref(key string) UserPref {
+	if u, ok := s.ShareAudioUsers[key]; ok {
 		return u
 	}
 	return UserPref{Percent: 100}
@@ -369,6 +401,24 @@ func (st *Store) SetUser(key string, p UserPref) {
 			return
 		}
 		s.Users[key] = p
+	})
+}
+
+// SetShareAudioPref stores the playback preference for the sound of the share
+// of key; default values remove the entry.
+func (st *Store) SetShareAudioPref(key string, p UserPref) {
+	st.Update(func(s *Settings) {
+		if p.Percent == 100 && !p.Muted {
+			delete(s.ShareAudioUsers, key)
+			return
+		}
+		if s.ShareAudioUsers == nil {
+			s.ShareAudioUsers = map[string]UserPref{}
+		}
+		if _, ok := s.ShareAudioUsers[key]; !ok && len(s.ShareAudioUsers) >= maxUsers {
+			return
+		}
+		s.ShareAudioUsers[key] = p
 	})
 }
 

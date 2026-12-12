@@ -16,7 +16,8 @@ This document describes the design of screen sharing in SquadVoice: goals, data 
 
 ### Non-goals
 
-- Game or system audio with the share.
+- Sound that is not asked for. Sound is an option (off by default), described in 8.12.
+- Echo cancellation of the share sound, or end-to-end encryption of it (it rides the same session as voice).
 - Simulcast, or a different quality for each viewer.
 - 60 fps.
 - Remote control of the shared screen.
@@ -145,16 +146,19 @@ The new payload types are carried inside Data (0x10) messages, like the existing
 | 0x0D | VideoS2C | server to client | minimum 16, plus at least 1 data byte |
 | 0x0E | ViewerFeedback | client to server | 8 + 2 x n |
 | 0x0F | SharerFeedback | server to client | 8 + 2 x n |
+| 0x10 | ShareAudioC2S | client to server | minimum 9, plus at least 1 Opus byte (see 8.12) |
+| 0x11 | ShareAudioS2C | server to client | minimum 10, plus at least 1 Opus byte (see 8.12) |
 
 ### Roster flags
 
-Three bits are added to the roster flags in [02-protocol.md](02-protocol.md) section 2.9.2.
+Four bits are added to the roster flags in [02-protocol.md](02-protocol.md) section 2.9.2.
 
 | Bit | Flag | Meaning |
 |-----|------|---------|
 | 4 | FlagSharing | The user is sharing |
 | 5 | FlagSharePaused | The share is paused |
 | 6 | FlagWatching | The user is watching at least one stream |
+| 7 | FlagShareAudio | The user's share carries sound |
 
 Older clients ignore these bits.
 
@@ -177,7 +181,7 @@ Client to server. Sent every 1 s while sharing, and at once on any change. When 
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x0A` |
-| flags | 1 (u8) | Bit 0 active. Bit 1 paused |
+| flags | 1 (u8) | Bit 0 active. Bit 1 paused. Bit 2 the share carries sound (8.12) |
 | stream | 1 (u8) | Stream epoch, chosen by the sharer. Incremented (mod 256) on every new share start and every encoder restart (resolution change). Video for other epochs is dropped |
 | width | 2 (u16) | Current encoded width. Even, 16 to 1920 |
 | height | 2 (u16) | Current encoded height. Even, 16 to 1088 |
@@ -268,6 +272,7 @@ Server to client. Sent every 500 ms to an active sharer. Also sent at once for k
 |------|--------|
 | New client, old server (v1.0 or v1.1) | The server ignores the new types. No Caps arrives, so the client treats screen share as unsupported and shows it dimmed. Voice works as before |
 | Old client, new server | The old client ignores Caps, the video types, and the new roster bits. Voice works as before |
+| Share with sound, old viewer or old server | The sound packets and bit 2 of the ShareState flags and bit 7 of the roster flags are unknown and ignored. The picture is unaffected. The ShareState keeps its exact length of 9, which old servers require |
 | New client, new server | Full feature |
 
 Old peers ignore payload types they do not know. The voice path does not change.
@@ -325,6 +330,7 @@ The video pacer is one goroutine that owns one queue per viewer.
 - The tick is about 2 ms. The burst per tick is at most 5 ms of data.
 - Packets are sealed when they are sent, so the counter order matches the send order.
 - The voice path never waits for the pacer.
+- Share sound goes through a priority lane of the viewer queue (see 8.12). It leaves before any queued video in the next tick, and is not limited by the video rate or the upload limit.
 
 ### Limits
 
@@ -332,6 +338,8 @@ The video pacer is one goroutine that owns one queue per viewer.
 |-------|-------|
 | Maximum concurrent sharers | 2 |
 | Video packets from a sharer | 1500 packets/s, burst 600. Video from a user who is not a sharer is dropped |
+| Share sound packets from a sharer | 100 packets/s, burst 50. Sound from a user who is not a sharer, from a paused share, from a share that did not announce sound, or of another stream epoch is dropped |
+| Priority lane per viewer queue | 64 packets; when full the oldest are dropped |
 | ViewerFeedback | 50/s, burst 50. Has its own bucket |
 | Retransmissions to one viewer | 300 packets/s per viewer |
 | Ring cache per stream | 1024 packets (about 1.2 MB per sharer) |
@@ -339,6 +347,7 @@ The video pacer is one goroutine that owns one queue per viewer.
 | Queue overflow | Drop the oldest queued packets of that viewer, then request a keyframe for that stream |
 | Keyframe requests | At most 1 per second per stream |
 | Uplink NACKs | At most 2 per seq. At most 64 seqs per SharerFeedback |
+| ShareAudioC2S | Has its own bucket (not the control limiter) |
 | ShareState and Watch | Use the existing control limiter (10/s, burst 20). About 1/s each |
 | Share and watch expiry | 3 s after the last refresh |
 
@@ -489,10 +498,10 @@ The UI is in Gio. It is designed to stay out of the way.
 | Place | Behaviour |
 |-------|-----------|
 | Share control | An icon button in the room header, just left of the settings gear. Idle, it is a muted screen icon. While sharing it becomes a pill: a breathing red dot, the word `LIVE`, and an eye with the viewer count. It turns amber and reads "Paused" when paused. Dimmed when the host does not support sharing or the user is not allowed; clicking it shows the reason in a short message. Clicking the pill opens the status panel |
-| Picker panel | Opens in the main window as an overlay sheet titled "Share your screen". Tabs for Windows and Screens. A 2-column grid of cards, each with a preview of a window or screen. A window with no preview shows its program icon. Previews are made locally only while the picker is open; they are never saved or sent. A quality choice (Auto, Low, Medium, High), a "Show cursor" option, and a "Start sharing" button. On the Screens tab only, there is also a "Hide SquadVoice from the share" option below "Show cursor" (sub-line: "Your SquadVoice windows stay out of the picture you share."). It is not shown on the Windows tab. Changing it is saved at once, like the other picker options. On small windows the list of sources shrinks to make room |
-| Status panel | Shown when the share pill is clicked while sharing. Titled "Sharing your screen". Shows the source, resolution, fps, kbps, viewers, and encoder, and buttons for Pause (Resume while paused) and Stop sharing |
-| Roster | A `LIVE` chip next to a sharer. It shows `PAUSED` when paused. For other users, clicking the chip starts or stops watching; a filled chip means you are watching. A small eye icon marks users who are watching a share |
-| Viewer window | A separate window for each watched sharer, titled "<name> — screen". Resizable. The picture is letterboxed. Moving the mouse or pressing a key shows a top bar with the name, picture information (resolution, fps, kbps), and buttons for fullscreen and close. The top bar hides after 2 s without activity. Double-click or F11 toggles fullscreen. Esc leaves fullscreen |
+| Picker panel | Opens in the main window as an overlay sheet titled "Share your screen". Tabs for Windows and Screens. A 2-column grid of cards, each with a preview of a window or screen. A window with no preview shows its program icon. Previews are made locally only while the picker is open; they are never saved or sent. A quality choice (Auto, Low, Medium, High), a "Show cursor" option, and a "Start sharing" button. On the Screens tab only, there is also a "Hide SquadVoice from the share" option below "Show cursor" (sub-line: "Your SquadVoice windows stay out of the picture you share."). It is not shown on the Windows tab. Changing it is saved at once, like the other picker options. On small windows the list of sources shrinks to make room. Under the other toggles there is a "Share sound" toggle on both tabs (8.12) |
+| Status panel | Shown when the share pill is clicked while sharing. Titled "Sharing your screen". Shows the source, resolution, fps, kbps, viewers, encoder and "Sound: On/Off", and buttons for Pause (Resume while paused) and Stop sharing |
+| Roster | A `LIVE` chip next to a sharer. It shows `PAUSED` when paused. For other users, clicking the chip starts or stops watching; a filled chip means you are watching. A small eye icon marks users who are watching a share. A small speaker next to the LIVE chip marks a share with sound |
+| Viewer window | A separate window for each watched sharer, titled "<name> — screen". Resizable. The picture is letterboxed. Moving the mouse or pressing a key shows a top bar with the name, picture information (resolution, fps, kbps), and buttons for fullscreen and close, and, when the share has sound, a speaker button (mute) and a volume slider (0 to 200%). The top bar hides after 2 s without activity. Double-click or F11 toggles fullscreen. Esc leaves fullscreen |
 | Viewer states | "Waiting for picture…", "Paused", and "Stopped sharing" are shown in the centre of the window. "Poor connection" is a badge at the bottom, shown when no new picture arrives for 2 s, a keyframe is awaited for more than 1 s, or loss that repair could not fix goes on for several seconds. It appears after the condition held 1.5 s and goes away after it was clear for 2 s. The window closes 3 s after Stopped sharing |
 | Tray | A "Stop sharing" menu item, shown while sharing. The tooltip ends with "Sharing screen" |
 | User list (host) | When you expand the row of a user who is sharing, a "Stop sharing" button ends that share |
@@ -508,6 +517,7 @@ The main window and viewer windows are excluded from capture (`WDA_EXCLUDEFROMCA
 | `shareQuality` | `auto`, `low`, `medium`, `high` | `auto` | Quality preset (8.3) |
 | `shareCursor` | `true`, `false` | `true` | Draw the cursor in the share |
 | `shareHideApp` | `true`, `false` | `true` | Keep SquadVoice's own windows out of a share of a whole screen. Has no effect on a share of a single window. The picker shows it on the Screens tab; Settings sets the default and applies live during a share |
+| `shareAudio` | `true`, `false` | `false` | A share you start carries sound (8.12). The picker and Settings show it; it is saved at once |
 | `sharePolicy` | `everyone`, `host`, `nobody` | `everyone` | Who may share. Host only. Saved by the app when the host changes it |
 | `shareUploadLimitKbps` | `0` or a value in kbps | `0` (auto) | Host upload limit for video. Host only |
 | hotkey `share` | a key combination | unbound | Starts or stops sharing |
@@ -517,7 +527,7 @@ Unknown values are clamped to the defaults. Old config files load without change
 ### Settings screen
 
 - Settings has six tabs: General, Audio, Voice, Screen, Shortcuts, and Hosting. Ctrl+Tab and Ctrl+Shift+Tab switch tabs; Esc closes Settings.
-- The Screen tab has a "Your screen share" card with the quality choice, the cursor option, and the "Hide SquadVoice from the share" option (the default for the picker).
+- The Screen tab has a "Your screen share" card with the quality choice, the cursor option, and the "Hide SquadVoice from the share" option (the default for the picker). It also has the "Share sound" option (8.12).
 - The host also sees an "As the host" card on the Screen tab, with "Who can share" (labels Everyone, Only me, and Nobody, for the values `everyone`, `host`, and `nobody`) and "Upload limit for video (Mbit/s)". The upload limit choices are Auto, 3, 6, 10, and 20 Mbit/s.
 - The share hotkey is on the Shortcuts tab.
 
@@ -560,4 +570,75 @@ This package has no Windows dependencies. It is fully tested.
 ### Before a release
 
 - `GOOS=linux go vet ./...` must still pass. This checks the `_other.go` stubs.
+- `go test ./internal/appaudio -run Diag -v` with `SQUADVOICE_DIAG=1` captures real process loopback audio (see 8.12). It plays nothing and touches no window.
 - The protocol parsers must be bounds-checked, and covered by fuzz tests, as listed in [07-security.md](07-security.md) section 7.5.
+
+## 8.12 Share sound
+
+A share can carry sound. It is an option the sharer chooses before sharing (`shareAudio`, off by default). Nothing is captured unless it is on and a share is running.
+
+### What is captured
+
+| Source | Captured sound |
+|--------|----------------|
+| A window | The sound of that window's program and the programs it started (the process tree of its PID) |
+| A whole screen | Everything the computer plays, except SquadVoice itself. Excluding our own process tree means the voices of the room do not come back as echo |
+
+Capture is **process loopback**: `ActivateAudioInterfaceAsync` on the virtual device `VAD\Process_Loopback` with an `AUDIOCLIENT_ACTIVATION_PARAMS` of type `PROCESS_LOOPBACK` and mode `INCLUDE_TARGET_PROCESS_TREE` (window) or `EXCLUDE_TARGET_PROCESS_TREE` with our own PID (screen). It needs Windows 10 version 2004 (build 19041) or newer. Below that the option is disabled in the UI with the reason "Needs Windows 10 version 2004 or newer.", and a share that was started anyway runs without sound and the status panel says why. A sound that cannot be started never stops the video.
+
+The code is the standalone package `internal/appaudio` (no dependency on the rest of the app; a music bot is meant to reuse it):
+
+- `Supported()` checks the Windows build and that the API exists.
+- `Start(Config{PID, Mode, OnFrame, OnState})` opens the capture on a dedicated, OS-thread-locked goroutine in the COM MTA with MMCSS "Pro Audio" priority, like the voice audio threads. It returns once Windows accepted the activation.
+- `ListSessions()` lists the applications that have an audio session on any playback device (PID, exe name, display name, whether active, whether it is the system sounds) through `IAudioSessionManager2` and `IAudioSessionEnumerator`. `Producing` filters the active ones.
+- The completion handler `IActivateAudioInterfaceCompletionHandler` is a COM object written in Go: a vtable of `syscall.NewCallback` functions, a reference count, and `QueryInterface` that also answers `IAgileObject` (the activation calls back from a Windows thread). The caller waits on an event with a 5 s timeout.
+- The stream format is explicit (a process loopback client has no mix format): 48 kHz stereo float32, flags `AUDCLNT_STREAMFLAGS_LOOPBACK | EVENTCALLBACK`, with a 16-bit PCM fallback.
+- Frames are delivered as **20 ms, 960 x 2 interleaved float32**. The system sends no packets while the target is quiet and sometimes sends packets of zeros without the silent flag; the framer turns both into frames flagged `Silent` at a steady 20 ms cadence, so a consumer always has a clock.
+- If the target process exits the capture ends with `ErrTargetExited` (`OnState(StateEnded, ...)`). If the device fails (invalidated, removed) it is reopened after 0.5 s, up to 6 times in 30 s, then it ends with the error.
+
+### Encoding
+
+Stereo Opus, application AUDIO, 20 ms frames, constrained VBR at **96 kbit/s**, or **64 kbit/s** while the video rate control is low (target under 500 kbit/s, or loss of 8% or more; back at 700 kbit/s and under 4% loss). In-band FEC is on with a packet-loss hint of at least 5% (the worst loss reported for the share if higher). `internal/codec` has separate `MusicEncoder` and `MusicDecoder` types; the voice codec (mono, VoIP, CBR) is untouched. The largest packet seen in tests is 352 bytes, under the 400-byte limit.
+
+Note that Opus uses CELT for music at these rates. CELT frames carry no in-band FEC data, so what repairs a lost frame in practice is packet loss concealment; the FEC bit takes effect when the encoder picks SILK or hybrid mode.
+
+**DTX.** The sender counts consecutive silent frames (flagged silent or all samples below half a 16-bit step). Silence of up to one second is sent normally (a few dozen bytes per frame). After 50 silent frames in a row (1 s) it sends one frame with the DTX flag and then sends nothing. The first frame of sound sends at once, with the next sequence number. `seq` counts frames sent, not frame times, so a pause is not a loss; the receiver ends the run at the DTX flag and starts a new one with the next packet, with no concealment in between. Nothing is sent while the share is paused or the link is down.
+
+### Timing and budget
+
+The sound `ts` is on the clock of the video `ts` (ms since the share started). The sound is sent directly from the capture thread, not through the video pacer, so a keyframe never delays it.
+
+The sound rate counts against the host's budget: the budget the server reports (upload limit divided by viewers) is reduced by the sound rate in use while the sound is being sent, and the video rate control gets the rest. The loss figure reported by viewers stays about video.
+
+### Relay
+
+The server relays sound only to the watchers of that sharer, never back, with a sender rate limit of 100 packets/s (burst 50), and only while the share is active, not paused, announced sound (ShareState bit 2) and the stream epoch matches. It does not remember sound packets (no NACK). In the pacer each viewer queue has a **priority lane**: sound goes out first in the next 2 ms tick, ahead of any queued video, and is not charged against the video drain rate for leaving. Its bytes still reduce the video credit of that queue and of the aggregate cap, so video pays for it. The lane holds 64 packets. Sound bytes count in the meter as screen share traffic (like video).
+
+### Viewer
+
+For each watched sharer the engine keeps an `AudioReceiver`: a stereo Opus decoder behind a jitter buffer (`internal/jitter` with a configuration for 1920-value frames: target 80 ms plus 3 x the measured jitter, 80 to 140 ms, and a lip-sync extra on top). Loss is repaired with FEC when the packet has it, else concealed (PLC with a fade-out). A DTX packet ends the run.
+
+Mixing. The render path of the engine is stereo when the render stream supports it (WASAPI does: `audio.StereoRenderStream`). The voices and the notification cues are mono and go to both channels equally; the share sound keeps its stereo image; the sum goes through the master volume and the soft limiter, once per channel. A render stream that can only play mono (the test fakes) gets the share sound downmixed as (L + R) / 2. A deafened user hears nothing (the receiver is still read, so it keeps its pace and stays in step with the picture).
+
+Volume and mute. Each viewer window has a speaker button (mute) and a slider (0 to 200%) in its top bar, shown when the share has sound. They apply to that sound only and are kept per sharer in the config (`shareAudioUsers`, keyed like `users` by the host key and name), separate from the voice volume of the same person.
+
+### Lip-sync
+
+The video is never delayed for the sound. The receiver keeps a smoothed `arrival - ts` for the sound and for the video (the first fragment of each frame) and, every 0.5 s, estimates how much later than the picture the sound is heard: sound lag plus the buffered depth, minus the video lag. Within 200 ms either way nothing happens. If the sound is more than 200 ms late, queued frames are dropped to catch up. If it is more than 200 ms early for 2 s in a row, the buffer gets extra depth (up to 10 frames) and is restarted so the sound waits for the picture. The offset is part of the engine's `ShareAudioView`.
+
+### UI
+
+- The picker has a **Share sound** toggle on both tabs under the other toggles, saved at once, with the sub-line "Only this app's sound is sent." on the Windows tab and "Your computer's sound is sent, without SquadVoice." on the Screens tab. The same toggle is in Settings → Screen. When the system is too old the toggle is disabled with the reason. In the smallest window (420 x 520) the list of sources shrinks to make room.
+- The status panel has a **Sound: On / Off** row (and says why when the sound was asked for but is not there).
+- A small speaker next to the LIVE chip in the user list marks a share with sound.
+
+### Config keys
+
+| Key | Values | Default | Notes |
+|-----|--------|---------|-------|
+| `shareAudio` | `true`, `false` | `false` | A share you start carries sound |
+| `shareAudioUsers` | map | empty | Per sharer volume (0 to 200) and mute of the share sound, keyed like `users` |
+
+### Tests
+
+`internal/appaudio` has layout tests for the SDK structs and GUIDs, a COM test that calls the Go handler through its vtable (also from a native thread), tests of the framer, and the diagnostics `TestDiag*`, which run only with `SQUADVOICE_DIAG=1`: they list the audio sessions, capture the system sound without our own process for 3 s, capture the process of an application that is producing sound, and check the end of a capture when the process exits. `internal/codec`, `internal/jitter`, `internal/share`, `internal/server` and `internal/engine` have tests for the stereo round trip with a SNR, loss with real Opus, DTX, the relay and the priority over video, and an end-to-end test over loopback with a synthetic sound source injected through `Options.ShareAudio`.

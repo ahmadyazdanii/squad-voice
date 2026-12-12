@@ -84,6 +84,8 @@ var (
 type Link interface {
 	SendShareState(proto.ShareState) error
 	SendVideoPayload([]byte) error
+	// SendShareAudioPayload sends an encoded ShareAudioC2S payload (share sound).
+	SendShareAudioPayload([]byte) error
 	// RTT is the smoothed round trip time to the server (0 if unknown).
 	RTT() time.Duration
 	Connected() bool
@@ -151,6 +153,7 @@ type SourceInfo struct {
 	Kind    SourceKind
 	Name    string // window title or display label
 	Exe     string // executable name (windows)
+	PID     uint32 // owning process (windows; 0 for displays and when unknown)
 	Primary bool   // the primary display
 	W, H    int    // current size in pixels (0 if unknown)
 }
@@ -235,8 +238,13 @@ type SharerStats struct {
 	Frames, Keyframes, Restarts uint64
 	QueueMs                     int
 	Idle                        bool // nobody watches: sending a trickle only
-	End                         EndReason
-	Err                         error
+	// Audio: the share carries sound now. AudioKbps is the sound rate in use,
+	// AudioErr says in words why a requested sound is not there ("" if it is).
+	Audio     bool
+	AudioKbps int
+	AudioErr  string
+	End       EndReason
+	Err       error
 }
 
 // ViewerState is what the viewer window shows.

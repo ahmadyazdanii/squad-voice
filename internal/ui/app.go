@@ -70,6 +70,11 @@ type Backend interface {
 	StopUserShare(userID uint8) error
 	SetSharePolicy(config.SharePolicy)
 	SetShareUploadLimit(kbps int)
+	// Share sound: the viewer window shows the sound state of the sharer and sets
+	// the volume (0-200) and the mute of that sound alone.
+	ShareAudio(uid uint8) engine.ShareAudioView
+	SetShareVolume(uid uint8, percent int)
+	SetShareMuted(uid uint8, muted bool)
 }
 
 // Options configure the UI.

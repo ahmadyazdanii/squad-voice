@@ -255,10 +255,11 @@ func (s *Server) applyStateLocked(sc *sess, m proto.ShareState, now int64) (chan
 		changed = true
 	}
 	paused := m.Paused()
-	if st.paused != paused || st.w != m.Width || st.h != m.Height || st.fps != m.FPS || st.quality != m.Quality {
+	audio := m.Audio()
+	if st.audio != audio || st.paused != paused || st.w != m.Width || st.h != m.Height || st.fps != m.FPS || st.quality != m.Quality {
 		changed = true
 	}
-	st.paused, st.w, st.h, st.fps, st.quality = paused, m.Width, m.Height, m.FPS, m.Quality
+	st.paused, st.audio, st.w, st.h, st.fps, st.quality = paused, audio, m.Width, m.Height, m.FPS, m.Quality
 	st.lastNs = now
 	return changed
 }
@@ -382,6 +383,9 @@ func (s *Server) addRosterFlags(room []*sess, entries []proto.RosterEntry, now i
 			if st.paused {
 				entries[i].Flags |= proto.FlagSharePaused
 			}
+			if st.audio {
+				entries[i].Flags |= proto.FlagShareAudio
+			}
 		}
 		for _, o := range room {
 			if st := o.sh; st != nil && st.live(now) {
@@ -399,7 +403,7 @@ func (s *Server) shareInfo(u *User, sc *sess, now int64) {
 	s.sh.mu.Lock()
 	defer s.sh.mu.Unlock()
 	if st := sc.sh; st != nil && st.live(now) {
-		u.Sharing, u.SharePaused = true, st.paused
+		u.Sharing, u.SharePaused, u.ShareAudio = true, st.paused, st.audio
 		u.ShareWidth, u.ShareHeight, u.ShareFPS = int(st.w), int(st.h), int(st.fps)
 		u.ShareViewers = st.liveViewers(now)
 	}

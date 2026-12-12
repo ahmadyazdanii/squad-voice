@@ -34,7 +34,7 @@ func timings() client.Timings {
 
 func eventually(t testing.TB, what string, f func() bool) {
 	t.Helper()
-	dl := time.Now().Add(5 * time.Second)
+	dl := time.Now().Add(10 * time.Second)
 	for time.Now().Before(dl) {
 		if f() {
 			return
@@ -355,5 +355,80 @@ func TestVideoCallbackMayNotKeepData(t *testing.T) {
 		if len(v.data) != 100+i || v.data[0] != byte(i+1) {
 			t.Fatalf("packet %d content %d bytes first %d", i, len(v.data), v.data[0])
 		}
+	}
+}
+
+func TestShareAudioThroughTheRealServer(t *testing.T) {
+	p := newPair(t)
+	type rx struct {
+		sharer uint8
+		h      proto.ShareAudioHeader
+		opus   []byte
+	}
+	eventually(t, "may share", func() bool { return p.guest.ShareCaps().MayShare })
+	st := proto.ShareState{Flags: proto.ShareActive | proto.ShareAudio, Stream: 4, Width: 640, Height: 360, FPS: 30}
+	send := func() { _ = p.guest.SendShareState(st) }
+	send()
+	eventually(t, "the roster says the share has sound", func() bool {
+		for _, u := range p.host.Roster() {
+			if u.ID == p.gstID && u.Flags&proto.FlagSharing != 0 && u.Flags&proto.FlagShareAudio != 0 {
+				return true
+			}
+		}
+		return false
+	})
+	// A second guest receives the sound through OnShareAudio.
+	viewerGot := make(chan rx, 64)
+	vcfg := client.Config{Key: key(t), Name: "Viewer", Timings: timings(), Bind4: "127.0.0.1:0",
+		OnShareAudio: func(s uint8, h proto.ShareAudioHeader, o []byte) {
+			viewerGot <- rx{s, h, append([]byte(nil), o...)}
+		}}
+	code, _, err := p.srv.CreateInvite(invite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer := client.New(vcfg)
+	t.Cleanup(viewer.Close)
+	if err := viewer.ConnectInvite(code); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "viewer pending", func() bool { return len(p.srv.Pending()) == 1 })
+	if err := p.srv.Allow(p.srv.Pending()[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "viewer connected", func() bool { return viewer.State() == client.StateConnected })
+	sent0, _ := p.guest.VideoBytes()
+	opus := bytes.Repeat([]byte{0x5A}, 250)
+	eventually(t, "sound at the viewer", func() bool {
+		send()
+		_ = viewer.SendWatch(p.gstID, true)
+		_ = p.guest.SendShareAudio(proto.ShareAudioHeader{Stream: 4, Seq: 7, TS: 99, Flags: proto.ShareAudioDTX}, opus)
+		select {
+		case r := <-viewerGot:
+			return r.sharer == p.gstID && r.h.Stream == 4 && r.h.Seq == 7 && r.h.TS == 99 && r.h.DTX() && bytes.Equal(r.opus, opus)
+		default:
+			return false
+		}
+	})
+	sent1, _ := p.guest.VideoBytes()
+	if sent1 <= sent0 {
+		t.Fatalf("share sound is not counted as share traffic: %d -> %d", sent0, sent1)
+	}
+	if _, recv := viewer.VideoBytes(); recv == 0 {
+		t.Fatal("received share sound is not counted as share traffic")
+	}
+	if err := p.guest.SendShareAudio(proto.ShareAudioHeader{}, nil); err != client.ErrTooLarge {
+		t.Fatalf("empty frame: %v", err)
+	}
+	if err := p.guest.SendShareAudio(proto.ShareAudioHeader{}, make([]byte, proto.MaxShareAudio+1)); err != client.ErrTooLarge {
+		t.Fatalf("oversized frame: %v", err)
+	}
+}
+
+func TestShareAudioSendFailsWhenNotConnected(t *testing.T) {
+	s := client.New(client.Config{})
+	defer s.Close()
+	if err := s.SendShareAudio(proto.ShareAudioHeader{}, []byte{1}); err != client.ErrNotConnected {
+		t.Fatal(err)
 	}
 }

@@ -37,6 +37,10 @@ const (
 	MsgVideoS2C       = 0x0D // server -> client: one video fragment
 	MsgViewerFeedback = 0x0E // client -> server: viewer loss, NACKs, key requests
 	MsgSharerFeedback = 0x0F // server -> client: sharer keyframe request, NACKs, budget
+
+	// Screen share sound (added after v1.2.0; older peers ignore these types).
+	MsgShareAudioC2S = 0x10 // client -> server: one Opus frame of the share sound
+	MsgShareAudioS2C = 0x11 // server -> client: the same, with the sharer user ID
 )
 
 // Handshake modes in the Init payload.
@@ -71,6 +75,7 @@ const (
 	FlagSharing     = 1 << 4 // the user is sharing their screen
 	FlagSharePaused = 1 << 5 // the share is paused
 	FlagWatching    = 1 << 6 // the user watches at least one share
+	FlagShareAudio  = 1 << 7 // the user share carries sound
 )
 
 // Size limits.

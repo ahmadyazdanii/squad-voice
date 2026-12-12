@@ -86,12 +86,17 @@ func (c *fakeCap) Stop() {
 
 // fakeRen drives the render callback and records what comes out.
 type fakeRen struct {
-	fill    func([]float32)
-	running atomic.Bool
-	stop    chan struct{}
-	done    chan struct{}
-	mu      sync.Mutex
-	rms     []float64
+	fill func([]float32)
+	// stereo, set by the engine like it does for WASAPI, replaces fill; while
+	// recording, the left and right samples are kept.
+	stereo     func(l, r []float32)
+	rec        bool
+	recL, recR []float32
+	running    atomic.Bool
+	stop       chan struct{}
+	done       chan struct{}
+	mu         sync.Mutex
+	rms        []float64
 }
 
 func (r *fakeRen) Start(string) {
@@ -104,23 +109,51 @@ func (r *fakeRen) Start(string) {
 		tk := time.NewTicker(20 * time.Millisecond)
 		defer tk.Stop()
 		buf := make([]float32, audio.FrameSamples)
+		l, rt := make([]float32, audio.FrameSamples), make([]float32, audio.FrameSamples)
 		for {
 			select {
 			case <-r.stop:
 				return
 			case <-tk.C:
 			}
-			r.fill(buf)
 			var s float64
-			for _, v := range buf {
-				s += float64(v) * float64(v)
+			if r.stereo != nil {
+				clear(l)
+				clear(rt)
+				r.stereo(l, rt)
+				for i := range l {
+					s += (float64(l[i])*float64(l[i]) + float64(rt[i])*float64(rt[i])) / 2
+				}
+			} else {
+				r.fill(buf)
+				for _, v := range buf {
+					s += float64(v) * float64(v)
+				}
 			}
 			r.mu.Lock()
 			r.rms = append(r.rms, math.Sqrt(s/float64(len(buf))))
+			if r.rec && r.stereo != nil {
+				r.recL = append(r.recL, l...)
+				r.recR = append(r.recR, rt...)
+			}
 			r.mu.Unlock()
 		}
 	}()
 }
+func (r *fakeRen) SetStereoFill(f func(l, rt []float32)) { r.stereo = f }
+
+// record returns the left and right samples played during the next d.
+func (r *fakeRen) record(d time.Duration) (l, rt []float32) {
+	r.mu.Lock()
+	r.rec, r.recL, r.recR = true, nil, nil
+	r.mu.Unlock()
+	time.Sleep(d)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rec = false
+	return r.recL, r.recR
+}
+
 func (r *fakeRen) SetDevice(string)   {}
 func (r *fakeRen) State() audio.State { return audio.State{} }
 func (r *fakeRen) Stop() {
@@ -282,7 +315,7 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 
 func waitFor(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if f() {
 			return

@@ -51,6 +51,12 @@ type SharerConfig struct {
 	Quality uint8
 	Cursor  bool
 	Logger  *slog.Logger
+	// Audio, if set, adds the sound of Audio.PID (or everything but it, with
+	// Exclude) to the share. A sound that cannot be started never stops the
+	// video: the share runs without it and Stats says why.
+	Audio *AudioRequest
+	// StartAudio defaults to DefaultStartAudio (process loopback).
+	StartAudio StartAudio
 	// NewEncoder defaults to vcodec.NewEncoder.
 	NewEncoder NewEncoder
 	// Now defaults to time.Now. The rate control, pacer and frame
@@ -117,6 +123,14 @@ type Sharer struct {
 	encW, encH int
 	lastEncode time.Time
 	pbuf       []vstream.Packet
+
+	// Share sound (nil without it). The sender runs on the capture thread of
+	// the sound; aud and audCap are set once in StartSharer.
+	aud       *audioSender
+	audCap    AudioCapture
+	audOn     atomic.Bool // the share announces sound
+	audErr    atomic.Pointer[string]
+	epochAtom atomic.Uint32
 
 	pktMu sync.Mutex // the packetizer (history is read by NACK handling)
 	pk    *vstream.Packetizer
@@ -196,9 +210,11 @@ func StartSharer(cfg SharerConfig) (*Sharer, error) {
 	s.epoch = nextEpoch()
 	s.pk = vstream.NewPacketizer(s.epoch)
 	s.pac = vstream.NewPacer(s.decide.TargetKbps)
+	s.epochAtom.Store(uint32(s.epoch))
 	s.setGap(s.decide.FPS)
 	s.running.Store(true)
 	s.keyReq.Store(true)
+	s.startAudio()
 	s.announce()
 
 	s.wg.Add(2)
@@ -335,6 +351,10 @@ func (s *Sharer) Stop() {
 // once, from Stop or from the control goroutine when the share ends by itself.
 func (s *Sharer) cleanup() {
 	s.cleanOnce.Do(func() {
+		s.ended.Store(true) // closes the audio gate first
+		if s.audCap != nil {
+			s.audCap.Stop()
+		}
 		s.running.Store(false)
 		if s.capture != nil {
 			s.capture.Stop()
@@ -581,6 +601,9 @@ func (s *Sharer) announce() {
 	if s.paused.Load() || s.srcPause.Load() {
 		flags |= proto.SharePaused
 	}
+	if s.audOn.Load() {
+		flags |= proto.ShareAudio
+	}
 	st := proto.ShareState{
 		Flags: flags, Stream: epoch, Width: uint16(w), Height: uint16(h),
 		FPS: uint8(min(max(fps, 1), proto.MaxShareFPS)), Quality: uint8(s.preset),
@@ -646,6 +669,10 @@ func (s *Sharer) rateTick() {
 	s.pacMu.Lock()
 	q := s.pac.QueueDelayMs(now)
 	s.pacMu.Unlock()
+	if ak := s.audioTick(s.decide.TargetKbps, loss); budget > 0 {
+		// The sound shares the host's budget: the video gets what is left.
+		budget = max(budget-ak, vstream.MinKbps)
+	}
 	in := vstream.Input{LossPct: loss, RTTMs: int(s.cfg.Link.RTT() / time.Millisecond), BudgetKbps: budget, QueueMs: q}
 	d := s.rc.Update(in, now)
 	s.applyDecision(d, in, now, idle)
@@ -743,6 +770,7 @@ func (s *Sharer) restart(d vstream.Decision, now time.Time) {
 	s.pacMu.Lock()
 	s.pac = vstream.NewPacer(d.TargetKbps)
 	s.pacMu.Unlock()
+	s.epochAtom.Store(uint32(epoch))
 	s.fbMu.Lock()
 	s.epoch = epoch
 	s.decide = d
@@ -767,6 +795,13 @@ func (s *Sharer) Stats() SharerStats {
 	}
 	s.fbMu.Unlock()
 	st.Paused = s.paused.Load()
+	st.Audio = s.audOn.Load()
+	if st.Audio && s.aud != nil {
+		st.AudioKbps = s.aud.bitrateKbps()
+	}
+	if e := s.audErr.Load(); e != nil {
+		st.AudioErr = *e
+	}
 	st.Frames, st.Keyframes, st.Restarts = s.frames.Load(), s.keyframes.Load(), s.restarts.Load()
 	s.pacMu.Lock()
 	st.QueueMs = s.pac.QueueDelayMs(s.now())

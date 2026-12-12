@@ -186,3 +186,75 @@ func TestClearedShareHotkeyStaysCleared(t *testing.T) {
 		t.Fatal("absent share hotkey got a value")
 	}
 }
+
+func TestShareAudioDefaultAndRoundTrip(t *testing.T) {
+	if Default().ShareAudio {
+		t.Fatal("Default(): shareAudio must be off")
+	}
+	p := filepath.Join(t.TempDir(), "config.json")
+	if Open(p).Get().ShareAudio {
+		t.Fatal("new install: shareAudio must be off")
+	}
+	// A file from before the option existed gets the default (off).
+	os.WriteFile(p, []byte(`{"name":"Old","shareCursor":false}`), 0o600)
+	if Open(p).Get().ShareAudio {
+		t.Fatal("old file: shareAudio must default to off")
+	}
+	st := Open(p)
+	st.Update(func(s *Settings) { s.ShareAudio = true })
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := os.ReadFile(p)
+	if !strings.Contains(string(body), `"shareAudio": true`) {
+		t.Fatalf("not written as shareAudio=true: %s", body)
+	}
+	if !Open(p).Get().ShareAudio {
+		t.Fatal("on did not round trip")
+	}
+	os.WriteFile(p, []byte(`{"shareAudio":"yes"}`), 0o600)
+	if st := Open(p); st.Get().ShareAudio {
+		t.Fatalf("damaged file: defaults expected (note %q)", st.Note())
+	}
+}
+
+func TestShareAudioPrefsPerSharer(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	st := Open(p)
+	var hk [32]byte
+	hk[0] = 7
+	ka, kb := UserKey(hk, "Sara"), UserKey(hk, "Nima")
+	if got := st.Get().ShareAudioPref(ka); got.Percent != 100 || got.Muted {
+		t.Fatalf("default %+v", got)
+	}
+	st.SetShareAudioPref(ka, UserPref{Percent: 150})
+	st.SetShareAudioPref(kb, UserPref{Percent: 100, Muted: true})
+	// Independent of the voice preference of the same user.
+	st.SetUser(ka, UserPref{Percent: 30})
+	s := st.Get()
+	if s.ShareAudioPref(ka).Percent != 150 || !s.ShareAudioPref(kb).Muted || s.User(ka).Percent != 30 {
+		t.Fatalf("%+v / %+v", s.ShareAudioUsers, s.Users)
+	}
+	// Out of range values are clamped; defaults remove the entry.
+	st.SetShareAudioPref(ka, UserPref{Percent: 900})
+	if got := st.Get().ShareAudioPref(ka).Percent; got != 200 {
+		t.Fatalf("clamped to %d", got)
+	}
+	st.SetShareAudioPref(kb, UserPref{Percent: 100})
+	if _, ok := st.Get().ShareAudioUsers[kb]; ok {
+		t.Fatal("a default preference is stored")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(p).Get()
+	if s.ShareAudioPref(ka).Percent != 200 || s.User(ka).Percent != 30 {
+		t.Fatalf("not persisted: %+v", s.ShareAudioUsers)
+	}
+	// The copy handed out is independent of the store.
+	s.ShareAudioUsers[ka] = UserPref{Percent: 1}
+	st2 := Open(p)
+	if st2.Get().ShareAudioPref(ka).Percent != 200 {
+		t.Fatal("Get exposes the internal map")
+	}
+}

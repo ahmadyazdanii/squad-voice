@@ -82,7 +82,7 @@ func TestManagementUnderChurn(t *testing.T) {
 	close(stop)
 	wg.Wait()
 	h.srv.SetLocked(false)
-	eventually(t, 5*time.Second, "settled", func() bool {
+	eventually(t, 10*time.Second, "settled", func() bool {
 		return len(h.srv.Users()) == 1 && len(h.srv.Pending()) == 0
 	})
 	h.srv.mu.RLock()

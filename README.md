@@ -43,7 +43,7 @@
 - Host controls: mute, kick, and lock the room.
 - Runs in the system tray. Closing the window keeps SquadVoice running; right-click the tray icon and choose **Quit** to exit.
 - Automatic reconnect.
-- Screen sharing, as a secondary feature: share one window or monitor with the room. Viewers opt in. Up to two shares at once. Game and system audio are not shared. The host needs SquadVoice 1.2 or newer. Windows only.
+- Screen sharing, as a secondary feature: share one window or monitor with the room. Viewers opt in. Up to two shares at once. The sound of the shared window, or of the computer without SquadVoice for a screen, can be shared as an option (off by default; Windows 10 version 2004 or newer). The host needs SquadVoice 1.2 or newer. Windows only.
 - There is no text chat.
 
 ## Quick start

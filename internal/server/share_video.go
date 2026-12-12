@@ -130,3 +130,46 @@ func (s *Server) viewerFeedback(viewer *sess, f proto.ViewerFeedback, now int64)
 		s.wakeVideo()
 	}
 }
+
+// shareAudio relays one frame of share sound from a sharer to its watchers.
+func (r *reader) shareAudio(sc *sess, pl []byte, now int64) {
+	if sc.state.Load() != stAdmitted || !sc.audl.allowAt(now, audioRate, audioBurst) {
+		return
+	}
+	h, opus, err := proto.ParseShareAudioC2S(pl)
+	if err != nil {
+		return
+	}
+	r.s.relayShareAudio(sc, h, opus, now)
+}
+
+// relayShareAudio checks a sound frame against the sharer's stream and queues
+// it, in the priority lane, for every current watcher. The sound is dropped
+// when the sharer does not share, the share is paused or did not announce
+// sound, or the stream epoch is not the current one. Nothing is remembered:
+// sound is not repaired.
+func (s *Server) relayShareAudio(sc *sess, h proto.ShareAudioHeader, opus []byte, now int64) {
+	var targets [MaxUsers]*sess
+	n := 0
+	s.sh.mu.Lock()
+	st := sc.sh
+	if st == nil || !st.live(now) || !st.audio || st.paused || st.epoch != h.Stream {
+		s.sh.mu.Unlock()
+		return
+	}
+	for v, w := range st.watchers {
+		if w.expire > now && n < len(targets) {
+			targets[n] = v
+			n++
+		}
+	}
+	s.sh.mu.Unlock()
+	if n == 0 {
+		return
+	}
+	p := proto.AppendShareAudioS2C(make([]byte, 0, proto.ShareAudioS2CHeaderLen+len(opus)), sc.uid, h, opus)
+	for _, v := range targets[:n] {
+		s.vp.enqueueAudio(v, st, p)
+	}
+	s.wakeVideo()
+}

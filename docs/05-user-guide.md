@@ -158,7 +158,7 @@ To reduce loss:
 
 ## 5.11 Screen sharing
 
-Screen sharing sends one window or one monitor to the room as video. It is a secondary feature. Game and system audio are not shared. Up to two people can share at once, and you can watch up to two shares at once.
+Screen sharing sends one window or one monitor to the room as video. It is a secondary feature. Sound is off by default; you can choose to share it (see "Share sound" below). Up to two people can share at once, and you can watch up to two shares at once.
 
 Requirements:
 
@@ -172,13 +172,14 @@ Requirements:
 3. Choose a quality: **Auto**, **Low**, **Medium**, or **High**. See "Data use" below.
 4. Turn **Show cursor** on or off. When it is on, others see your mouse pointer.
 5. On the **Screens** tab, turn **Hide SquadVoice from the share** on or off. It is on by default. See "Privacy indicators" below. The option is not shown on the **Windows** tab, because a shared window never contains SquadVoice's windows.
-6. Click **Start sharing**.
+6. Turn **Share sound** on if you want the others to hear it. It is off by default and is saved when you change it. On the **Windows** tab only the sound of that app is sent. On the **Screens** tab the sound of your whole computer is sent, **without SquadVoice**: the voices of the room are not sent back, so there is no echo. Sound needs Windows 10 version 2004 or newer; on an older Windows the option is greyed out and says so.
+7. Click **Start sharing**.
 
 While you share, the icon becomes a red pill. It shows a breathing red dot, the word **LIVE**, and an eye with the number of viewers.
 
 ### Pause and stop
 
-- Click the pill while you share to open the status panel. It shows the picture size, frame rate, kbit/s, the number of viewers, and the encoder in use.
+- Click the pill while you share to open the status panel. It shows the picture size, frame rate, kbit/s, the number of viewers, the encoder in use, and whether the sound is on or off.
 - **Pause** stops the picture. The pill turns amber and reads **Paused**. Viewers see "Paused". Click **Resume** to continue.
 - **Stop sharing** in the status panel, the tray menu, or the share hotkey ends the share.
 - The share also ends if the window you share is closed.
@@ -194,6 +195,7 @@ The share hotkey is not set by default. You can set it in **Settings → Shortcu
 - Nothing starts on its own. A share starts only when you click **Start sharing** or press the hotkey.
 - While you share, the header shows the red LIVE pill, and the tray tooltip ends with "Sharing screen".
 - Windows draws a yellow border around the window or monitor you share. SquadVoice leaves it on on purpose, so you always see what is being shared.
+- Sound is captured only when **Share sound** was on when you started. With it off nothing of your computer's sound is captured. If the sound is on, the status panel says "Sound: On". Pausing the share also stops the sound, and a long silence sends nothing.
 - When you share a whole screen and **Hide SquadVoice from the share** is on (the default), SquadVoice's own windows (the main window and the viewer windows) are not part of the picture you share. Turn the option off in the picker or in **Settings → Screen** if you want them to show. Changing it in Settings takes effect at once, also during a share.
 - SquadVoice hides its windows only while you share a whole screen. At all other times, for example when you do not share or when you share a single window, SquadVoice looks like any other program, and PrintScreen, the Snipping Tool, OBS, and Discord can capture it normally.
 - SquadVoice does not save the source you chose when it closes.
@@ -201,19 +203,21 @@ The share hotkey is not set by default. You can set it in **Settings → Shortcu
 ### Watch a share
 
 - A sharer shows a **LIVE** chip next to their name in the user list.
+- A small speaker next to the chip means that share has sound.
 - Click the chip to open the viewer window. Click it again to close the window and stop watching. A filled chip means you are watching.
 - An eye icon next to a name means that person is watching a share.
 - Nothing is decoded until you watch a share.
 
 The viewer window has these controls:
 
-- Move the mouse or press a key to show the top bar. It shows the name, the picture size, frame rate, and kbit/s, and buttons for fullscreen and close. The top bar hides after 2 s without activity.
+- Move the mouse or press a key to show the top bar. It shows the name, the picture size, frame rate, and kbit/s, and buttons for fullscreen and close. When the share has sound it also has a speaker button and a volume slider (0 to 200%). The button mutes that share only; the slider does not change anyone's voice. SquadVoice remembers both for each sharer. If you deafen yourself you hear no share sound either. The top bar hides after 2 s without activity.
 - Double-click the picture, or press **F11**, to switch fullscreen on or off. Press **Esc** to leave fullscreen.
 - The message "Waiting for picture…" shows until the first picture arrives. "Paused" shows while the sharer is paused. "Poor connection" appears at the bottom when pictures stop arriving or loss goes on that could not be repaired.
 - "Stopped sharing" shows when the share ends. The window then closes after 3 s.
 
 ### Data use
 
+- Sound adds about 96 kbit/s per viewer (64 kbit/s on a weak connection), and nothing while it is silent for a second or more.
 - You upload one copy of the picture to each viewer. With two viewers, a share at **High** can use up to 8 Mbit/s of upload.
 - The upper limits per viewer are:
   - **High**: up to 4 Mbit/s, at 1080p and 30 fps at most.

@@ -176,8 +176,10 @@ The first byte of the decrypted payload is the message type.
 | `0x0D` | VideoS2C | server to client |
 | `0x0E` | ViewerFeedback | client to server |
 | `0x0F` | SharerFeedback | server to client |
+| `0x10` | ShareAudioC2S | client to server |
+| `0x11` | ShareAudioS2C | server to client |
 
-Types `0x09` to `0x0F` are screen sharing. They were added after v1.1.0, and older peers ignore them. The design is in [08-screen-share.md](08-screen-share.md).
+Types `0x09` to `0x0F` are screen sharing. They were added after v1.1.0, and older peers ignore them. Types `0x10` and `0x11` carry the sound of a share and were added after v1.2.0; older peers ignore them too (the payload type is a different namespace from the datagram type `0x10` of section 2.3). The design is in [08-screen-share.md](08-screen-share.md).
 
 #### Voice c2s (0x01)
 
@@ -242,7 +244,7 @@ Per user entry (repeated `count` times):
 | Field | Size | Notes |
 |-------|------|-------|
 | user ID | 1 (u8) | |
-| flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = server-muted, bit 3 = host, bit 4 = sharing the screen, bit 5 = share paused, bit 6 = watching at least one share. Bits 4 to 6 were added with screen sharing; older clients ignore them |
+| flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = server-muted, bit 3 = host, bit 4 = sharing the screen, bit 5 = share paused, bit 6 = watching at least one share, bit 7 = that user's share carries sound. Bits 4 to 6 were added with screen sharing and bit 7 with share sound; older clients ignore them |
 | ping | 2 (u16) | milliseconds |
 | loss | 1 (u8) | percent. That user's own connection: the larger of the uplink loss measured by the server and the downlink loss reported by the client (only if Ping state flags bit 2 is set) |
 | name length | 1 (u8) | |
@@ -301,7 +303,7 @@ Sent every **1 s** while sharing, and at once on any change. When sharing stops,
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x0A` |
-| flags | 1 | Bit 0: active. Bit 1: paused |
+| flags | 1 | Bit 0: active. Bit 1: paused. Bit 2: the share carries sound (ShareAudioC2S follows). Older servers and clients ignore bit 2; the payload length stays exactly 9, which older servers insist on |
 | stream | 1 (u8) | Stream epoch, chosen by the sharer. Changes on every share start and every encoder restart. Video of other epochs is dropped |
 | width | 2 (u16) | Encoded width. Even, 16 to 1920 |
 | height | 2 (u16) | Encoded height. Even, 16 to 1088 |
@@ -351,6 +353,33 @@ Sent by the server to each watcher of the share. The same as VideoC2S, with one 
 | stream through data | as VideoC2S | Same layout as VideoC2S |
 
 Payload size: 16 + N bytes, N from 1 to 1100. The largest is 1116 bytes, which fits the 1175-byte plaintext limit in section 2.9.1.
+
+#### ShareAudioC2S (0x10)
+
+One 20 ms frame of the sound of a share, from the sharer to the server. Stereo Opus, 48 kHz, application AUDIO, constrained VBR at about 96 kbit/s (64 kbit/s while the video rate control is low), in-band FEC on.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x10` |
+| stream | 1 (u8) | The stream epoch of the share, the same as in its ShareState and video. Sound of any other epoch is dropped |
+| seq | 2 (u16) | Counts the frames actually sent. It does not advance while the sender is in DTX, so a pause is not a loss |
+| ts | 4 (u32) | Capture time in ms, on the same clock as the `ts` of the video fragments of the share |
+| flags | 1 | Bit 0: DTX. The last frame before a pause, sent after about 1 s of digital silence. Nothing is sent until sound returns |
+| opus | 1 to 400 | One Opus packet |
+
+Payload size: 9 + N bytes, N from 1 to 400. There is no retransmission: a viewer conceals loss with Opus FEC and PLC.
+
+#### ShareAudioS2C (0x11)
+
+Sent by the server to each watcher of the share. The same as ShareAudioC2S, with the sharer after the message type.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x11` |
+| sharer | 1 (u8) | Set by the server from the session. Never taken from the client |
+| stream through opus | as ShareAudioC2S | Same layout as ShareAudioC2S |
+
+Payload size: 10 + N bytes. The largest is 410 bytes.
 
 #### ViewerFeedback c2s (0x0E)
 
@@ -406,6 +435,7 @@ Payload size: 8 + 2n bytes.
 - Keyframe requests reach the sharer at most once per second for each stream.
 - Each viewer has its own queue per stream. The queue drains at `clamp(1.25 x the stream's peak input rate over the last second, 600 kbit/s, 7.5 Mbit/s)`. If the host sets an upload limit, all video together stays within it. A queue holds 300 ms of data (never less than 256 KiB, so one keyframe always fits) or 512 packets. On overflow the oldest packets are dropped and a keyframe is requested.
 - Voice never waits behind video queues.
+- Share sound (types `0x10` and `0x11`) is relayed like video, to the watchers of the sharer only and never back to the sharer, but through a priority lane of each viewer queue: it leaves before any queued video and is not held back by the video rate or the upload limit, so it never waits behind a keyframe. It is accepted only while the sharer shares, is not paused, announced sound in its ShareState, and uses the current stream epoch. The limit is **100 packets/s** per sharer with bursts of up to **50**. The lane holds 64 packets; when it is full the oldest go. The server counts sound with the video bytes (the screen share category) in its meter.
 - The design and the reasons are in [08-screen-share.md](08-screen-share.md), sections 8.4 and 8.5.
 
 ### 2.9.4 Waiting room and safety code
