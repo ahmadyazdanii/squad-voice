@@ -365,7 +365,17 @@ func room(t *testing.T, host *node, guests ...*node) {
 		}
 		g.waitPhase(PhaseConnected)
 	}
-	waitFor(t, "roster", func() bool { return len(host.e.Snapshot().Users) == 1+len(guests) })
+	waitFor(t, "roster", func() bool {
+		if len(host.e.Snapshot().Users) != 1+len(guests) {
+			return false
+		}
+		for _, g := range guests {
+			if len(g.e.Snapshot().Users) != 1+len(guests) {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 func TestVoiceFanOutAndNoEcho(t *testing.T) {
@@ -381,12 +391,8 @@ func TestVoiceFanOutAndNoEcho(t *testing.T) {
 	if v := a.fac.r().avg(400 * time.Millisecond); v > 0.001 {
 		t.Fatalf("A hears itself: %v", v)
 	}
-	if u, ok := b.userByName("Alice"); !ok || !u.Speaking || !u.Host {
-		t.Fatalf("B should see Alice speaking: %+v", u)
-	}
-	if !a.e.Snapshot().Self.Speaking {
-		t.Fatal("self speaking indicator missing")
-	}
+	waitFor(t, "B sees Alice speaking", func() bool { u, ok := b.userByName("Alice"); return ok && u.Speaking && u.Host })
+	waitFor(t, "self speaking indicator", func() bool { return a.e.Snapshot().Self.Speaking })
 
 	// A guest talking reaches the host and the other guest, not itself.
 	a.fac.c().setAmp(0)
@@ -415,7 +421,10 @@ func TestMuteSendsLastFrame(t *testing.T) {
 	waitFor(t, "silence", func() bool { return b.fac.r().avg(100*time.Millisecond) < 0.001 })
 	waitFor(t, "B sees mute", func() bool { u, _ := b.userByName("Alice"); return u.Muted })
 	st := rm.buf.Stats()
-	if st.RunOuts != before.RunOuts || st.Concealed != before.Concealed {
+	// A run-out needs 5 concealed frames in a row; the last frame ends the
+	// talkspurt without one. A late frame on a loaded machine may still be
+	// concealed once or twice mid-talkspurt, which is not what is tested.
+	if st.RunOuts != before.RunOuts || st.Concealed-before.Concealed >= 5 {
 		t.Fatalf("talkspurt must end with a last frame, not PLC run-out: before %+v after %+v", before, st)
 	}
 	waitFor(t, "speaking indicator off", func() bool { u, _ := b.userByName("Alice"); return !u.Speaking })
@@ -456,12 +465,7 @@ func TestLocalVolumeAndMute(t *testing.T) {
 	a.fac.c().setAmp(0.3)
 	waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
 	full := b.fac.r().avg(500 * time.Millisecond)
-	aliceID := b.e.Snapshot().Users[0].ID
-	for _, u := range b.e.Snapshot().Users {
-		if u.Name == "Alice" {
-			aliceID = u.ID
-		}
-	}
+	aliceID := b.uid("Alice")
 	b.e.SetUserVolume(aliceID, 50)
 	half := b.fac.r().avg(500 * time.Millisecond)
 	if half < full*0.35 || half > full*0.65 {
@@ -471,9 +475,10 @@ func TestLocalVolumeAndMute(t *testing.T) {
 	if v := b.fac.r().avg(300 * time.Millisecond); v > 0.001 {
 		t.Fatalf("local mute: %v", v)
 	}
-	if u, _ := b.userByName("Alice"); !u.LocalMuted || u.VolumePct != 50 {
-		t.Fatalf("snapshot: %+v", u)
-	}
+	waitFor(t, "snapshot shows local mute and volume", func() bool {
+		u, _ := b.userByName("Alice")
+		return u.LocalMuted && u.VolumePct == 50
+	})
 	// Carol is unaffected by Bob's local settings.
 	if v := c.fac.r().avg(300 * time.Millisecond); v < 0.03 {
 		t.Fatalf("carol should still hear Alice: %v", v)
@@ -582,10 +587,7 @@ func TestServerMuteAndKick(t *testing.T) {
 	a := newNode(t, "Alice", nil)
 	b := newNode(t, "Bob", nil)
 	room(t, a, b)
-	bobID := uint8(0)
-	if u, ok := a.userByName("Bob"); ok {
-		bobID = u.ID
-	}
+	bobID := a.uid("Bob")
 	b.fac.c().setAmp(0.3)
 	waitFor(t, "A hears B", func() bool { return a.fac.r().avg(200*time.Millisecond) > 0.03 })
 	if err := a.e.SetServerMuted(bobID, true); err != nil {

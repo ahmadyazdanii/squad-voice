@@ -141,12 +141,7 @@ func TestInteropWithV100(t *testing.T) {
 	a.waitPhase(PhaseConnected)
 	waitFor(t, "audio", func() bool { return a.fac.r() != nil })
 	old := joinLegacy(t, a, "Old")
-	oldID := uint8(0)
-	for _, u := range a.e.Snapshot().Users {
-		if u.Name == "Old" {
-			oldID = u.ID
-		}
-	}
+	oldID := a.uid("Old")
 
 	// 1. v1.0.0 sender -> current receiver.
 	done := make(chan struct{})

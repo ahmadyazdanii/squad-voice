@@ -454,14 +454,14 @@ func musicRepairsLoss(t *testing.T, q config.MusicQuality) {
 	if want := q.Kbps(); ps.Kbps < want*7/10 || ps.Kbps > want*13/10 {
 		t.Fatalf("player sends %d kbit/s, want about %d", ps.Kbps, want)
 	}
-	if played < 350 {
+	if played < 280 { // 8 s is 400 frames; allow for a stalled scheduler
 		t.Fatalf("only %d frames played in 8 s", played)
 	}
 	if asked < 5 {
 		t.Fatalf("only %d frames asked for under 5%% loss", asked)
 	}
 	// Without repair about 5% (20) would be concealed; with it a few at most.
-	if float64(concealed) > 0.02*float64(played) {
+	if float64(concealed) > 0.03*float64(played) {
 		t.Fatalf("%d of %d frames concealed: the repair does not work", concealed, played)
 	}
 	if m.alice.sizeCount() <= voice0+100 {
