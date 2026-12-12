@@ -32,7 +32,7 @@ WASAPI capture
 
 ### 3.3.1 Noise suppression modes
 
-Set in **Settings > Sound processing > Noise suppression**. The default is AI.
+Set in **Settings > Audio > Sound processing > Noise suppression**. The default is AI.
 
 - **Off**: no noise suppression.
 - **Standard**: the spectral suppressor (maximum 12 dB attenuation). Good for steady noise such as a fan. Adds **5 ms** delay.

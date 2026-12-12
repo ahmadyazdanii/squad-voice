@@ -56,6 +56,8 @@ Anyone with a valid invite must still be approved by the host. Share invites onl
 | Deafen (also mutes) | Ctrl+Shift+D | yes |
 | Start or stop screen sharing | not set | yes |
 
+Change hotkeys under **Settings → Shortcuts**.
+
 - Hotkeys are read by polling the key state every 15 ms. They are not low-level input hooks and do not register system-wide hotkeys, so the game does not lose the key.
 - If the game runs as administrator, run SquadVoice as administrator too. Otherwise the hotkeys do not reach the game.
 
@@ -63,27 +65,30 @@ Anyone with a valid invite must still be approved by the host. Share invites onl
 
 Settings are saved to `%AppData%\SquadVoice\config.json`. Your device identity is saved to `%AppData%\SquadVoice\identity.bin`, encrypted for your Windows user account.
 
+Settings has six tabs: **General**, **Audio**, **Voice**, **Screen**, **Shortcuts**, and **Hosting**. Press **Ctrl+Tab** and **Ctrl+Shift+Tab** to switch tabs, and **Esc** to close Settings. While SquadVoice runs, Settings opens on the tab you used last.
+
 Available settings:
 
-- Input and output device
-- Voice quality: Low (20 kbps), Medium (28 kbps, default) or High (40 kbps). It controls what you send, applies immediately, and works with v1.0.0 clients. The host additionally sends everyone's voice to everyone else.
-- Push-to-talk or voice activation. Automatic sensitivity (on by default) sets the threshold from background noise; dragging the marker switches to manual (default -45 dBFS).
-- Noise suppression: **Off**, **Standard** (for steady noise such as a fan), or **AI** (default; also removes keyboard and other sudden noise). AI runs locally on your PC and adds 10 ms of delay; Standard adds 5 ms. See [03-audio-pipeline.md](03-audio-pipeline.md#331-noise-suppression-modes).
-- Automatic gain control (AGC) on or off
-- Master volume and mic volume
-- Join, leave, and mute sounds on or off
-- Hotkey bindings
-- Screen share quality, cursor, and share hotkey (see section 5.11)
+- Input and output device: **Settings → Audio → Audio devices**
+- Voice quality: Low (20 kbps), Medium (28 kbps, default) or High (40 kbps). It controls what you send, applies immediately, and works with v1.0.0 clients. The host additionally sends everyone's voice to everyone else. **Settings → Voice → Voice quality**
+- Push-to-talk or voice activation. Automatic sensitivity (on by default) sets the threshold from background noise; dragging the marker switches to manual (default -45 dBFS). **Settings → Voice → Sending your voice**
+- Noise suppression: **Off**, **Standard** (for steady noise such as a fan), or **AI** (default; also removes keyboard and other sudden noise). AI runs locally on your PC and adds 10 ms of delay; Standard adds 5 ms. **Settings → Audio → Sound processing**. See [03-audio-pipeline.md](03-audio-pipeline.md#331-noise-suppression-modes).
+- Automatic gain control (AGC) on or off: **Settings → Audio → Sound processing**
+- Master volume and mic volume: **Settings → Audio → Volume**
+- Join, leave, and mute sounds on or off: **Settings → General → Sounds**
+- Hotkey bindings: **Settings → Shortcuts**
+- Screen share quality and cursor: **Settings → Screen → Your screen share**
+- Screen share hotkey: **Settings → Shortcuts** (see section 5.11)
 
 Tip for noisy rooms: keep noise suppression on **AI**. For a very noisy room, use **push-to-talk**, which sends only while you hold the key.
 
-While you are in a room, Settings shows your current upload and download rate in kbit/s and the session total.
+**Data usage** is the first card on **Settings → General**. In a room, it shows a table with three rows: **Voice**, **Screen share**, and **Total**. Each row shows the current upload and download rate and the session totals. The Screen share row shows dashes until video is sent or received. As the host, the voice and screen you relay for others are included. Outside a room, the card asks you to join or host a room.
 
 Per-user settings in the user list: volume (0-200%) and local mute. These apply only to your own playback.
 
 ## 5.6 Mic test
 
-The mic test lets you hear your own microphone through your output device so you can check your setup.
+The mic test lets you hear your own microphone through your output device so you can check your setup. Start it under **Settings → Audio → Microphone test**.
 
 ## 5.7 Troubleshooting
 
@@ -94,12 +99,12 @@ The mic test lets you hear your own microphone through your output device so you
 | "Host unreachable" or invite rejected | No response within 5 s; invite expired, used up, or revoked | Ask the host for a new invite. Check the connectivity items above. |
 | Safety codes differ | Interception or a stolen invite | Deny. Ask the host for a new invite over a private channel. |
 | Hotkeys do not work in the game | Game runs as administrator | Run SquadVoice as administrator. |
-| Microphone silent | Wrong input device, or device lost | Select the input device in settings. After device loss SquadVoice reopens the device every 500 ms. |
+| Microphone silent | Wrong input device, or device lost | Select the input device in **Settings → Audio → Audio devices**. After device loss SquadVoice reopens the device every 500 ms. |
 | Output device changes not followed | Device is not set to Default | Set the output device to Default to follow default device changes. |
 | Kicked friend cannot rejoin | Kick blocks the device until the host restarts the server | Restart the server, then send a new invite and approve. |
 | Connection drops and returns | Network instability | SquadVoice reconnects automatically after 5 s of silence. Retries start at 0.5 s and are capped at 5 s. |
 | Voice has gaps | Packet loss | Opus FEC and concealment fill short gaps. Sustained loss remains audible. |
-| The share button is dimmed | The host runs a version older than 1.2, or the host does not allow you to share | Ask the host to update SquadVoice, or ask whether you may share. Click the button to see the reason |
+| The share icon is dimmed | The host runs a version older than 1.2, or the host does not allow you to share | Ask the host to update SquadVoice, or ask whether you may share. Click the icon to see the reason |
 | "Two people are already sharing" | Two people share at once, the maximum | Wait until one of them stops |
 | Shared picture is black in a game | The game runs in exclusive full-screen | Run the game in borderless windowed mode |
 | Screen sharing does not work on Windows N | The Media Feature Pack is missing | Install the Media Feature Pack for Windows N |
@@ -137,6 +142,7 @@ For the security design, see [07-security.md](07-security.md).
 - Choose **Low** or **Medium** voice quality.
 - Use **push-to-talk**.
 - The host uses the most data (active speakers x other users), so let the person with the best connection host.
+- Watch the **Data usage** card under **Settings → General** to see your rates.
 
 ## 5.10 Packet loss and ping
 
@@ -156,27 +162,27 @@ Screen sharing sends one window or one monitor to the room as video. It is a sec
 
 Requirements:
 
-- The host runs SquadVoice 1.2 or newer. With an older host, the share button is dimmed.
+- The host runs SquadVoice 1.2 or newer. With an older host, the share icon is dimmed.
 - Windows. On Windows N editions, install the Media Feature Pack first.
 
 ### Start a share
 
-1. Click the screen button at the left end of the status line, below the mute and deafen buttons.
-2. In the picker, choose **Windows** to share one window, or **Screens** to share a whole monitor. Select the source in the list.
+1. Click the screen icon in the room header, just left of the settings gear.
+2. In the picker, choose **Windows** to share one window, or **Screens** to share a whole monitor. Select the source in the grid. Each card shows a preview of the window or screen. A window with no preview shows its program icon. Previews are made on your PC only while the picker is open. They are never saved or sent.
 3. Choose a quality: **Auto**, **Low**, **Medium**, or **High**. See "Data use" below.
 4. Turn **Show cursor** on or off. When it is on, others see your mouse pointer.
 5. Click **Start sharing**.
 
-The button turns red with a LIVE dot while you share.
+While you share, the icon becomes a red pill. It shows a breathing red dot, the word **LIVE**, and an eye with the number of viewers.
 
 ### Pause and stop
 
-- Click the button while you share to open the status panel. It shows the picture size, frame rate, kbit/s, the number of viewers, and the encoder in use.
-- **Pause** stops the picture. The button turns amber and the chip shows PAUSED. Viewers see "Paused". Click **Resume** to continue.
+- Click the pill while you share to open the status panel. It shows the picture size, frame rate, kbit/s, the number of viewers, and the encoder in use.
+- **Pause** stops the picture. The pill turns amber and reads **Paused**. Viewers see "Paused". Click **Resume** to continue.
 - **Stop sharing** in the status panel, the tray menu, or the share hotkey ends the share.
 - The share also ends if the window you share is closed.
 
-The share hotkey is not set by default. You can set it in Settings, under **Screen share**. It works like this:
+The share hotkey is not set by default. You can set it in **Settings → Shortcuts**. It works like this:
 
 1. If you are sharing, it stops the share.
 2. Otherwise, if you chose a source since SquadVoice started and that source still exists, it starts sharing that source.
@@ -185,7 +191,7 @@ The share hotkey is not set by default. You can set it in Settings, under **Scre
 ### Privacy indicators
 
 - Nothing starts on its own. A share starts only when you click **Start sharing** or press the hotkey.
-- While you share, the button is red with a LIVE dot, and the tray tooltip ends with "Sharing screen".
+- While you share, the header shows the red LIVE pill, and the tray tooltip ends with "Sharing screen".
 - Windows draws a yellow border around the window or monitor you share. SquadVoice leaves it on on purpose, so you always see what is being shared.
 - SquadVoice's own windows are not part of the share.
 - SquadVoice does not save the source you chose when it closes.
@@ -222,7 +228,7 @@ The viewer window has these controls:
 
 ### Host settings
 
-These settings appear in Settings, under **Screen share**, when you host a room.
+These settings appear under **Settings → Screen → As the host**, when you host a room.
 
 - **Who can share**: **Everyone** (default), **Only me**, or **Nobody**. Changing it to **Only me** or **Nobody** ends the shares of other people at once.
 - **Upload limit for video (Mbit/s)**: **Auto** (default, no fixed limit), 3, 6, 10, or 20. This limits the total video your PC sends for all viewers together. With a 10 Mbit/s limit and four viewers, each viewer gets at most 2.5 Mbit/s.

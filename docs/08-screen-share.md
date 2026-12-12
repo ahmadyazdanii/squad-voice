@@ -488,9 +488,9 @@ The UI is in Gio. It is designed to stay out of the way.
 
 | Place | Behaviour |
 |-------|-----------|
-| Share button | A round screen button at the left end of the status line, below the mute and deafen row. Grey when idle. Red with a LIVE dot when sharing, amber when paused. Dimmed when the host does not support sharing or the user is not allowed; clicking it shows the reason in a short message |
-| Picker panel | Opens in the main window as an overlay sheet titled "Share your screen". Tabs for Windows and Screens. A list of sources, a quality choice (Auto, Low, Medium, High), a "Show cursor" option, and a "Start sharing" button |
-| Status panel | Shown when the share button is pressed while sharing. Titled "Sharing your screen". Shows the source, resolution, fps, kbps, viewers, and encoder, and buttons for Pause (Resume while paused) and Stop sharing |
+| Share control | An icon button in the room header, just left of the settings gear. Idle, it is a muted screen icon. While sharing it becomes a pill: a breathing red dot, the word `LIVE`, and an eye with the viewer count. It turns amber and reads "Paused" when paused. Dimmed when the host does not support sharing or the user is not allowed; clicking it shows the reason in a short message. Clicking the pill opens the status panel |
+| Picker panel | Opens in the main window as an overlay sheet titled "Share your screen". Tabs for Windows and Screens. A 2-column grid of cards, each with a preview of a window or screen. A window with no preview shows its program icon. Previews are made locally only while the picker is open; they are never saved or sent. A quality choice (Auto, Low, Medium, High), a "Show cursor" option, and a "Start sharing" button |
+| Status panel | Shown when the share pill is clicked while sharing. Titled "Sharing your screen". Shows the source, resolution, fps, kbps, viewers, and encoder, and buttons for Pause (Resume while paused) and Stop sharing |
 | Roster | A `LIVE` chip next to a sharer. It shows `PAUSED` when paused. For other users, clicking the chip starts or stops watching; a filled chip means you are watching. A small eye icon marks users who are watching a share |
 | Viewer window | A separate window for each watched sharer, titled "<name> — screen". Resizable. The picture is letterboxed. Moving the mouse or pressing a key shows a top bar with the name, picture information (resolution, fps, kbps), and buttons for fullscreen and close. The top bar hides after 2 s without activity. Double-click or F11 toggles fullscreen. Esc leaves fullscreen |
 | Viewer states | "Waiting for picture…", "Paused", and "Stopped sharing" are shown in the centre of the window. "Poor connection" is a badge at the bottom, shown when no new picture arrives for 2 s, a keyframe is awaited for more than 1 s, or loss that repair could not fix goes on for several seconds. It appears after the condition held 1.5 s and goes away after it was clear for 2 s. The window closes 3 s after Stopped sharing |
@@ -515,8 +515,10 @@ Unknown values are clamped to the defaults. Old config files load without change
 
 ### Settings screen
 
-- A collapsed "Screen share" section holds the quality select, the cursor option, and the share hotkey.
-- The host also sees "Who can share" (labels Everyone, Only me, and Nobody, for the values `everyone`, `host`, and `nobody`) and "Upload limit for video (Mbit/s)". The upload limit choices are Auto, 3, 6, 10, and 20 Mbit/s.
+- Settings has six tabs: General, Audio, Voice, Screen, Shortcuts, and Hosting. Ctrl+Tab and Ctrl+Shift+Tab switch tabs; Esc closes Settings.
+- The Screen tab has a "Your screen share" card with the quality choice and the cursor option.
+- The host also sees an "As the host" card on the Screen tab, with "Who can share" (labels Everyone, Only me, and Nobody, for the values `everyone`, `host`, and `nobody`) and "Upload limit for video (Mbit/s)". The upload limit choices are Auto, 3, 6, 10, and 20 Mbit/s.
+- The share hotkey is on the Shortcuts tab.
 
 ### Share hotkey
 

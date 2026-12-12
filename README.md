@@ -34,7 +34,7 @@
 - One portable `.exe`. No installation and no administrator rights needed.
 - Host from your own PC, for up to 16 people.
 - Low overhead for games: pure Go, native UI, and the screen redraws only when something changes.
-- Opus CBR at 20, 28 (default) or 40 kbps, selectable in Settings, with a jitter buffer and loss recovery.
+- Opus CBR at 20, 28 (default) or 40 kbps, selectable in **Settings → Voice**, with a jitter buffer and loss recovery.
 - Voice activation or push-to-talk.
 - Global hotkeys. Defaults: `Ctrl+Shift+M` mute, `Ctrl+Shift+D` deafen, `Mouse4` push-to-talk.
 - Per-user volume and local mute.
