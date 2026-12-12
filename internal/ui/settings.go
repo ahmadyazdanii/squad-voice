@@ -86,6 +86,11 @@ type settingsState struct {
 	shareSound  widget.Bool
 	sharePolicy [len(sharePolicies)]widget.Clickable
 	shareLimit  [8]widget.Clickable // one per config.ShareUploadLimits entry
+
+	// Music section of the General page.
+	musicDuck   widget.Bool
+	musicQual   [len(musicQualities)]widget.Clickable
+	musicPolicy [len(sharePolicies)]widget.Clickable
 }
 
 func (a *App) openSettings() {
@@ -212,7 +217,7 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 	case tabHosting:
 		items = append(items, a.hostingPage()...)
 	default:
-		items = append(items, a.generalPage(snap)...)
+		items = append(items, a.generalPage(snap, s)...)
 	}
 	items = append(items, func(gtx C) D { return layout.Spacer{Height: 12}.Layout(gtx) })
 
@@ -357,10 +362,11 @@ func (a *App) card(title, desc string, body W) W {
 	}
 }
 
-func (a *App) generalPage(snap engine.Snapshot) []W {
+func (a *App) generalPage(snap engine.Snapshot, s config.Settings) []W {
 	st := &a.settings
 	return []W{
 		a.card("Data usage", "", func(gtx C) D { return a.dataUsage(gtx, snap) }),
+		a.card("Music", "Play an app's sound to the room from the music button at the top of the room.", func(gtx C) D { return a.musicSettings(gtx, snap, s) }),
 		a.card("Window", "", a.toggleRow("Keep running in the tray when closed", "Closing the window keeps you in the room. Quit from the tray icon.", &st.tray)),
 		a.card("Sounds", "", a.toggleRow("Notification sounds", "Join, leave, mute and join-request sounds.", &st.sound)),
 		func(gtx C) D {
@@ -508,6 +514,7 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 		st.shareCursor.Value = s.ShareCursor
 		st.shareHide.Value = s.ShareHideApp
 		st.shareSound.Value = s.ShareAudio
+		st.musicDuck.Value = s.MusicDucking
 	}
 	for i := range st.shareQual {
 		if st.shareQual[i].Clicked(gtx) {
@@ -537,6 +544,21 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 	for i := range st.sharePolicy {
 		if st.sharePolicy[i].Clicked(gtx) && snap.Host != nil {
 			a.be.SetSharePolicy(sharePolicies[i].value)
+		}
+	}
+	if st.musicDuck.Update(gtx) {
+		a.be.SetMusicDucking(st.musicDuck.Value)
+	} else {
+		st.musicDuck.Value = s.MusicDucking
+	}
+	for i := range st.musicQual {
+		if st.musicQual[i].Clicked(gtx) {
+			a.be.SetMusicQuality(musicQualities[i].value)
+		}
+	}
+	for i := range st.musicPolicy {
+		if st.musicPolicy[i].Clicked(gtx) && snap.Host != nil {
+			a.be.SetMusicPolicy(sharePolicies[i].value)
 		}
 	}
 	for i := range config.ShareUploadLimits {

@@ -163,6 +163,8 @@ func (a *application) command(id int) {
 		a.eng.Leave()
 	case tray.CmdStopShare:
 		a.eng.StopShare()
+	case tray.CmdStopMusic:
+		a.eng.StopMusic()
 	case tray.CmdQuit:
 		a.quit()
 	}
@@ -247,6 +249,7 @@ func (a *application) onChange() {
 		// debounces them before it touches the icon.
 		Talking: inRoom && s.Talking,
 		People:  len(s.Users), Sharing: inRoom && s.MyShare.Active,
+		PlayingMusic: inRoom && s.Music.MyMusic(),
 	})
 
 	hidden := !a.gui.WindowOpen()

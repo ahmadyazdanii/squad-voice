@@ -24,6 +24,7 @@ const (
 	sheetNone sheetKind = iota
 	sheetPicker
 	sheetStatus
+	sheetMusic
 )
 
 // shareQualities are the picker's quality choices, in button order.
@@ -308,6 +309,9 @@ func (a *App) layoutShareSheet(gtx C, snap engine.Snapshot, s config.Settings) D
 				return outlined(gtx, colPanel, colLine, 16, 16, func(gtx C) D {
 					if sh.sheet == sheetStatus {
 						return a.statusSheet(gtx, snap)
+					}
+					if sh.sheet == sheetMusic {
+						return a.musicSheet(gtx, snap, s, max.Y)
 					}
 					return a.pickerSheet(gtx, snap, s, max.Y)
 				})

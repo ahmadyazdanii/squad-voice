@@ -46,6 +46,8 @@ type fakeBackend struct {
 	// Picker previews by source id; a missing one fails.
 	thumbs, icons map[string]*image.RGBA
 
+	music musicFake
+
 	// Share sound of the watched sharers.
 	audio   engine.ShareAudioView
 	volSet  []int
@@ -329,7 +331,8 @@ func scenarios() []scenario {
 	circle("16-circle-quiet-below-gate", false, func(s *engine.Snapshot) { s.MicLevelDB = -48 }, 0.2, 0.12)
 	add("10-connecting", 340, 480, newShotApp(&fakeBackend{snap: engine.Snapshot{Phase: engine.PhaseConnecting}}))
 	out = append(out, settingsScenarios()...)
-	return append(out, shareScenarios()...)
+	out = append(out, shareScenarios()...)
+	return append(out, musicScenarios()...)
 }
 
 // TestLayoutAllScreens lays out every screen without a GPU, to catch panics

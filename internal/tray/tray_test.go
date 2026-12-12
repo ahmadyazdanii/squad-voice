@@ -115,3 +115,24 @@ func TestTooltipLength(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMenuAndTooltipWhilePlayingMusic(t *testing.T) {
+	got := texts(BuildMenu(State{InRoom: true, PlayingMusic: true}))
+	want := []string{"Open SquadVoice", "-", "Mute", "Deafen", "Leave room", "Stop music", "-", "Quit"}
+	if !eq(got, want) {
+		t.Fatalf("%v", got)
+	}
+	if got := texts(BuildMenu(State{PlayingMusic: true})); !eq(got, []string{"Open SquadVoice", "-", "Quit"}) {
+		t.Fatalf("outside a room: %v", got)
+	}
+	if got := Tooltip(State{InRoom: true, People: 2, PlayingMusic: true}); got != "SquadVoice - In a room - 2 people - Playing music" {
+		t.Fatalf("%q", got)
+	}
+	if got := Tooltip(State{InRoom: true, People: 2, Sharing: true, PlayingMusic: true, Talking: true}); got != "SquadVoice - In a room - 2 people - Talking - Sharing screen - Playing music" {
+		t.Fatalf("%q", got)
+	}
+	s := State{InRoom: true, People: 100, Muted: true, Deafened: true, ServerMuted: true, Sharing: true, PlayingMusic: true}
+	if got := Tooltip(s); len(got) > maxTooltip {
+		t.Fatalf("%d chars: %q", len(got), got)
+	}
+}

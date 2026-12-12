@@ -81,12 +81,21 @@ func (a *App) layoutRoom(gtx C, snap engine.Snapshot, s config.Settings) D {
 	if !snap.Hosting {
 		r.tab = 0
 	}
+	// With the host tabs a narrow header has no room for a third icon: the music
+	// action then moves into the room list (see musicRow).
+	a.music.tight = snap.Hosting && gtx.Constraints.Max.X < gtx.Dp(400)
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D { return a.roomHeader(gtx, snap) }),
 		layout.Flexed(1, func(gtx C) D {
 			var items []W
 			items = append(items, a.roomNotices(snap)...)
+			if r.tab == 0 || !snap.Hosting {
+				items = append(items, a.botCard(snap)...)
+				if a.music.tight {
+					items = append(items, a.musicRow(snap)...)
+				}
+			}
 			if snap.Host != nil {
 				items = append(items, a.requestCards(gtx, snap)...)
 			}
@@ -165,6 +174,9 @@ func (a *App) roomHeader(gtx C, snap engine.Snapshot) D {
 				return a.tabBody(mg, "Voice", false, 0, pad).Size.X + a.tabBody(mg, "Host", false, pend, pad).Size.X + 2*gtx.Dp(3)
 			}
 			gap, gear := gtx.Dp(6), gtx.Dp(40)
+			if !a.music.tight {
+				gear += gtx.Dp(40) // the music action
+			}
 			budget := shareBudget(gtx.Constraints.Max.X, titleMin, tabsW(tabPad), gap, gear)
 			if a.share.ctl.cur > 0 || a.share.ctl.to > 0 {
 				cw := a.pillWidth(gtx, a.share.pill, 0)
@@ -197,6 +209,12 @@ func (a *App) roomHeader(gtx C, snap engine.Snapshot) D {
 			}),
 			layout.Rigid(spx(6).Layout),
 			layout.Rigid(func(gtx C) D { return a.shareControl(gtx, snap) }),
+			layout.Rigid(func(gtx C) D {
+				if a.music.tight {
+					return D{}
+				}
+				return a.musicControl(gtx, snap)
+			}),
 			layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &r.set, icSettings, colSub, 40) }),
 		)
 	})
@@ -252,6 +270,9 @@ func (a *App) roomNotices(snap engine.Snapshot) []W {
 	}
 	if snap.MyShare.EndReason != "" && !snap.MyShare.Active {
 		items = append(items, a.shareEndBanner(snap))
+	}
+	if snap.Music.EndReason != "" && !snap.Music.Active {
+		items = append(items, a.musicEndBanner(snap))
 	}
 	if e := a.cfg.SaveError(); e != "" {
 		add(icError, colBad, "Settings could not be saved. "+e)

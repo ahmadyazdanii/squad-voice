@@ -16,6 +16,7 @@ const (
 	CmdLeave
 	CmdStopShare
 	CmdQuit
+	CmdStopMusic
 )
 
 // Commands that other processes (or tests) can post to the tray window.
@@ -43,6 +44,8 @@ type State struct {
 	People  int
 	// Sharing: this user shares their screen.
 	Sharing bool
+	// PlayingMusic: this user plays an app's sound to the room (music bot).
+	PlayingMusic bool
 }
 
 // Item is one menu entry.
@@ -67,6 +70,9 @@ func BuildMenu(s State) []Item {
 			Item{ID: CmdLeave, Text: "Leave room"})
 		if s.Sharing {
 			items = append(items, Item{ID: CmdStopShare, Text: "Stop sharing"})
+		}
+		if s.PlayingMusic {
+			items = append(items, Item{ID: CmdStopMusic, Text: "Stop music"})
 		}
 	}
 	return append(items, Item{Separator: true}, Item{ID: CmdQuit, Text: "Quit"})
@@ -116,6 +122,9 @@ func tooltip(s State) string {
 	}
 	if s.Sharing {
 		t += " - Sharing screen"
+	}
+	if s.PlayingMusic {
+		t += " - Playing music"
 	}
 	return t
 }

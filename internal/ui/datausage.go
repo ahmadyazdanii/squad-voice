@@ -40,14 +40,16 @@ type dataRow struct {
 	emphasis, dimmed bool
 }
 
-// dataRows is the table of a data view: voice, screen share, total. The
-// screen share row is dimmed, and shows dashes, until some video was sent or
-// received.
+// dataRows is the table of a data view: voice, screen share, music, total. The
+// screen share and music rows are dimmed, and show dashes, until some video or
+// music was sent or received.
 func dataRows(d engine.DataView) []dataRow {
 	return []dataRow{
 		{name: "Voice", upKbps: d.VoiceUpKbps, downKbps: d.VoiceDownKbps, upB: d.VoiceUpBytes, downB: d.VoiceDownBytes},
 		{name: "Screen share", upKbps: d.VideoUpKbps, downKbps: d.VideoDownKbps, upB: d.VideoUpBytes, downB: d.VideoDownBytes,
 			dimmed: d.VideoUpBytes == 0 && d.VideoDownBytes == 0},
+		{name: "Music", upKbps: d.MusicUpKbps, downKbps: d.MusicDownKbps, upB: d.MusicUpBytes, downB: d.MusicDownBytes,
+			dimmed: d.MusicUpBytes == 0 && d.MusicDownBytes == 0},
 		{name: "Total", upKbps: d.UpKbps, downKbps: d.DownKbps, upB: d.UpBytes, downB: d.DownBytes, emphasis: true},
 	}
 }
@@ -126,7 +128,7 @@ func (a *App) dataUsage(gtx C, snap engine.Snapshot) D {
 			return D{}
 		}
 		return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D {
-			return a.label(gtx, "As the host you also relay everyone's voice and screen to the others.", 12, colDim)
+			return a.label(gtx, "As the host you also relay everyone's voice, screen and music to the others.", 12, colDim)
 		})
 	}))
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)

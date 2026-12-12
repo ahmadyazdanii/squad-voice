@@ -188,9 +188,9 @@ func (a *App) animate() {
 			select {
 			case <-a.quit:
 				return
-			case <-time.After(pollInterval(frame, a.pulseMov.Load() || a.liveAnim.Load())):
+			case <-time.After(pollInterval(frame, a.pulseMov.Load() || a.liveAnim.Load() || a.eqAnim.Load())):
 			}
-			if sig := a.be.Activity(); sig != last || a.pulseMov.Load() || a.liveAnim.Load() {
+			if sig := a.be.Activity(); sig != last || a.pulseMov.Load() || a.liveAnim.Load() || a.eqAnim.Load() {
 				last = sig
 				a.invalidate()
 			}
