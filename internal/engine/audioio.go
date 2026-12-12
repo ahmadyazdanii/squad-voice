@@ -159,7 +159,7 @@ func (e *Engine) onCapture(frame []float32) {
 		c.talking = false
 		c.histN = 0
 		c.chain.Gate.Reset()
-		e.selfTalking.Store(false)
+		e.setTalking(false)
 		return
 	}
 
@@ -190,12 +190,12 @@ func (e *Engine) onCapture(frame []float32) {
 		}
 		c.talking = false
 		c.chain.Gate.Reset()
-		e.selfTalking.Store(micTest && send)
+		e.setTalking(micTest && send)
 		return
 	}
 	if !send {
 		c.talking = false
-		e.selfTalking.Store(false)
+		e.setTalking(false)
 		return
 	}
 	if !c.talking {
@@ -224,7 +224,7 @@ func (e *Engine) onCapture(frame []float32) {
 	if last {
 		c.talking = false
 	}
-	e.selfTalking.Store(true)
+	e.setTalking(true)
 }
 
 // sendLast ends an open talkspurt with a silent frame carrying the last flag.

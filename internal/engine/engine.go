@@ -1004,7 +1004,7 @@ func (e *Engine) updateAudio() {
 	}
 	e.capture, e.render = nil, nil
 	e.audioOn = false
-	e.selfTalking.Store(false)
+	e.setTalking(false)
 	e.levelBits.Store(f64bits(dsp.FloorDB))
 	e.peakBits.Store(f64bits(dsp.FloorDB))
 	e.stMu.Lock()
@@ -1127,4 +1127,13 @@ func fecLoss(roster []proto.RosterEntry, self, ownUplink int) int {
 		}
 	}
 	return worst
+}
+
+// setTalking records whether this user's voice is being sent. A change wakes
+// the listeners (the tray icon shows it), coalesced like every notification;
+// repeated stores of the same value cost one atomic swap.
+func (e *Engine) setTalking(v bool) {
+	if e.selfTalking.Swap(v) != v {
+		e.notify()
+	}
 }
