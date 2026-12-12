@@ -334,7 +334,7 @@ func TestSnapshotLinkFigures(t *testing.T) {
 // total, so voice is never negative.
 func TestNewDataView(t *testing.T) {
 	r := udpsock.Rates{Up: 3000, Down: 250, VideoUp: 2900, VideoDown: 0}
-	d := newDataView(r, 40_000_000, 2_000_000, 38_000_000, 0)
+	d := newDataView(r, 40_000_000, 2_000_000, 38_000_000, 0, 0, 0)
 	if d.UpKbps != 3000 || d.UpBytes != 40_000_000 {
 		t.Fatalf("totals changed meaning: %+v", d)
 	}
@@ -345,7 +345,7 @@ func TestNewDataView(t *testing.T) {
 		t.Fatalf("bytes %+v", d)
 	}
 	// Skewed counters (video read after the total) are clamped.
-	d = newDataView(udpsock.Rates{Up: 100, VideoUp: 130}, 1000, 0, 1200, 5)
+	d = newDataView(udpsock.Rates{Up: 100, VideoUp: 130}, 1000, 0, 1200, 5, 0, 0)
 	if d.VoiceUpBytes != 0 || d.VideoUpBytes != 1000 || d.VoiceUpKbps != 0 || d.VideoDownBytes != 0 {
 		t.Fatalf("clamp %+v", d)
 	}

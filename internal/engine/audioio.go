@@ -96,8 +96,11 @@ type renderState struct {
 	// Share sound: the stereo frame of one sharer and the sum of all of them.
 	shTmp    [codec.MusicFrameValues]float32
 	shL, shR [frameSamples]float32
-	cues     cuePlayer
-	lim      *dsp.SoftLimiter
+	// voiceHeard: a remote voice was audible in this frame (set by mixVoice, read
+	// by mixMusic for the ducking).
+	voiceHeard bool
+	cues       cuePlayer
+	lim        *dsp.SoftLimiter
 }
 
 // loopRing is a single-producer single-consumer ring of frames used by the
@@ -256,6 +259,7 @@ func (e *Engine) mixVoice() (deaf bool) {
 	r := &e.ren
 	deaf = e.deaf.Load()
 	clear(r.mix[:])
+	r.voiceHeard = false
 	var now int64
 	for i := range e.remotes {
 		rm := e.remotes[i].Load()
@@ -272,6 +276,7 @@ func (e *Engine) mixVoice() (deaf bool) {
 		if deaf || rm.muted.Load() {
 			continue
 		}
+		r.voiceHeard = true
 		g := math.Float32frombits(rm.gain.Load())
 		for j, v := range r.tmp {
 			r.mix[j] += v * g
@@ -299,6 +304,9 @@ func (e *Engine) onRender(out []float32) {
 	}
 	deaf := e.mixVoice()
 	sound := e.mixShare(deaf)
+	if e.mixMusic(deaf) {
+		sound = true
+	}
 	if deaf {
 		r.cues = cuePlayer{}
 		clear(out)
@@ -332,6 +340,9 @@ func (e *Engine) onRenderStereo(l, rt []float32) {
 	}
 	deaf := e.mixVoice()
 	sound := e.mixShare(deaf)
+	if e.mixMusic(deaf) {
+		sound = true
+	}
 	if deaf {
 		r.cues = cuePlayer{}
 		clear(l)
