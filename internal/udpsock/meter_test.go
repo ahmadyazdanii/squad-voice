@@ -105,3 +105,57 @@ func BenchmarkMeterSent(b *testing.B) {
 		m.Sent(a, 100)
 	}
 }
+
+// Video bytes are a part of the totals: marked after Sent or Received, never
+// on loopback, and their rate is smoothed like the totals.
+func TestVideoPart(t *testing.T) {
+	var m Meter
+	a := netip.MustParseAddr("198.51.100.4")
+	m.Sent(a, 100)
+	m.Sent(a, 1000)
+	m.VideoSent(a, 1000)
+	m.Received(a, 500)
+	m.VideoReceived(a, 500)
+	if u, d := m.Totals(); u != 128+1028 || d != 528 {
+		t.Fatalf("totals %d/%d", u, d)
+	}
+	if u, d := m.VideoTotals(); u != 1028 || d != 528 {
+		t.Fatalf("video totals %d/%d", u, d)
+	}
+	lo := netip.MustParseAddr("127.0.0.1")
+	m.Sent(lo, 1000)
+	m.VideoSent(lo, 1000)
+	m.Received(lo, 1000)
+	m.VideoReceived(lo, 1000)
+	if u, d := m.VideoTotals(); u != 1028 || d != 528 {
+		t.Fatalf("loopback video counted: %d/%d", u, d)
+	}
+	var nilm *Meter
+	nilm.VideoSent(a, 1)
+	nilm.VideoReceived(a, 1)
+	if u, d := nilm.VideoTotals(); u != 0 || d != 0 {
+		t.Fatal("nil meter counted video")
+	}
+
+	// 25 video packets and 50 voice packets per second.
+	var r Meter
+	t0 := time.Unix(1000, 0)
+	r.AllRates(t0)
+	var got Rates
+	for i := 1; i <= 12; i++ {
+		for j := 0; j < 12+i&1; j++ {
+			r.Sent(a, 100) // voice
+		}
+		for j := 0; j < 6+i&1; j++ {
+			r.Sent(a, 1172)
+			r.VideoSent(a, 1172)
+		}
+		got = r.AllRates(t0.Add(time.Duration(i) * 250 * time.Millisecond))
+	}
+	if got.VideoUp < 200 || got.VideoUp > got.Up || got.Up-got.VideoUp < 20 {
+		t.Fatalf("rates %+v", got)
+	}
+	if got.VideoDown != 0 {
+		t.Fatalf("video down %v", got.VideoDown)
+	}
+}

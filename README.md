@@ -34,7 +34,7 @@
 - One portable `.exe`. No installation and no administrator rights needed.
 - Host from your own PC, for up to 16 people.
 - Low overhead for games: pure Go, native UI, and the screen redraws only when something changes.
-- Opus CBR at 20, 28 (default) or 40 kbps, selectable in Settings, with a jitter buffer and loss recovery.
+- Opus CBR at 20, 28 (default) or 40 kbps, selectable in **Settings → Voice**, with a jitter buffer and loss recovery.
 - Voice activation or push-to-talk.
 - Global hotkeys. Defaults: `Ctrl+Shift+M` mute, `Ctrl+Shift+D` deafen, `Mouse4` push-to-talk.
 - Per-user volume and local mute.
@@ -43,7 +43,8 @@
 - Host controls: mute, kick, and lock the room.
 - Runs in the system tray. Closing the window keeps SquadVoice running; right-click the tray icon and choose **Quit** to exit.
 - Automatic reconnect.
-- Voice only. There is no text chat.
+- Screen sharing, as a secondary feature: share one window or monitor with the room. Viewers opt in. Up to two shares at once. Game and system audio are not shared. The host needs SquadVoice 1.2 or newer. Windows only.
+- There is no text chat.
 
 ## Quick start
 
@@ -94,7 +95,7 @@ The executable is not code-signed, so Windows SmartScreen may warn you on first 
 
 Known limits:
 
-- **The host can access all audio.** Encryption is hop-by-hop, not end-to-end, because the host relays the voice.
+- **The host can access all audio and shared screens.** Encryption is hop-by-hop, not end-to-end, because the host relays the voice and any screen share.
 - **Participants see the host's IP address**, which is included in the invite.
 - **Metadata is visible.** Encryption hides content, not who talks and when.
 - **Use headphones.** Echo cancellation is not included.
@@ -132,6 +133,7 @@ All documentation is in [docs/](docs/):
 - [05-user-guide.md](docs/05-user-guide.md): hosting, joining, hotkeys, settings, troubleshooting
 - [06-development.md](docs/06-development.md): build, test, conventions, releasing
 - [07-security.md](docs/07-security.md): threat model, cryptography, known limits
+- [08-screen-share.md](docs/08-screen-share.md): screen sharing design, quality control, relay, and UI
 
 ## Contributing
 

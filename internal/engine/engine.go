@@ -26,6 +26,7 @@ import (
 	"squadvoice/internal/members"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/server"
+	"squadvoice/internal/share"
 	"squadvoice/internal/udpsock"
 )
 
@@ -64,6 +65,17 @@ type Options struct {
 	// VoiceTap, if set, sees every relayed voice packet before it is queued.
 	VoiceTap       func(user uint8, seq uint16, flags byte, opusBytes int)
 	DisableHotkeys bool
+
+	// Screen sharing. ShareBackend replaces the real capture (tests use
+	// share.SyntheticBackend); NewEncoder and NewDecoder replace Media
+	// Foundation; VideoDropOut and VideoDropIn, if set, are asked for every
+	// video packet this client sends or receives and drop it when they return
+	// true (loss injection in tests).
+	ShareBackend share.Backend
+	NewEncoder   share.NewEncoder
+	NewDecoder   share.NewDecoder
+	VideoDropOut func() bool
+	VideoDropIn  func() bool
 }
 
 // Errors returned to the UI.
@@ -143,6 +155,8 @@ type Engine struct {
 	cap         captureState
 	ren         renderState
 
+	sh shareState
+
 	rmu     sync.Mutex
 	remotes [256]atomic.Pointer[remote]
 	nRemote int
@@ -164,6 +178,7 @@ func New(opt Options) (*Engine, error) {
 	}
 	e := &Engine{opt: opt, cfg: opt.Config, log: opt.Logger, fac: opt.Audio,
 		changed: make(chan struct{}, 1)}
+	e.sh.co.init()
 	if e.fac == nil {
 		e.fac = wasapiFactory{}
 	}
@@ -225,6 +240,7 @@ func (e *Engine) bindings() [hotkey.NumActions]hotkey.Binding {
 	s := e.cfg.Get()
 	return [hotkey.NumActions]hotkey.Binding{
 		hotkey.ActionPTT: s.Hotkeys.PTT, hotkey.ActionMute: s.Hotkeys.Mute, hotkey.ActionDeafen: s.Hotkeys.Deafen,
+		hotkey.ActionShare: s.Hotkeys.Share,
 	}
 }
 
@@ -260,6 +276,7 @@ func (e *Engine) ApplyConfig() {
 	if e.hk != nil {
 		e.hk.SetBindings(e.bindings())
 	}
+	e.applyShareHost()
 	e.audioMu.Lock()
 	if e.audioOn {
 		if e.capture != nil && e.lastCfgDev[0] != s.InputDevice {
@@ -285,6 +302,10 @@ func (e *Engine) onHotkey(ev hotkey.Event) {
 	case hotkey.ActionDeafen:
 		if ev.Down {
 			e.SetDeafened(!e.deaf.Load())
+		}
+	case hotkey.ActionShare:
+		if ev.Down {
+			go e.onShareHotkey() // starting a capture takes a while
 		}
 	}
 }
@@ -333,7 +354,9 @@ func (e *Engine) newSession(key proto.Keypair, rooms *client.RoomStore, m *udpso
 		Key: key, Name: e.userName(), Rooms: rooms, Timings: e.opt.ClientTimings,
 		Bind4: e.opt.ClientBind4, Logger: e.log,
 		OnVoice: e.onVoice, Meter: m,
+		OnVideo: e.onVideo, OnSharerFeedback: e.onSharerFeedback,
 	}
+	cc.OnCaps = func(c proto.Caps) { e.onCaps(s, c) }
 	cc.OnChange = func() { e.onClientChange(s) }
 	s = client.New(cc)
 	return s
@@ -374,6 +397,7 @@ func (e *Engine) Host() error {
 		Listen4:  fmt.Sprintf("0.0.0.0:%d", st.Port),
 		NAT:      server.NATConfig{ManualAddr: st.PublicAddr},
 		OnChange: e.onServerChange, Logger: e.log, Meter: m,
+		SharePolicy: policyOf(st.SharePolicy), ShareUploadLimitKbps: st.ShareUploadLimitKbps,
 	}
 	if e.opt.ServerHook != nil {
 		e.opt.ServerHook(&sc)
@@ -542,6 +566,8 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 	e.selfID.Store(-1)
 	e.mu.Unlock()
 
+	// Stop sharing and watching first, while the session can still say so.
+	e.shutdownShare()
 	// Close sends Bye; the server stops last so it can tell the others.
 	sess.Close()
 	if srv != nil {
@@ -628,6 +654,10 @@ func (e *Engine) onClientChange(s *client.Session) {
 
 	if st.State == client.StateConnected {
 		e.reconcileRemotes(s, st.Roster, self, hostKey)
+		e.syncViewers(st.Roster)
+	}
+	if e.shareConnState(st.State == client.StateConnected) {
+		e.shareReconnected()
 	}
 	for _, c := range cues {
 		e.PlayCue(c)

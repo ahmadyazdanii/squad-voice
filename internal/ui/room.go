@@ -26,6 +26,8 @@ type userRow struct {
 	vol          widget.Float
 	mute         widget.Clickable
 	smute        widget.Clickable
+	watch        widget.Clickable
+	stopShare    widget.Clickable
 	kick         widget.Clickable
 	confirm      bool
 	confirmUntil time.Time
@@ -136,49 +138,93 @@ func (a *App) roomHeader(gtx C, snap engine.Snapshot) D {
 		status += " · " + strconvI(snap.Self.PingMs) + " ms"
 	}
 	return layout.Inset{Left: pagePad, Right: pagePad, Top: 14, Bottom: 8}.Layout(gtx, func(gtx C) D {
+		pend := 0
+		tabPad := unit.Dp(14)
+		if snap.Hosting {
+			pend = len(snap.Host.Pending)
+			if gtx.Constraints.Max.X < gtx.Dp(400) { // the tabs give room to the share pill
+				tabPad = 11
+			}
+		}
+		a.share.budget = 0
+		if snap.Hosting {
+			// Keep about 8 characters of the title visible: give the share pill
+			// what is left, and tighten the tabs if even its compact form misses.
+			tp := []rune(title)
+			if len(tp) > 8 {
+				tp = append(tp[:8], '…')
+			}
+			mg := gtx
+			mg.Constraints = layout.Constraints{Max: image.Pt(gtx.Constraints.Max.X, gtx.Dp(60))}
+			rec := op.Record(gtx.Ops)
+			titleMin := a.label(mg, string(tp), 19, colText, bold, oneLine).Size.X + gtx.Dp(6) // slack for the ellipsis fit
+			rec.Stop()
+			tabsW := func(pad unit.Dp) int {
+				rec := op.Record(gtx.Ops)
+				defer rec.Stop()
+				return a.tabBody(mg, "Voice", false, 0, pad).Size.X + a.tabBody(mg, "Host", false, pend, pad).Size.X + 2*gtx.Dp(3)
+			}
+			gap, gear := gtx.Dp(6), gtx.Dp(40)
+			budget := shareBudget(gtx.Constraints.Max.X, titleMin, tabsW(tabPad), gap, gear)
+			if a.share.ctl.cur > 0 || a.share.ctl.to > 0 {
+				cw := a.pillWidth(gtx, a.share.pill, 0)
+				for _, pad := range []unit.Dp{8, 6} {
+					if tabPad > pad && cw > budget {
+						tabPad = pad
+						budget = shareBudget(gtx.Constraints.Max.X, titleMin, tabsW(tabPad), gap, gear)
+					}
+				}
+			}
+			a.share.budget = budget
+		}
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx C) D {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx C) D { return a.label(gtx, title, 19, colText, bold, oneLine) }),
-					layout.Rigid(func(gtx C) D { return a.sub(gtx, status) }),
+					layout.Rigid(func(gtx C) D { return a.label(gtx, status, 12.5, colSub, oneLine) }),
 				)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if !snap.Hosting {
 					return D{}
 				}
-				pend := len(snap.Host.Pending)
 				return panel(gtx, colPanel, 10, 3, func(gtx C) D {
 					return layout.Flex{}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return a.tab(gtx, &r.tabs[0], "Voice", r.tab == 0, 0) }),
-						layout.Rigid(func(gtx C) D { return a.tab(gtx, &r.tabs[1], "Host", r.tab == 1, pend) }),
+						layout.Rigid(func(gtx C) D { return a.tab(gtx, &r.tabs[0], "Voice", r.tab == 0, 0, tabPad) }),
+						layout.Rigid(func(gtx C) D { return a.tab(gtx, &r.tabs[1], "Host", r.tab == 1, pend, tabPad) }),
 					)
 				})
 			}),
 			layout.Rigid(spx(6).Layout),
+			layout.Rigid(func(gtx C) D { return a.shareControl(gtx, snap) }),
 			layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &r.set, icSettings, colSub, 40) }),
 		)
 	})
 }
 
-func (a *App) tab(gtx C, c *widget.Clickable, txt string, on bool, badge int) D {
+// tabBody lays out one header tab (text and badge) with horizontal padding pad.
+func (a *App) tabBody(gtx C, txt string, on bool, badge int, pad unit.Dp) D {
+	return layout.Inset{Left: pad, Right: pad, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
+		col := colSub
+		if on {
+			col = colText
+		}
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx C) D { return a.label(gtx, txt, 13.5, col, bold, oneLine) }),
+			layout.Rigid(func(gtx C) D {
+				if badge == 0 {
+					return D{}
+				}
+				return layout.Inset{Left: 6}.Layout(gtx, func(gtx C) D { return a.chip(gtx, strconvI(badge), rgb(0x1a1204), colWarn) })
+			}),
+		)
+	})
+}
+
+func (a *App) tab(gtx C, c *widget.Clickable, txt string, on bool, badge int, pad unit.Dp) D {
 	return c.Layout(gtx, func(gtx C) D {
 		m := op.Record(gtx.Ops)
-		dims := layout.Inset{Left: 14, Right: 14, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
-			col := colSub
-			if on {
-				col = colText
-			}
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return a.label(gtx, txt, 13.5, col, bold, oneLine) }),
-				layout.Rigid(func(gtx C) D {
-					if badge == 0 {
-						return D{}
-					}
-					return layout.Inset{Left: 6}.Layout(gtx, func(gtx C) D { return a.chip(gtx, strconvI(badge), rgb(0x1a1204), colWarn) })
-				}),
-			)
-		})
+		dims := a.tabBody(gtx, txt, on, badge, pad)
 		call := m.Stop()
 		if on {
 			rrect(gtx, dims.Size, gtx.Dp(8), colPanel2)
@@ -203,6 +249,9 @@ func (a *App) roomNotices(snap engine.Snapshot) []W {
 	}
 	if snap.Self.ServerMuted {
 		add(icBlock, colWarn, "The host has muted you.")
+	}
+	if snap.MyShare.EndReason != "" && !snap.MyShare.Active {
+		items = append(items, a.shareEndBanner(snap))
 	}
 	if e := a.cfg.SaveError(); e != "" {
 		add(icError, colBad, "Settings could not be saved. "+e)
@@ -308,6 +357,13 @@ func (a *App) userRows(gtx C, snap engine.Snapshot) []W {
 			row = &userRow{}
 			r.users[u.ID] = row
 		}
+		if u.Self {
+			// Your own roster flags can lag behind the share itself.
+			u.Sharing = u.Sharing || snap.MyShare.Active
+			u.SharePaused = snap.MyShare.Active && snap.MyShare.Paused || (!snap.MyShare.Active && u.SharePaused)
+		} else if row.watch.Clicked(gtx) && u.Sharing {
+			a.toggleWatch(u.ID, u.Name, u.Viewing)
+		}
 		if !u.Self && row.click.Clicked(gtx) {
 			if r.expanded == int(u.ID) {
 				r.expanded = -1
@@ -368,6 +424,9 @@ func (a *App) userControls(gtx C, snap engine.Snapshot, u engine.UserView, row *
 		if row.smute.Clicked(gtx) {
 			a.report(a.be.SetServerMuted(u.ID, !u.ServerMuted))
 		}
+		if row.stopShare.Clicked(gtx) {
+			a.report(a.be.StopUserShare(u.ID))
+		}
 		if row.kick.Clicked(gtx) {
 			if row.confirm && time.Now().Before(row.confirmUntil) {
 				row.confirm = false
@@ -402,6 +461,12 @@ func (a *App) userHeader(gtx C, u engine.UserView, row *userRow, expanded bool) 
 												return layout.Inset{Left: 6}.Layout(gtx, func(gtx C) D { return a.chip(gtx, "YOU", colSub, colPanel2) })
 											}
 											return D{}
+										}),
+										layout.Rigid(func(gtx C) D {
+											if !u.Sharing {
+												return D{}
+											}
+											return layout.Inset{Left: 6}.Layout(gtx, func(gtx C) D { return a.shareChip(gtx, u, &row.watch) })
 										}),
 										layout.Rigid(func(gtx C) D {
 											if u.Host {
@@ -503,6 +568,9 @@ func (a *App) userIcons(gtx C, u engine.UserView) D {
 			})
 		}))
 	}
+	if u.Watching {
+		add(icEye, colSub, false)
+	}
 	if u.ServerMuted {
 		add(icBlock, colWarn, false)
 	}
@@ -560,6 +628,15 @@ func (a *App) userExpanded(gtx C, snap engine.Snapshot, u engine.UserView, row *
 					}))
 				}
 				return layout.Flex{}.Layout(gtx, kids...)
+			}),
+			layout.Rigid(func(gtx C) D {
+				if !snap.Hosting || !u.Sharing {
+					return D{}
+				}
+				return layout.Inset{Top: 8}.Layout(gtx, func(gtx C) D {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return a.buttonIcon(gtx, &row.stopShare, icScreen, "Stop sharing", btnSecondary, 38, true)
+				})
 			}),
 			layout.Rigid(func(gtx C) D {
 				if !snap.Hosting {

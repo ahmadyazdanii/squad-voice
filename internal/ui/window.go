@@ -90,6 +90,7 @@ func (a *App) RunWindow() Result {
 		default:
 			if h, ok := viewHandle(e); ok && h != 0 {
 				a.hwnd.Store(uint64(h))
+				go excludeCapture(h)
 				// SetWindowPos sends messages to the window thread, which may be waiting
 				// for this loop to take an event, so it must not run on this goroutine.
 				go a.restoreRect()
@@ -132,9 +133,13 @@ func (a *App) hub() {
 			return
 		case <-a.be.Changes():
 			a.invalidate()
+			a.viewers.invalidateAll()
+			a.shareHub(a.be.Snapshot())
 			if a.onChange != nil {
 				a.onChange()
 			}
+		case <-a.be.VideoChanges():
+			a.viewers.invalidateAll()
 		}
 	}
 }
@@ -182,9 +187,9 @@ func (a *App) animate() {
 			select {
 			case <-a.quit:
 				return
-			case <-time.After(pollInterval(frame, a.pulseMov.Load())):
+			case <-time.After(pollInterval(frame, a.pulseMov.Load() || a.liveAnim.Load())):
 			}
-			if sig := a.be.Activity(); sig != last || a.pulseMov.Load() {
+			if sig := a.be.Activity(); sig != last || a.pulseMov.Load() || a.liveAnim.Load() {
 				last = sig
 				a.invalidate()
 			}

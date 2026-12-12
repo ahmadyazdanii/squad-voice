@@ -11,6 +11,7 @@ const (
 	CmdMute
 	CmdDeafen
 	CmdLeave
+	CmdStopShare
 	CmdQuit
 )
 
@@ -29,6 +30,8 @@ type State struct {
 	Muted        bool
 	Deafened     bool
 	People       int
+	// Sharing: this user shares their screen.
+	Sharing bool
 }
 
 // Item is one menu entry.
@@ -56,6 +59,9 @@ func BuildMenu(s State) []Item {
 			Item{ID: CmdMute, Text: mute},
 			Item{ID: CmdDeafen, Text: deaf},
 			Item{ID: CmdLeave, Text: "Leave room"})
+		if s.Sharing {
+			items = append(items, Item{ID: CmdStopShare, Text: "Stop sharing"})
+		}
 	}
 	return append(items, Item{Separator: true}, Item{ID: CmdQuit, Text: "Quit"})
 }
@@ -81,6 +87,9 @@ func Tooltip(s State) string {
 		t += " - Deafened"
 	case s.Muted:
 		t += " - Muted"
+	}
+	if s.Sharing {
+		t += " - Sharing screen"
 	}
 	return t
 }

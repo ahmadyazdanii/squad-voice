@@ -96,6 +96,12 @@ type Config struct {
 	Candidates []netip.AddrPort
 	NAT        NATConfig
 
+	// SharePolicy says who may share their screen (default: everyone) and
+	// ShareUploadLimitKbps caps the aggregate relayed video (0: no cap). Both
+	// can be changed while running with SetSharePolicy and SetShareUploadLimit.
+	SharePolicy          SharePolicy
+	ShareUploadLimitKbps int
+
 	Timings Timings
 	// Clock is used for invite expiry and display times (default time.Now).
 	Clock func() time.Time

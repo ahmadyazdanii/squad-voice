@@ -1,11 +1,14 @@
 package ui
 
 import (
+	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,12 +23,28 @@ import (
 	"squadvoice/internal/engine"
 	"squadvoice/internal/invite"
 	"squadvoice/internal/server"
+	"squadvoice/internal/share"
 )
 
 type fakeBackend struct {
 	snap   engine.Snapshot
 	rooms  []client.Room
 	detail bool
+
+	// Screen sharing.
+	mu      sync.Mutex
+	sources []engine.ShareSource
+	frame   *image.RGBA
+	vstats  share.ViewerStats
+	vgen    uint64
+	started []string // "id/quality/cursor"
+	stopped int
+	watched map[uint8]bool
+	vsize   map[uint8]image.Point
+	vcalls  int
+
+	// Picker previews by source id; a missing one fails.
+	thumbs, icons map[string]*image.RGBA
 }
 
 func (f *fakeBackend) Snapshot() engine.Snapshot                       { return f.snap }
@@ -54,6 +73,64 @@ func (f *fakeBackend) Kick(uint8) error                                { return 
 func (f *fakeBackend) SetServerMuted(uint8, bool) error                { return nil }
 func (f *fakeBackend) RemoveMember([32]byte) error                     { return nil }
 func (f *fakeBackend) ApplyConfig()                                    {}
+
+func (f *fakeBackend) ShareSources() ([]engine.ShareSource, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sources, nil
+}
+func (f *fakeBackend) ShareThumbnail(id string, maxW, maxH int) (*image.RGBA, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p, ok := f.thumbs[id]; ok {
+		return p, nil
+	}
+	return nil, errors.New("no preview")
+}
+func (f *fakeBackend) ShareIcon(id string, size int) (*image.RGBA, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p, ok := f.icons[id]; ok {
+		return p, nil
+	}
+	return nil, errors.New("no icon")
+}
+func (f *fakeBackend) StartShare(id, q string, c bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.started = append(f.started, fmt.Sprintf("%s/%s/%v", id, q, c))
+	return nil
+}
+func (f *fakeBackend) StopShare()                        { f.mu.Lock(); f.stopped++; f.mu.Unlock() }
+func (f *fakeBackend) SetSharePaused(bool)               {}
+func (f *fakeBackend) DismissShareEnd()                  {}
+func (f *fakeBackend) StopUserShare(uint8) error         { return nil }
+func (f *fakeBackend) SetSharePolicy(config.SharePolicy) {}
+func (f *fakeBackend) SetShareUploadLimit(int)           {}
+func (f *fakeBackend) VideoChanges() <-chan struct{}     { return nil }
+func (f *fakeBackend) Watch(uid uint8, on bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.watched == nil {
+		f.watched = map[uint8]bool{}
+	}
+	f.watched[uid] = on
+	return nil
+}
+func (f *fakeBackend) SetViewerSize(uid uint8, w, h int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.vsize == nil {
+		f.vsize = map[uint8]image.Point{}
+	}
+	f.vsize[uid] = image.Pt(w, h)
+}
+func (f *fakeBackend) VideoFrame(uint8) (*image.RGBA, share.ViewerStats, uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.vcalls++
+	return f.frame, f.vstats, f.vgen
+}
 
 func roomSnap() engine.Snapshot {
 	return engine.Snapshot{
@@ -87,10 +164,13 @@ func hostView() *engine.HostView {
 	}
 }
 
-func shot(t *testing.T, dir, name string, w, h int, a *App) { shotCrop(t, dir, name, w, h, 0, a) }
+// layouter is what the screenshot helpers draw: the main window or a viewer.
+type layouter interface{ Layout(gtx C) D }
+
+func shot(t *testing.T, dir, name string, w, h int, a layouter) { shotCrop(t, dir, name, w, h, 0, a) }
 
 // shotCrop is shot with the picture cut to cropH dp from the top (0 = no crop).
-func shotCrop(t *testing.T, dir, name string, w, h, cropH int, a *App) {
+func shotCrop(t *testing.T, dir, name string, w, h, cropH int, a layouter) {
 	t.Helper()
 	win, err := headless.NewWindow(w*3/2, h*3/2)
 	if err != nil {
@@ -138,6 +218,17 @@ type scenario struct {
 	name string
 	w, h int
 	app  *App
+	// view replaces app for scenarios that are not the main window.
+	view layouter
+	// crop cuts the picture to this many dp from the top (0 = whole).
+	crop int
+}
+
+func (sc scenario) layouter() layouter {
+	if sc.view != nil {
+		return sc.view
+	}
+	return sc.app
 }
 
 func scenarios() []scenario {
@@ -146,7 +237,7 @@ func scenarios() []scenario {
 		{HostKey: [32]byte{2}, Label: "علی's room", LastJoined: time.Now().Add(-5 * 24 * time.Hour)},
 	}
 	var out []scenario
-	add := func(name string, w, h int, a *App) { out = append(out, scenario{name, w, h, a}) }
+	add := func(name string, w, h int, a *App) { out = append(out, scenario{name: name, w: w, h: h, app: a}) }
 
 	a := newShotApp(&fakeBackend{rooms: rooms})
 	a.home.join.SetText("SQ1-ABCDEFGHJKMNPQRSTVWXYZ0123456789")
@@ -171,13 +262,6 @@ func scenarios() []scenario {
 	a = newShotApp(host)
 	a.inviteUI.open = true
 	add("06-invite-dialog", 420, 640, a)
-
-	a = newShotApp(host)
-	a.settings.open = true
-	a.devCap = []audio.DeviceInfo{{ID: "a", Name: "Microphone (Realtek Audio)", IsDefault: true}, {ID: "b", Name: "Headset Mic (USB)"}}
-	a.devRen = a.devCap
-	a.settings.in.open = true
-	add("07-settings", 420, 1500, a)
 
 	quiet := &fakeBackend{snap: roomSnap()}
 	quiet.snap.Host = hostView()
@@ -219,7 +303,8 @@ func scenarios() []scenario {
 	circle("15-circle-servermuted-host", true, func(s *engine.Snapshot) { s.Self.ServerMuted = true }, 0, 0)
 	circle("16-circle-quiet-below-gate", false, func(s *engine.Snapshot) { s.MicLevelDB = -48 }, 0.2, 0.12)
 	add("10-connecting", 340, 480, newShotApp(&fakeBackend{snap: engine.Snapshot{Phase: engine.PhaseConnecting}}))
-	return out
+	out = append(out, settingsScenarios()...)
+	return append(out, shareScenarios()...)
 }
 
 // TestLayoutAllScreens lays out every screen without a GPU, to catch panics
@@ -231,7 +316,7 @@ func TestLayoutAllScreens(t *testing.T) {
 		for i := 0; i < 2; i++ {
 			ops.Reset()
 			gtx := layout.Context{Ops: &ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(size)}
-			if d := sc.app.Layout(gtx); d.Size.X <= 0 || d.Size.Y <= 0 {
+			if d := sc.layouter().Layout(gtx); d.Size.X <= 0 || d.Size.Y <= 0 {
 				t.Fatalf("%s: empty layout %v", sc.name, d.Size)
 			}
 		}
@@ -249,7 +334,7 @@ func TestScreenshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sc := range scenarios() {
-		shot(t, dir, sc.name, sc.w, sc.h, sc.app)
+		shotCrop(t, dir, sc.name, sc.w, sc.h, sc.crop, sc.layouter())
 	}
 }
 
@@ -288,7 +373,5 @@ func TestDocScreenshots(t *testing.T) {
 	pick("05-host-panel", "host", 0)
 	pick("03-waiting", "waiting", 0)
 
-	st := newShotApp(&fakeBackend{snap: roomSnap()})
-	st.settings.open = true
-	shotCrop(t, dir, "settings", 420, 1700, 1030, st)
+	shotCrop(t, dir, "settings", 420, 640, 0, settingsApp(tabGeneral, func(s *engine.Snapshot) { *s = roomSnap() }, nil))
 }

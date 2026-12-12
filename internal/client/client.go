@@ -99,7 +99,19 @@ type Config struct {
 	// OnChange is called (coalesced, from its own goroutine, never under a
 	// lock) when state, roster, or stats change.
 	OnChange func()
-	Logger   *slog.Logger
+	// OnCaps is called on the receive goroutine whenever the server sends
+	// its screen-sharing Caps (after every roster and when the user's
+	// permission changes). It must not block.
+	OnCaps func(proto.Caps)
+	// OnVideo is called on the receive goroutine for each relayed video
+	// fragment of a sharer. data is only valid during the call and must be
+	// copied if kept. The callback must not block.
+	OnVideo func(sharer uint8, h proto.VideoHeader, data []byte)
+	// OnSharerFeedback is called on the receive goroutine with the server's
+	// feedback for this client's own share. The Nacks slice is only valid
+	// during the call. The callback must not block.
+	OnSharerFeedback func(proto.SharerFeedback)
+	Logger           *slog.Logger
 	// Meter, if set, counts the bytes the session sends and receives on the
 	// network (loopback excluded).
 	Meter *udpsock.Meter
@@ -174,6 +186,10 @@ type Session struct {
 	link      atomic.Pointer[link]
 	upLoss    atomic.Int32 // server's uplink loss report, plus one; 0 = unknown
 	upJitter  atomic.Int32
+
+	caps      atomic.Pointer[proto.Caps] // nil until the server sent Caps
+	videoUp   atomic.Uint64              // video datagram bytes sent, with IP and UDP headers
+	videoDown atomic.Uint64              // video datagram bytes received, likewise
 }
 
 // New creates an idle Session.

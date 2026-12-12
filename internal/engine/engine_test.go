@@ -185,12 +185,13 @@ type tapPacket struct {
 	user  uint8
 	seq   uint16
 	flags byte
+	at    time.Time
 }
 
 func (n *node) tap(user uint8, seq uint16, flags byte, size int) {
 	n.tapMu.Lock()
 	n.sizes = append(n.sizes, size)
-	n.pkts = append(n.pkts, tapPacket{user, seq, flags})
+	n.pkts = append(n.pkts, tapPacket{user, seq, flags, time.Now()})
 	n.tapMu.Unlock()
 }
 
@@ -220,7 +221,7 @@ func newNodeWith(t *testing.T, name string, tweak func(*config.Settings), realAu
 // newNodeAt builds a node whose data directory is dir. With persist the
 // settings are read from and saved to dir, so a second node on the same dir
 // behaves like an app restart.
-func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.Settings), realAudio bool) *node {
+func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.Settings), realAudio bool, optFns ...func(*Options)) *node {
 	t.Helper()
 	n := &node{t: t, fac: &fakeFactory{}}
 	cfgPath := ""
@@ -238,7 +239,7 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 			tweak(s)
 		}
 	})
-	e, err := New(Options{
+	opts := Options{
 		DataDir: dir, Config: n.cfg, Audio: audioFor(n, realAudio),
 		VoiceTap: n.tap,
 		KeyState: func(vk uint8) bool { return vk == 5 && n.ptt.Load() },
@@ -266,7 +267,11 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 				LinkStatsInterval: 100 * time.Millisecond,
 			}
 		},
-	})
+	}
+	for _, f := range optFns {
+		f(&opts)
+	}
+	e, err := New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

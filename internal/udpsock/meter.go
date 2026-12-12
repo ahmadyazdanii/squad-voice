@@ -33,6 +33,14 @@ const (
 type sample struct {
 	t        time.Time
 	up, down uint64
+	vup, vdn uint64
+}
+
+// Rates are the smoothed send and receive rates in kbit/s: of all traffic,
+// and of the screen share video part of it.
+type Rates struct {
+	Up, Down           float64
+	VideoUp, VideoDown float64
 }
 
 // Meter counts the bytes a process sends and receives on the network: the UDP
@@ -43,12 +51,15 @@ type sample struct {
 // goroutine. All methods accept a nil *Meter and then do nothing.
 type Meter struct {
 	up, down atomic.Uint64
+	// vup and vdn are the screen share video part of up and down. They are
+	// only ever raised for bytes that Sent or Received counted already, so
+	// they never exceed the totals.
+	vup, vdn atomic.Uint64
 
 	mu      sync.Mutex
 	samples [maxSamples]sample
 	n       int
-	rateUp  float64
-	rateDn  float64
+	rates   Rates
 }
 
 // Sent counts a datagram of payload bytes sent to to.
@@ -73,6 +84,33 @@ func (m *Meter) Received(from netip.Addr, payload int) {
 	m.down.Add(uint64(payload + Overhead(from)))
 }
 
+// VideoSent marks a datagram of payload bytes sent to to, already counted by
+// Sent, as screen share video (including relayed repairs). Loopback is not
+// counted, like in Sent.
+func (m *Meter) VideoSent(to netip.Addr, payload int) {
+	if m == nil || payload < 0 || to.Unmap().IsLoopback() {
+		return
+	}
+	m.vup.Add(uint64(payload + Overhead(to)))
+}
+
+// VideoReceived marks a datagram received from from, already counted by
+// Received, as screen share video.
+func (m *Meter) VideoReceived(from netip.Addr, payload int) {
+	if m == nil || payload < 0 || from.Unmap().IsLoopback() {
+		return
+	}
+	m.vdn.Add(uint64(payload + Overhead(from)))
+}
+
+// VideoTotals returns the screen share video part of Totals.
+func (m *Meter) VideoTotals() (up, down uint64) {
+	if m == nil {
+		return 0, 0
+	}
+	return m.vup.Load(), m.vdn.Load()
+}
+
 // Totals returns the bytes sent and received since the meter was created.
 func (m *Meter) Totals() (up, down uint64) {
 	if m == nil {
@@ -82,19 +120,25 @@ func (m *Meter) Totals() (up, down uint64) {
 }
 
 // Rates returns the send and receive rates in kbit/s, averaged over about the
-// last 2 s. It samples the counters when called at least 250 ms after the last
-// sample, so callers that poll (the UI does while it shows the rate) get a
-// moving average; after a pause longer than the window it starts over and
-// reports zero until the next sample.
+// last 2 s. See AllRates.
 func (m *Meter) Rates(now time.Time) (upKbps, downKbps float64) {
+	r := m.AllRates(now)
+	return r.Up, r.Down
+}
+
+// AllRates is Rates with the video part. It samples the counters when called
+// at least 250 ms after the last sample, so callers that poll (the UI does
+// while it shows the rate) get a moving average; after a pause longer than the
+// window it starts over and reports zero until the next sample.
+func (m *Meter) AllRates(now time.Time) Rates {
 	if m == nil {
-		return 0, 0
+		return Rates{}
 	}
-	cur := sample{t: now, up: m.up.Load(), down: m.down.Load()}
+	cur := sample{t: now, up: m.up.Load(), down: m.down.Load(), vup: m.vup.Load(), vdn: m.vdn.Load()}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.n > 0 && now.Sub(m.samples[m.n-1].t) > 2*rateWindow {
-		m.n, m.rateUp, m.rateDn = 0, 0, 0
+		m.n, m.rates = 0, Rates{}
 	}
 	if m.n == 0 || now.Sub(m.samples[m.n-1].t) >= sampleSpacing {
 		if m.n == len(m.samples) {
@@ -113,9 +157,13 @@ func (m *Meter) Rates(now time.Time) (upKbps, downKbps float64) {
 			m.n -= drop
 		}
 		if dt := now.Sub(m.samples[0].t).Seconds(); m.n >= 2 && dt > 0 {
-			m.rateUp = float64(cur.up-m.samples[0].up) * 8 / 1000 / dt
-			m.rateDn = float64(cur.down-m.samples[0].down) * 8 / 1000 / dt
+			f := 8.0 / 1000 / dt
+			s0 := m.samples[0]
+			m.rates = Rates{
+				Up: float64(cur.up-s0.up) * f, Down: float64(cur.down-s0.down) * f,
+				VideoUp: float64(cur.vup-s0.vup) * f, VideoDown: float64(cur.vdn-s0.vdn) * f,
+			}
 		}
 	}
-	return m.rateUp, m.rateDn
+	return m.rates
 }

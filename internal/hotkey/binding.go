@@ -17,6 +17,7 @@ const (
 	ActionPTT Action = iota
 	ActionMute
 	ActionDeafen
+	ActionShare // toggles screen sharing
 	NumActions
 )
 
@@ -28,6 +29,8 @@ func (a Action) String() string {
 		return "Mute"
 	case ActionDeafen:
 		return "Deafen"
+	case ActionShare:
+		return "Share screen"
 	}
 	return "?"
 }

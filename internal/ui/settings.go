@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/widget"
 
 	"squadvoice/internal/audio"
@@ -26,10 +28,37 @@ type devSelect struct {
 	opts []widget.Clickable
 }
 
+// settingsTab is one page of the settings screen.
+type settingsTab int
+
+// The pages, in tab order.
+const (
+	tabGeneral settingsTab = iota
+	tabAudio
+	tabVoice
+	tabScreen
+	tabShortcuts
+	tabHosting
+	numSettingsTabs
+)
+
+var settingsTabInfo = [numSettingsTabs]struct {
+	name string
+	icon iconID
+}{
+	{"General", icTune}, {"Audio", icVolumeUp}, {"Voice", icMic},
+	{"Screen", icScreen}, {"Shortcuts", icKeyboard}, {"Hosting", icRouter},
+}
+
 type settingsState struct {
-	open bool
-	list layout.List
-	back widget.Clickable
+	open  bool
+	lists [numSettingsTabs]layout.List
+	back  widget.Clickable
+
+	// tab is the page shown. It is kept while the app runs, so Settings opens
+	// where it was left.
+	tab    settingsTab
+	tabBtn [numSettingsTabs]widget.Clickable
 
 	in, out            devSelect
 	inVol, master      widget.Float
@@ -49,6 +78,12 @@ type settingsState struct {
 	capBlock  time.Time // ignore Change clicks until then, guarded by a.mu
 	cancelCap context.CancelFunc
 	togglesIn bool
+
+	// Screen page.
+	shareQual   [len(shareQualities)]widget.Clickable
+	shareCursor widget.Bool
+	sharePolicy [len(sharePolicies)]widget.Clickable
+	shareLimit  [8]widget.Clickable // one per config.ShareUploadLimits entry
 }
 
 func (a *App) openSettings() {
@@ -111,6 +146,8 @@ func (a *App) startCapture(gtx C, act hotkey.Action) {
 					s.Hotkeys.Mute = b
 				case hotkey.ActionDeafen:
 					s.Hotkeys.Deafen = b
+				case hotkey.ActionShare:
+					s.Hotkeys.Share = b
 				}
 			})
 			a.applyCfg()
@@ -132,6 +169,12 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 	if st.back.Clicked(gtx) {
 		a.closeSettings()
 	}
+	for i := range st.tabBtn {
+		if st.tabBtn[i].Clicked(gtx) {
+			st.tab = settingsTab(i)
+		}
+	}
+	a.settingsKeys(gtx)
 	a.syncSettingsWidgets(gtx, snap, s)
 
 	a.mu.Lock()
@@ -140,15 +183,6 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 	a.mu.Unlock()
 
 	var items []W
-	items = append(items, func(gtx C) D {
-		return layout.Inset{Top: 12, Bottom: 8}.Layout(gtx, func(gtx C) D {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &st.back, icBack, colText, 42) }),
-				layout.Rigid(spx(6).Layout),
-				layout.Rigid(func(gtx C) D { return a.h1(gtx, "Settings") }),
-			)
-		})
-	})
 	if snap.AudioError != "" {
 		items = append(items, func(gtx C) D {
 			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icWarning, colBad, snap.AudioError) })
@@ -159,13 +193,186 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icError, colBad, "Settings could not be saved. "+e) })
 		})
 	}
-	if devErr != "" {
+	if devErr != "" && st.tab == tabAudio {
 		items = append(items, func(gtx C) D {
 			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icWarning, colWarn, devErr) })
 		})
 	}
-	items = append(items,
-		a.section("Audio devices", func(gtx C) D {
+	switch st.tab {
+	case tabAudio:
+		items = append(items, a.audioPage(snap, s, devIn, devOut)...)
+	case tabVoice:
+		items = append(items, a.voicePage(snap, s, capturing)...)
+	case tabScreen:
+		items = append(items, a.screenPage(snap, s)...)
+	case tabShortcuts:
+		items = append(items, a.shortcutsPage(s, capturing)...)
+	case tabHosting:
+		items = append(items, a.hostingPage()...)
+	default:
+		items = append(items, a.generalPage(snap)...)
+	}
+	items = append(items, func(gtx C) D { return layout.Spacer{Height: 12}.Layout(gtx) })
+
+	list := &st.lists[st.tab]
+	list.Axis = layout.Vertical
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			return layout.Inset{Left: pagePad, Right: pagePad, Top: 12, Bottom: 6}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &st.back, icBack, colText, 42) }),
+					layout.Rigid(spx(6).Layout),
+					layout.Rigid(func(gtx C) D { return a.h1(gtx, "Settings") }),
+				)
+			})
+		}),
+		layout.Rigid(func(gtx C) D {
+			return layout.Inset{Left: pagePad, Right: pagePad, Bottom: 10}.Layout(gtx, a.settingsTabs)
+		}),
+		layout.Flexed(1, func(gtx C) D { return a.scroll(gtx, list, items) }),
+	)
+}
+
+// settingsKeys handles Esc (close) and Ctrl+Tab, Ctrl+Shift+Tab (next and
+// previous page). Both are ignored while a shortcut is being captured, and for
+// a moment after, so that the key that ended the capture does nothing else.
+func (a *App) settingsKeys(gtx C) {
+	st := &a.settings
+	for {
+		ev, ok := gtx.Event(key.Filter{Name: key.NameEscape},
+			key.Filter{Name: key.NameTab, Required: key.ModCtrl, Optional: key.ModShift})
+		if !ok {
+			return
+		}
+		e, ok := ev.(key.Event)
+		if !ok || e.State != key.Press {
+			continue
+		}
+		a.mu.Lock()
+		busy := st.capturing != 0 || time.Now().Before(st.capBlock)
+		a.mu.Unlock()
+		if busy {
+			continue
+		}
+		switch e.Name {
+		case key.NameEscape:
+			a.closeSettings()
+			return
+		case key.NameTab:
+			st.tab = stepTab(st.tab, e.Modifiers.Contain(key.ModShift))
+		}
+	}
+}
+
+// stepTab is the page after (or, with back, before) t, wrapping around.
+func stepTab(t settingsTab, back bool) settingsTab {
+	d := 1
+	if back {
+		d = int(numSettingsTabs) - 1
+	}
+	return settingsTab((int(t) + d) % int(numSettingsTabs))
+}
+
+// meterPage reports whether the shown page has live numbers: the data table
+// (General), the level meter (Voice) and the microphone test (Audio).
+func (t settingsTab) meterPage() bool {
+	return t == tabGeneral || t == tabAudio || t == tabVoice
+}
+
+// settingsTabs is the row of page tabs. The selected page shows its name; the
+// others are icons only, which is what lets six fit at the narrowest window.
+func (a *App) settingsTabs(gtx C) D {
+	st := &a.settings
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	return panel(gtx, colPanel, 10, 3, func(gtx C) D {
+		var kids []layout.FlexChild
+		for i := range st.tabBtn {
+			i := i
+			on := st.tab == settingsTab(i)
+			w := func(gtx C) D { return a.settingsTab(gtx, i, on) }
+			if on {
+				kids = append(kids, layout.Rigid(w))
+			} else {
+				kids = append(kids, layout.Flexed(1, w))
+			}
+		}
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, kids...)
+	})
+}
+
+func (a *App) settingsTab(gtx C, i int, on bool) D {
+	btn := &a.settings.tabBtn[i]
+	info := settingsTabInfo[i]
+	hover := btn.Hovered()
+	return btn.Layout(gtx, func(gtx C) D {
+		pointer.CursorPointer.Add(gtx.Ops)
+		h := gtx.Dp(36)
+		col := colSub
+		if on || hover {
+			col = colText
+		}
+		if !on {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		}
+		m := op.Record(gtx.Ops)
+		dims := layout.Inset{Left: 10, Right: 10}.Layout(gtx, func(gtx C) D {
+			gtx.Constraints.Min.Y = h
+			return layout.Center.Layout(gtx, func(gtx C) D {
+				kids := []layout.FlexChild{layout.Rigid(func(gtx C) D { return a.icon(gtx, info.icon, 19, col) })}
+				if on {
+					kids = append(kids, layout.Rigid(spx(6).Layout),
+						layout.Rigid(func(gtx C) D { return a.label(gtx, info.name, 13.5, colText, bold, oneLine) }))
+				}
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx, kids...)
+			})
+		})
+		call := m.Stop()
+		switch {
+		case on:
+			rrect(gtx, dims.Size, gtx.Dp(8), colPanel2)
+		case hover:
+			rrect(gtx, dims.Size, gtx.Dp(8), withAlpha(colPanel2, 0x80))
+		}
+		call.Add(gtx.Ops)
+		return dims
+	})
+}
+
+// card is a titled card of a settings page, with an optional muted line
+// under the title.
+func (a *App) card(title, desc string, body W) W {
+	return func(gtx C) D {
+		return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D {
+			return panel(gtx, colPanel, 12, 14, func(gtx C) D {
+				kids := []layout.FlexChild{layout.Rigid(func(gtx C) D { return a.label(gtx, title, 15, colText, bold) })}
+				if desc != "" {
+					kids = append(kids, layout.Rigid(sp(2).Layout), layout.Rigid(func(gtx C) D { return a.sub(gtx, desc) }))
+				}
+				kids = append(kids, layout.Rigid(sp(10).Layout), layout.Rigid(body))
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
+			})
+		})
+	}
+}
+
+func (a *App) generalPage(snap engine.Snapshot) []W {
+	st := &a.settings
+	return []W{
+		a.card("Data usage", "", func(gtx C) D { return a.dataUsage(gtx, snap) }),
+		a.card("Window", "", a.toggleRow("Keep running in the tray when closed", "Closing the window keeps you in the room. Quit from the tray icon.", &st.tray)),
+		a.card("Sounds", "", a.toggleRow("Notification sounds", "Join, leave, mute and join-request sounds.", &st.sound)),
+		func(gtx C) D {
+			return layout.Inset{Top: 4, Bottom: 8}.Layout(gtx, func(gtx C) D {
+				return a.label(gtx, "SquadVoice "+a.version, 12, colDim, center)
+			})
+		},
+	}
+}
+
+func (a *App) audioPage(snap engine.Snapshot, s config.Settings, devIn, devOut []audio.DeviceInfo) []W {
+	st := &a.settings
+	return []W{
+		a.card("Audio devices", "", func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx C) D { return a.sub(gtx, "Microphone") }),
 				layout.Rigid(sp(4).Layout),
@@ -186,18 +393,21 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 				}),
 			)
 		}),
-		a.section("Volume", func(gtx C) D {
+		a.card("Volume", "", func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx C) D { return a.sliderRow(gtx, "Microphone", &st.inVol, percent(st.inVol.Value*2)) }),
 				layout.Rigid(sp(8).Layout),
 				layout.Rigid(func(gtx C) D { return a.sliderRow(gtx, "Everyone", &st.master, percent(st.master.Value*2)) }),
 			)
 		}),
-		a.section("Sending your voice", func(gtx C) D {
-			return a.gateSection(gtx, snap, s, capturing)
+		a.card("Sound processing", "Cleans up your microphone before it is sent.", func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D { return a.noiseSection(gtx, s) }),
+				layout.Rigid(sp(10).Layout),
+				layout.Rigid(a.toggleRow("Automatic gain", "Evens out how loud you are.", &st.agc)),
+			)
 		}),
-		a.section("Voice quality", func(gtx C) D { return a.qualitySection(gtx, snap, s) }),
-		a.section("Microphone test", func(gtx C) D {
+		a.card("Microphone test", "", func(gtx C) D {
 			txt, kind := "Start mic test", btnSecondary
 			if snap.MicTest {
 				txt, kind = "Stop mic test", btnDanger
@@ -219,55 +429,59 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 				}),
 			)
 		}),
-		a.section("Shortcuts", func(gtx C) D {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return a.hotkeyRow(gtx, hotkey.ActionMute, s.Hotkeys.Mute, capturing) }),
-				layout.Rigid(sp(8).Layout),
-				layout.Rigid(func(gtx C) D { return a.hotkeyRow(gtx, hotkey.ActionDeafen, s.Hotkeys.Deafen, capturing) }),
-				layout.Rigid(sp(8).Layout),
-				layout.Rigid(func(gtx C) D {
-					return a.sub(gtx, "Shortcuts work while a game is in front. If your game runs as administrator, run SquadVoice as administrator too.")
-				}),
-			)
-		}),
-		a.section("Sound processing", func(gtx C) D {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return a.noiseSection(gtx, s) }),
-				layout.Rigid(sp(10).Layout),
-				layout.Rigid(a.toggleRow("Automatic gain", "Evens out how loud you are.", &st.agc)),
-				layout.Rigid(sp(10).Layout),
-				layout.Rigid(a.toggleRow("Notification sounds", "Join, leave, mute and join-request sounds.", &st.sound)),
-			)
-		}),
-		a.section("Window", func(gtx C) D {
-			return a.toggleRow("Keep running in the tray when closed", "Closing the window keeps you in the room. Quit from the tray icon.", &st.tray)(gtx)
-		}),
-		a.section("Hosting", func(gtx C) D {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return a.sub(gtx, "UDP port (default 7788)") }),
-				layout.Rigid(sp(4).Layout),
-				layout.Rigid(func(gtx C) D { return a.field(gtx, &st.port, "7788") }),
-				layout.Rigid(sp(12).Layout),
-				layout.Rigid(func(gtx C) D { return a.sub(gtx, "Public address, only if you forwarded a port yourself (ip:port)") }),
-				layout.Rigid(sp(4).Layout),
-				layout.Rigid(func(gtx C) D { return a.field(gtx, &st.pubAddr, "203.0.113.5:7788") }),
-				layout.Rigid(func(gtx C) D {
-					if v := strings.TrimSpace(st.pubAddr.Text()); v != "" && !validAddr(v) {
-						return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D { return a.label(gtx, "Use the form 203.0.113.5:7788. Not saved yet.", 12.5, colBad) })
-					}
-					return D{}
-				}),
-				layout.Rigid(sp(8).Layout),
-				layout.Rigid(func(gtx C) D { return a.sub(gtx, "Port and address apply the next time you host a room.") }),
-			)
-		}),
-	)
-	items = append(items, func(gtx C) D {
-		return layout.Inset{Top: 4, Bottom: 20}.Layout(gtx, func(gtx C) D {
-			return a.label(gtx, "SquadVoice "+a.version, 12, colDim, center)
-		})
-	})
-	return a.scroll(gtx, &st.list, items)
+	}
+}
+
+func (a *App) voicePage(snap engine.Snapshot, s config.Settings, capturing int) []W {
+	return []W{
+		a.card("Sending your voice", "", func(gtx C) D { return a.gateSection(gtx, snap, s, capturing) }),
+		a.card("Voice quality", "", func(gtx C) D { return a.qualitySection(gtx, s) }),
+	}
+}
+
+func (a *App) shortcutsPage(s config.Settings, capturing int) []W {
+	return []W{a.card("Shortcuts", "They work while a game is in front.", func(gtx C) D {
+		var kids []layout.FlexChild
+		row := func(act hotkey.Action, b hotkey.Binding) {
+			if len(kids) > 0 {
+				kids = append(kids, layout.Rigid(sp(8).Layout))
+			}
+			kids = append(kids, layout.Rigid(func(gtx C) D { return a.hotkeyRow(gtx, act, b, capturing) }))
+		}
+		row(hotkey.ActionMute, s.Hotkeys.Mute)
+		row(hotkey.ActionDeafen, s.Hotkeys.Deafen)
+		row(hotkey.ActionShare, s.Hotkeys.Share)
+		if s.GateMode == config.GatePTT {
+			row(hotkey.ActionPTT, s.Hotkeys.PTT)
+		}
+		kids = append(kids, layout.Rigid(sp(10).Layout), layout.Rigid(func(gtx C) D {
+			return a.sub(gtx, "If your game runs as administrator, run SquadVoice as administrator too.")
+		}))
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
+	})}
+}
+
+func (a *App) hostingPage() []W {
+	st := &a.settings
+	return []W{a.card("Hosting", "", func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D { return a.sub(gtx, "UDP port (default 7788)") }),
+			layout.Rigid(sp(4).Layout),
+			layout.Rigid(func(gtx C) D { return a.field(gtx, &st.port, "7788") }),
+			layout.Rigid(sp(12).Layout),
+			layout.Rigid(func(gtx C) D { return a.sub(gtx, "Public address, only if you forwarded a port yourself (ip:port)") }),
+			layout.Rigid(sp(4).Layout),
+			layout.Rigid(func(gtx C) D { return a.field(gtx, &st.pubAddr, "203.0.113.5:7788") }),
+			layout.Rigid(func(gtx C) D {
+				if v := strings.TrimSpace(st.pubAddr.Text()); v != "" && !validAddr(v) {
+					return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D { return a.label(gtx, "Use the form 203.0.113.5:7788. Not saved yet.", 12.5, colBad) })
+				}
+				return D{}
+			}),
+			layout.Rigid(sp(8).Layout),
+			layout.Rigid(func(gtx C) D { return a.sub(gtx, "Port and address apply the next time you host a room.") }),
+		)
+	})}
 }
 
 func percent(v float32) string { return strconv.Itoa(int(math.Round(float64(v)*100))) + "%" }
@@ -289,6 +503,29 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 		st.togglesIn = true
 		st.agc.Value, st.sound.Value = s.AutoGain, s.Sounds
 		st.tray.Value = s.KeepInTray
+		st.shareCursor.Value = s.ShareCursor
+	}
+	for i := range st.shareQual {
+		if st.shareQual[i].Clicked(gtx) {
+			q := shareQualities[i].value
+			a.cfg.Update(func(c *config.Settings) { c.ShareQuality = q })
+		}
+	}
+	if st.shareCursor.Update(gtx) {
+		v := st.shareCursor.Value
+		a.cfg.Update(func(c *config.Settings) { c.ShareCursor = v })
+	} else {
+		st.shareCursor.Value = s.ShareCursor
+	}
+	for i := range st.sharePolicy {
+		if st.sharePolicy[i].Clicked(gtx) && snap.Host != nil {
+			a.be.SetSharePolicy(sharePolicies[i].value)
+		}
+	}
+	for i := range config.ShareUploadLimits {
+		if st.shareLimit[i].Clicked(gtx) && snap.Host != nil {
+			a.be.SetShareUploadLimit(config.ShareUploadLimits[i])
+		}
 	}
 	if st.auto.Update(gtx) {
 		apply(autoSensitivityChange(st.auto.Value, snap.ThresholdDB))
@@ -587,7 +824,7 @@ func qualityLine(o qualityOption) string {
 	return fmt.Sprintf("%s: %s, about %.0f kbit/s while you talk", o.name, o.tag, engine.VoiceWireKbps(o.q))
 }
 
-func (a *App) qualitySection(gtx C, snap engine.Snapshot, s config.Settings) D {
+func (a *App) qualitySection(gtx C, s config.Settings) D {
 	st := &a.settings
 	cur := codec.ParseQuality(s.VoiceQuality)
 	btns := [...]*widget.Clickable{&st.qLow, &st.qMed, &st.qHigh}
@@ -613,20 +850,10 @@ func (a *App) qualitySection(gtx C, snap engine.Snapshot, s config.Settings) D {
 		layout.Rigid(func(gtx C) D { return a.label(gtx, qualityLine(sel), 13.5, colText) }),
 		layout.Rigid(sp(6).Layout),
 		layout.Rigid(func(gtx C) D {
-			return a.sub(gtx, "This sets what you send. What you receive depends on the others. If you host, you also send everyone's voice to everyone else.")
+			return a.sub(gtx, "This sets what you send. What you receive depends on the others.")
 		}),
 	}
-	if snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting {
-		kids = append(kids, layout.Rigid(sp(10).Layout), layout.Rigid(func(gtx C) D {
-			return a.label(gtx, dataLine(snap.Data), 13, colSub)
-		}))
-	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
-}
-
-// dataLine is the network use shown under the quality choice.
-func dataLine(d engine.DataView) string {
-	return fmt.Sprintf("Now: up %.0f kbit/s, down %.0f kbit/s. This session: %s.", d.UpKbps, d.DownKbps, formatBytes(d.UpBytes+d.DownBytes))
 }
 
 // formatBytes shows a byte count in decimal megabytes, as network use is
@@ -706,4 +933,89 @@ func (a *App) noiseSection(gtx C, s config.Settings) D {
 		layout.Rigid(sp(8).Layout),
 		layout.Rigid(func(gtx C) D { return a.sub(gtx, line) }),
 	)
+}
+
+var sharePolicies = [...]struct {
+	label string
+	value config.SharePolicy
+}{{"Everyone", config.PolicyEveryone}, {"Only me", config.PolicyHost}, {"Nobody", config.PolicyNobody}}
+
+// limitLabel names an upload limit choice in Mbit/s.
+func limitLabel(kbps int) string {
+	if kbps == 0 {
+		return "Auto"
+	}
+	return strconvI(kbps / 1000)
+}
+
+// screenPage is the screen sharing page: what sharing is, how your own shares
+// look, and, for the host, who may share and how much video the PC uploads.
+func (a *App) screenPage(snap engine.Snapshot, s config.Settings) []W {
+	st := &a.settings
+	var qb [len(shareQualities)]*widget.Clickable
+	var ql [len(shareQualities)]string
+	qsel := 0
+	for i, q := range shareQualities {
+		qb[i], ql[i] = &st.shareQual[i], q.label
+		if q.value == s.ShareQuality {
+			qsel = i
+		}
+	}
+	items := []W{
+		func(gtx C) D {
+			return layout.Inset{Bottom: 12, Left: 2, Right: 2}.Layout(gtx, func(gtx C) D {
+				return a.sub(gtx, "Show a window or a whole screen to everyone in the room. Start from the share button at the top of the room.")
+			})
+		},
+		a.card("Your screen share", "", func(gtx C) D {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D { return a.label(gtx, "Quality", 14, colText) }),
+				layout.Rigid(sp(6).Layout),
+				layout.Rigid(func(gtx C) D { return a.segmented(gtx, qb[:], ql[:], qsel, 38) }),
+				layout.Rigid(sp(6).Layout),
+				layout.Rigid(func(gtx C) D {
+					return a.sub(gtx, "Auto follows your connection and the window size. Higher qualities need more upload.")
+				}),
+				layout.Rigid(sp(14).Layout),
+				layout.Rigid(a.toggleRow("Show cursor", "Others see your mouse pointer in the share.", &st.shareCursor)),
+			)
+		}),
+	}
+	h := snap.Host
+	if h == nil {
+		return items
+	}
+	var pb [len(sharePolicies)]*widget.Clickable
+	var pl [len(sharePolicies)]string
+	psel := 0
+	for i, p := range sharePolicies {
+		pb[i], pl[i] = &st.sharePolicy[i], p.label
+		if p.value == h.SharePolicy {
+			psel = i
+		}
+	}
+	lb := make([]*widget.Clickable, len(config.ShareUploadLimits))
+	ll := make([]string, len(config.ShareUploadLimits))
+	lsel := 0
+	for i, k := range config.ShareUploadLimits {
+		lb[i], ll[i] = &st.shareLimit[i], limitLabel(k)
+		if k == h.ShareUploadLimitKbps {
+			lsel = i
+		}
+	}
+	return append(items, a.card("As the host", "", func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D { return a.label(gtx, "Who can share", 14, colText) }),
+			layout.Rigid(sp(6).Layout),
+			layout.Rigid(func(gtx C) D { return a.segmented(gtx, pb[:], pl[:], psel, 38) }),
+			layout.Rigid(sp(14).Layout),
+			layout.Rigid(func(gtx C) D { return a.label(gtx, "Upload limit for video (Mbit/s)", 14, colText) }),
+			layout.Rigid(sp(6).Layout),
+			layout.Rigid(func(gtx C) D { return a.segmented(gtx, lb, ll, lsel, 38) }),
+			layout.Rigid(sp(6).Layout),
+			layout.Rigid(func(gtx C) D {
+				return a.sub(gtx, "The most your PC uploads for screen sharing. Auto follows your connection.")
+			}),
+		)
+	}))
 }

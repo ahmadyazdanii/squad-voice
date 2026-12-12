@@ -28,6 +28,15 @@ const (
 	// MsgLinkStats is optional (added after v1.0.0): older clients ignore
 	// payload types they do not know.
 	MsgLinkStats = 0x08
+
+	// Screen sharing (added after v1.1.0; older peers ignore these types).
+	MsgCaps           = 0x09 // server -> client: what the server allows
+	MsgShareState     = 0x0A // client -> server: announce / refresh a share
+	MsgWatch          = 0x0B // client -> server: subscribe to a share
+	MsgVideoC2S       = 0x0C // client -> server: one video fragment
+	MsgVideoS2C       = 0x0D // server -> client: one video fragment
+	MsgViewerFeedback = 0x0E // client -> server: viewer loss, NACKs, key requests
+	MsgSharerFeedback = 0x0F // server -> client: sharer keyframe request, NACKs, budget
 )
 
 // Handshake modes in the Init payload.
@@ -59,6 +68,9 @@ const (
 	FlagDeafened    = 1 << 1
 	FlagServerMuted = 1 << 2
 	FlagHost        = 1 << 3
+	FlagSharing     = 1 << 4 // the user is sharing their screen
+	FlagSharePaused = 1 << 5 // the share is paused
+	FlagWatching    = 1 << 6 // the user watches at least one share
 )
 
 // Size limits.

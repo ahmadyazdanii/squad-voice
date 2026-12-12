@@ -185,6 +185,27 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		if f := s.cfg.OnVoice; f != nil {
 			f(uid, seq, flags, opus)
 		}
+	case proto.MsgVideoS2C:
+		sharer, h, data, err := proto.ParseVideoS2C(pl)
+		if err != nil {
+			return
+		}
+		s.videoDown.Add(uint64(len(d) + udpsock.Overhead(from.Addr())))
+		s.cfg.Meter.VideoReceived(from.Addr(), len(d))
+		if f := s.cfg.OnVideo; f != nil {
+			f(sharer, h, data)
+		}
+	case proto.MsgSharerFeedback:
+		var nk [proto.MaxNacks]uint16
+		if fb, err := proto.ParseSharerFeedback(pl, nk[:0]); err == nil {
+			if f := s.cfg.OnSharerFeedback; f != nil {
+				f(fb)
+			}
+		}
+	case proto.MsgCaps:
+		if c, err := proto.ParseCaps(pl); err == nil {
+			l.applyCaps(c)
+		}
 	case proto.MsgPong:
 		if ts, err := proto.ParsePong(pl); err == nil {
 			l.pong(ts, s.nowMs())
@@ -249,6 +270,18 @@ func (l *link) linkStats(ls proto.LinkStats) {
 	changed := s.upLoss.Swap(loss) != loss
 	changed = s.upJitter.Swap(jit) != jit || changed
 	if changed {
+		s.notify()
+	}
+}
+
+// applyCaps stores the server's sharing Caps and tells the owner.
+func (l *link) applyCaps(c proto.Caps) {
+	s := l.s
+	old := s.caps.Swap(&c)
+	if f := s.cfg.OnCaps; f != nil {
+		f(c)
+	}
+	if old == nil || *old != c {
 		s.notify()
 	}
 }
@@ -379,6 +412,28 @@ func (l *link) sendPayload(pl []byte) error {
 	_, err = ep.sock.conn.WriteToUDPAddrPort(dg, ep.addr)
 	if err == nil {
 		l.s.cfg.Meter.Sent(ep.addr.Addr(), len(dg))
+	}
+	return err
+}
+
+// sendVideo sends one video payload (a VideoC2S message).
+func (l *link) sendVideo(pl []byte) error {
+	ps := l.ps.Load()
+	ep := l.server.Load()
+	if ps == nil || ep == nil {
+		return ErrNotConnected
+	}
+	l.sendMu.Lock()
+	defer l.sendMu.Unlock()
+	dg, err := ps.AppendData(l.dbuf[:0], pl)
+	if err != nil {
+		return err
+	}
+	_, err = ep.sock.conn.WriteToUDPAddrPort(dg, ep.addr)
+	if err == nil {
+		l.s.cfg.Meter.Sent(ep.addr.Addr(), len(dg))
+		l.s.videoUp.Add(uint64(len(dg) + udpsock.Overhead(ep.addr.Addr())))
+		l.s.cfg.Meter.VideoSent(ep.addr.Addr(), len(dg))
 	}
 	return err
 }

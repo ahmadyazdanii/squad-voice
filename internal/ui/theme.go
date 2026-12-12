@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"gioui.org/font"
 	"gioui.org/font/gofont"
@@ -51,6 +52,33 @@ func withAlpha(c color.NRGBA, a uint8) color.NRGBA {
 	return c
 }
 
+var (
+	facesOnce sync.Once
+	sysFaces  []font.FontFace
+)
+
+// systemFaces parses the Windows fonts once. The parsed faces are read-only
+// and shared by every window; each window builds its own text shaper from
+// them, because a shaper must not be used from two goroutines.
+func systemFaces() []font.FontFace {
+	facesOnce.Do(func() {
+		dir := filepath.Join(os.Getenv("SystemRoot"), "Fonts")
+		if os.Getenv("SystemRoot") == "" {
+			dir = `C:\Windows\Fonts`
+		}
+		for _, f := range []string{"segoeui.ttf", "segoeuib.ttf", "tahoma.ttf", "tahomabd.ttf", "seguisym.ttf"} {
+			data, err := os.ReadFile(filepath.Join(dir, f))
+			if err != nil {
+				continue
+			}
+			if fs, err := opentype.ParseCollection(data); err == nil {
+				sysFaces = append(sysFaces, fs...)
+			}
+		}
+	})
+	return sysFaces
+}
+
 // newTheme builds the Material theme with a dark palette and a font
 // collection that covers Latin and Arabic-script (Persian) text. Fonts come
 // from the Windows font folder; the bundled Go fonts are the fallback.
@@ -58,20 +86,7 @@ func newTheme() *material.Theme {
 	th := material.NewTheme()
 	th.Palette = material.Palette{Bg: colBg, Fg: colText, ContrastBg: colAccent, ContrastFg: rgb(0xffffff)}
 	th.TextSize = 15
-	var faces []font.FontFace
-	dir := filepath.Join(os.Getenv("SystemRoot"), "Fonts")
-	if os.Getenv("SystemRoot") == "" {
-		dir = `C:\Windows\Fonts`
-	}
-	for _, f := range []string{"segoeui.ttf", "segoeuib.ttf", "tahoma.ttf", "tahomabd.ttf", "seguisym.ttf"} {
-		data, err := os.ReadFile(filepath.Join(dir, f))
-		if err != nil {
-			continue
-		}
-		if fs, err := opentype.ParseCollection(data); err == nil {
-			faces = append(faces, fs...)
-		}
-	}
+	faces := append([]font.FontFace(nil), systemFaces()...)
 	if len(faces) > 0 {
 		th.Face = faces[0].Font.Typeface
 	}
@@ -114,9 +129,10 @@ func outlined(gtx C, bg, border color.NRGBA, radius, pad unit.Dp, w W) D {
 
 type labelOpt func(*material.LabelStyle)
 
-func bold(l *material.LabelStyle)    { l.Font.Weight = font.Bold }
-func oneLine(l *material.LabelStyle) { l.MaxLines = 1 }
-func center(l *material.LabelStyle)  { l.Alignment = text.Middle }
+func bold(l *material.LabelStyle)     { l.Font.Weight = font.Bold }
+func oneLine(l *material.LabelStyle)  { l.MaxLines = 1 }
+func center(l *material.LabelStyle)   { l.Alignment = text.Middle }
+func endAlign(l *material.LabelStyle) { l.Alignment = text.End }
 
 func (a *App) label(gtx C, txt string, size unit.Sp, col color.NRGBA, opts ...labelOpt) D {
 	l := material.Label(a.th, size, txt)
@@ -165,6 +181,16 @@ const (
 	icBlock
 	icLink
 	icInfo
+	icScreen
+	icEye
+	icFullscreen
+	icFullscreenExit
+	icPause
+	icPlay
+	icRefresh
+	icTune
+	icKeyboard
+	icRouter
 )
 
 var iconData = map[iconID][]byte{
@@ -178,7 +204,10 @@ var iconData = map[iconID][]byte{
 	icWarning: icons.AlertWarning, icError: icons.AlertError, icCheck: icons.ActionDone,
 	icAdd: icons.ContentAdd, icRemove: icons.ContentRemove, icPerson: icons.SocialPerson,
 	icShield: icons.ActionVerifiedUser, icBlock: icons.ContentBlock, icLink: icons.ContentLink,
-	icInfo: icons.ActionInfo,
+	icInfo: icons.ActionInfo, icScreen: icons.CommunicationScreenShare, icEye: icons.ActionVisibility,
+	icFullscreen: icons.NavigationFullscreen, icFullscreenExit: icons.NavigationFullscreenExit,
+	icPause: icons.AVPause, icPlay: icons.AVPlayArrow, icRefresh: icons.NavigationRefresh,
+	icTune: icons.ImageTune, icKeyboard: icons.HardwareKeyboard, icRouter: icons.HardwareRouter,
 }
 
 type iconKey struct {

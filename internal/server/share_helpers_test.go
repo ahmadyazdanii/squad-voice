@@ -1,0 +1,268 @@
+package server
+
+import (
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"squadvoice/internal/proto"
+)
+
+// sclient is a raw client that keeps itself alive (ping, and any message
+// registered with keep) and records every payload it receives.
+type sclient struct {
+	*rawClient
+	mu   sync.Mutex
+	in   []got
+	keep [][]byte
+	stop chan struct{}
+	once sync.Once
+}
+
+type got struct {
+	at time.Time
+	p  []byte
+}
+
+// shareMember joins a raw member client and waits until it is in the roster.
+func (h *host) shareMember(t *testing.T) *sclient {
+	t.Helper()
+	rc := h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
+	if !rc.handshake(2 * time.Second) {
+		t.Fatal("handshake")
+	}
+	rc.send(proto.AppendPing(nil, proto.Ping{}))
+	c := &sclient{rawClient: rc, stop: make(chan struct{})}
+	done := make(chan struct{})
+	go func() { defer close(done); c.loop() }()
+	t.Cleanup(func() { c.halt(); <-done })
+	eventually(t, 2*time.Second, "member admitted", func() bool {
+		for _, u := range h.srv.Users() {
+			if u.ID == rc.uid {
+				return true
+			}
+		}
+		return false
+	})
+	return c
+}
+
+// halt stops the client's goroutine: it falls silent (no more pings).
+func (c *sclient) halt() { c.once.Do(func() { close(c.stop) }) }
+
+func (c *sclient) loop() {
+	next := time.Now()
+	for {
+		select {
+		case <-c.stop:
+			return
+		default:
+		}
+		if now := time.Now(); !now.Before(next) {
+			c.send(proto.AppendPing(nil, proto.Ping{TimestampMs: uint64(now.UnixMilli())}))
+			c.mu.Lock()
+			keep := slices.Clone(c.keep)
+			c.mu.Unlock()
+			for _, m := range keep {
+				c.send(m)
+			}
+			next = now.Add(300 * time.Millisecond)
+		}
+		dg := c.read(20 * time.Millisecond)
+		if dg == nil {
+			continue
+		}
+		if pl, _, err := c.ps.Open(nil, dg); err == nil && len(pl) > 0 {
+			c.mu.Lock()
+			c.in = append(c.in, got{time.Now(), pl})
+			c.mu.Unlock()
+		}
+	}
+}
+
+// keepSending repeats msg every few hundred milliseconds (a share's state, a watch).
+func (c *sclient) keepSending(msg []byte) {
+	c.mu.Lock()
+	c.keep = append(c.keep, msg)
+	c.mu.Unlock()
+	c.send(msg)
+}
+
+func (c *sclient) clear() {
+	c.mu.Lock()
+	c.in = nil
+	c.mu.Unlock()
+}
+
+// find returns every received payload of type ty accepted by ok.
+func (c *sclient) find(ty byte, ok func([]byte) bool) [][]byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out [][]byte
+	for _, g := range c.in {
+		if g.p[0] == ty && (ok == nil || ok(g.p)) {
+			out = append(out, g.p)
+		}
+	}
+	return out
+}
+
+func (c *sclient) count(ty byte) int { return len(c.find(ty, nil)) }
+
+// lastCaps returns the newest Caps received.
+func (c *sclient) lastCaps() (proto.Caps, bool) {
+	l := c.find(proto.MsgCaps, nil)
+	if len(l) == 0 {
+		return proto.Caps{}, false
+	}
+	cp, err := proto.ParseCaps(l[len(l)-1])
+	return cp, err == nil
+}
+
+// waitCaps waits until the newest Caps has the given reason (and MayShare iff reason is ShareOK).
+func (c *sclient) waitCaps(t *testing.T, reason uint8) {
+	t.Helper()
+	want := uint32(proto.CapScreenShare)
+	if reason == proto.ShareOK {
+		want |= proto.CapMayShare
+	}
+	eventually(t, 3*time.Second, "caps reason", func() bool {
+		cp, ok := c.lastCaps()
+		return ok && cp.Reason == reason && cp.Bits == want
+	})
+}
+
+// lastRoster returns the newest roster received.
+func (c *sclient) lastRoster() []proto.RosterEntry {
+	l := c.find(proto.MsgRoster, nil)
+	if len(l) == 0 {
+		return nil
+	}
+	_, us, err := proto.ParseRoster(l[len(l)-1], nil)
+	if err != nil {
+		return nil
+	}
+	return us
+}
+
+func (c *sclient) rosterFlags(uid uint8) (byte, bool) {
+	for _, e := range c.lastRoster() {
+		if e.ID == uid {
+			return e.Flags, true
+		}
+	}
+	return 0, false
+}
+
+func (c *sclient) waitFlags(t *testing.T, uid uint8, mask, want byte) {
+	t.Helper()
+	eventually(t, 3*time.Second, "roster flags", func() bool {
+		f, ok := c.rosterFlags(uid)
+		return ok && f&mask == want
+	})
+}
+
+func shareMsg(epoch uint8) []byte {
+	return proto.AppendShareState(nil, proto.ShareState{Flags: proto.ShareActive, Stream: epoch, Width: 1280, Height: 720, FPS: 30, Quality: 2})
+}
+
+func stopMsg(epoch uint8) []byte {
+	return proto.AppendShareState(nil, proto.ShareState{Stream: epoch})
+}
+
+// startShare announces a share and keeps refreshing it.
+func (c *sclient) startShare(t *testing.T, h *host, epoch uint8) {
+	t.Helper()
+	c.keepSending(shareMsg(epoch))
+	h.waitSharing(t, c.uid, true)
+}
+
+func (h *host) waitSharing(t *testing.T, uid uint8, want bool) {
+	t.Helper()
+	eventually(t, 3*time.Second, "sharing state", func() bool {
+		for _, u := range h.srv.Users() {
+			if u.ID == uid {
+				return u.Sharing == want
+			}
+		}
+		return false
+	})
+}
+
+// watch subscribes c to sharer's stream and keeps the subscription alive.
+func (c *sclient) watch(t *testing.T, h *host, sharer *sclient) {
+	t.Helper()
+	c.keepSending(proto.AppendWatch(nil, proto.Watch{Sharer: sharer.uid, On: true}))
+	eventually(t, 3*time.Second, "watching", func() bool {
+		for _, u := range h.srv.Users() {
+			if u.ID == c.uid {
+				return u.Watching
+			}
+		}
+		return false
+	})
+}
+
+func (c *sclient) sendVideo(epoch uint8, seq uint16, size int, flags uint8) {
+	data := make([]byte, size)
+	for i := range data {
+		data[i] = byte(seq)
+	}
+	c.send(proto.AppendVideoC2S(nil, proto.VideoHeader{Stream: epoch, Seq: seq, Frame: seq, Frag: 0, Frags: 1, Flags: flags, TS: uint32(seq)}, data))
+}
+
+// videoSeqs returns the sequence numbers of the VideoS2C payloads received (optionally only retransmits).
+func (c *sclient) videoSeqs(retransmit bool) []uint16 {
+	var out []uint16
+	for _, p := range c.find(proto.MsgVideoS2C, nil) {
+		_, h, _, err := proto.ParseVideoS2C(p)
+		if err == nil && (h.Flags&proto.VideoRetransmit != 0) == retransmit {
+			out = append(out, h.Seq)
+		}
+	}
+	return out
+}
+
+// feedbacks returns the SharerFeedback messages received.
+func (c *sclient) feedbacks() []proto.SharerFeedback {
+	var out []proto.SharerFeedback
+	for _, p := range c.find(proto.MsgSharerFeedback, nil) {
+		if f, err := proto.ParseSharerFeedback(p, nil); err == nil {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func (c *sclient) viewerFeedback(sharer *sclient, epoch uint8, flags uint8, nacks ...uint16) {
+	c.send(proto.AppendViewerFeedback(nil, proto.ViewerFeedback{Sharer: sharer.uid, Stream: epoch, Flags: flags, Loss: 3, RecvKbps: 100, Nacks: nacks}))
+}
+
+// sessOf returns the server session of a user.
+func (h *host) sessOf(t testing.TB, uid uint8) *sess {
+	t.Helper()
+	for _, sc := range *h.srv.room.Load() {
+		if sc.uid == uid {
+			return sc
+		}
+	}
+	t.Fatalf("no session for user %d", uid)
+	return nil
+}
+
+func (h *host) user(t testing.TB, uid uint8) User {
+	t.Helper()
+	for _, u := range h.srv.Users() {
+		if u.ID == uid {
+			return u
+		}
+	}
+	t.Fatalf("no user %d", uid)
+	return User{}
+}
+
+func (h *host) streams() int { return int(h.srv.sh.streams.Load()) }
+
+// settle waits a short while for traffic that should not happen.
+func settle() { time.Sleep(250 * time.Millisecond) }

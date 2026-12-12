@@ -49,14 +49,28 @@ func TestMenuInRoom(t *testing.T) {
 	}
 }
 
+func TestMenuWhileSharing(t *testing.T) {
+	got := texts(BuildMenu(State{InRoom: true, Sharing: true}))
+	want := []string{"Open SquadVoice", "-", "Mute", "Deafen", "Leave room", "Stop sharing", "-", "Quit"}
+	if !eq(got, want) {
+		t.Fatalf("%v", got)
+	}
+	// Sharing outside a room cannot happen; the item must not show.
+	if got := texts(BuildMenu(State{Sharing: true})); !eq(got, []string{"Open SquadVoice", "-", "Quit"}) {
+		t.Fatalf("%v", got)
+	}
+}
+
 func TestTooltip(t *testing.T) {
 	cases := map[string]State{
-		"SquadVoice":                                   {},
-		"SquadVoice - In a room - 3 people":            {InRoom: true, People: 3},
-		"SquadVoice - In a room - 1 person - Muted":    {InRoom: true, People: 1, Muted: true},
-		"SquadVoice - In a room - 2 people - Deafened": {InRoom: true, People: 2, Muted: true, Deafened: true},
-		"SquadVoice - Reconnecting...":                 {InRoom: true, Reconnecting: true},
-		"SquadVoice - Waiting for the host":            {Waiting: true},
+		"SquadVoice":                                                 {},
+		"SquadVoice - In a room - 3 people":                          {InRoom: true, People: 3},
+		"SquadVoice - In a room - 1 person - Muted":                  {InRoom: true, People: 1, Muted: true},
+		"SquadVoice - In a room - 2 people - Deafened":               {InRoom: true, People: 2, Muted: true, Deafened: true},
+		"SquadVoice - In a room - 2 people - Sharing screen":         {InRoom: true, People: 2, Sharing: true},
+		"SquadVoice - In a room - 2 people - Muted - Sharing screen": {InRoom: true, People: 2, Muted: true, Sharing: true},
+		"SquadVoice - Reconnecting...":                               {InRoom: true, Reconnecting: true},
+		"SquadVoice - Waiting for the host":                          {Waiting: true},
 	}
 	for want, s := range cases {
 		if got := Tooltip(s); got != want {
