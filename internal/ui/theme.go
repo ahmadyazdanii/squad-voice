@@ -129,9 +129,10 @@ func outlined(gtx C, bg, border color.NRGBA, radius, pad unit.Dp, w W) D {
 
 type labelOpt func(*material.LabelStyle)
 
-func bold(l *material.LabelStyle)    { l.Font.Weight = font.Bold }
-func oneLine(l *material.LabelStyle) { l.MaxLines = 1 }
-func center(l *material.LabelStyle)  { l.Alignment = text.Middle }
+func bold(l *material.LabelStyle)     { l.Font.Weight = font.Bold }
+func oneLine(l *material.LabelStyle)  { l.MaxLines = 1 }
+func center(l *material.LabelStyle)   { l.Alignment = text.Middle }
+func endAlign(l *material.LabelStyle) { l.Alignment = text.End }
 
 func (a *App) label(gtx C, txt string, size unit.Sp, col color.NRGBA, opts ...labelOpt) D {
 	l := material.Label(a.th, size, txt)
@@ -187,6 +188,9 @@ const (
 	icPause
 	icPlay
 	icRefresh
+	icTune
+	icKeyboard
+	icRouter
 )
 
 var iconData = map[iconID][]byte{
@@ -203,6 +207,7 @@ var iconData = map[iconID][]byte{
 	icInfo: icons.ActionInfo, icScreen: icons.CommunicationScreenShare, icEye: icons.ActionVisibility,
 	icFullscreen: icons.NavigationFullscreen, icFullscreenExit: icons.NavigationFullscreenExit,
 	icPause: icons.AVPause, icPlay: icons.AVPlayArrow, icRefresh: icons.NavigationRefresh,
+	icTune: icons.ImageTune, icKeyboard: icons.HardwareKeyboard, icRouter: icons.HardwareRouter,
 }
 
 type iconKey struct {

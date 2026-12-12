@@ -127,37 +127,40 @@ func (t *pickerTracker) observe(inRoom bool, cur uint64) bool {
 
 var dimsSuffix = regexp.MustCompile(`,?\s*\d+\s*[x×]\s*\d+\s*$`)
 
-// sourceTitle is the first line of a source row. A display's name comes as
-// "Screen 1 (main), 1920x1080"; the size is shown on the second line instead.
+// sourceTitle is the name line of a source card. A display's name comes as
+// "Screen 1 (main), 1920x1080"; the size and "Primary" go on the second line.
 func sourceTitle(s engine.ShareSource) string {
 	if s.Window {
 		return s.Name
 	}
 	n := strings.TrimSpace(dimsSuffix.ReplaceAllString(s.Name, ""))
-	n = strings.Replace(n, "(main)", "(primary)", 1)
-	if s.Primary && !strings.Contains(n, "(primary)") {
-		n += " (primary)"
-	}
+	n = strings.TrimSpace(strings.NewReplacer("(main)", "", "(primary)", "").Replace(n))
 	return n
 }
 
-// sourceDetail is the second line of a source row: the program of a window, or
-// the size of a display.
+// sourceDetail is the muted line of a source card: the program and size of a
+// window, "Primary · 1920×1080" or the size of a display.
 func sourceDetail(s engine.ShareSource) string {
 	size := ""
 	if s.W > 0 && s.H > 0 {
 		size = fmt.Sprintf("%d×%d", s.W, s.H)
 	}
+	join := func(a, b string) string {
+		switch {
+		case a == "":
+			return b
+		case b == "":
+			return a
+		}
+		return a + " · " + b
+	}
 	if !s.Window {
+		if s.Primary {
+			return join("Primary", size)
+		}
 		return size
 	}
-	switch {
-	case s.Exe != "" && size != "":
-		return s.Exe + " · " + size
-	case s.Exe != "":
-		return s.Exe
-	}
-	return size
+	return join(s.Exe, size)
 }
 
 // splitSources returns the windows and the displays of a list, in list order.

@@ -87,6 +87,62 @@ func viewerScenario(name string, w, h int, pic *image.RGBA, st share.ViewerStats
 	return scenario{name: name, w: w, h: h, view: v}
 }
 
+// synthThumb is a made-up window picture: a title bar and some lines in a
+// colour of the seed, at most 320x180 like the real thumbnails.
+func synthThumb(seed, w, h int) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	base := color.RGBA{R: uint8(40 + seed*37%90), G: uint8(60 + seed*61%100), B: uint8(110 + seed*23%120), A: 255}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := base
+			switch {
+			case y < h/10:
+				c = color.RGBA{R: 38, G: 42, B: 50, A: 255}
+			case x < w/5 && y >= h/10:
+				c = color.RGBA{R: base.R / 2, G: base.G / 2, B: base.B / 2, A: 255}
+			case (y/(h/12))%2 == 0 && x > w/4 && x < w*9/10 && y > h/6:
+				c = color.RGBA{R: 225, G: 230, B: 238, A: 255}
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	return img
+}
+
+// synthIcon is a made-up program icon.
+func synthIcon(col color.RGBA) *image.RGBA {
+	const n = 64
+	img := image.NewRGBA(image.Rect(0, 0, n, n))
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			dx, dy := float64(x)-31.5, float64(y)-31.5
+			if dx*dx+dy*dy < 28*28 {
+				c := col
+				if dx*dx+dy*dy < 12*12 {
+					c = color.RGBA{255, 255, 255, 255}
+				}
+				img.SetRGBA(x, y, c)
+			}
+		}
+	}
+	return img
+}
+
+// fakeThumbs are the previews of fakeSources: pictures of different shapes,
+// a program icon for Telegram (the capture failed), nothing at all for
+// Spotify, and Discord's still missing (being made).
+func fakeThumbs() map[string]*thumb {
+	return map[string]*thumb{
+		"win:1": {img: synthThumb(1, 320, 180)},
+		"win:2": {img: synthThumb(2, 246, 168)}, // a smaller, squarer window
+		"win:3": {img: synthThumb(3, 320, 180)},
+		"win:4": {icon: synthIcon(color.RGBA{R: 0x2a, G: 0xab, B: 0xee, A: 255})},
+		"win:6": {},
+		"mon:1": {img: synthThumb(4, 320, 180)},
+		"mon:2": {img: synthThumb(5, 320, 180)},
+	}
+}
+
 func shareScenarios() []scenario {
 	var out []scenario
 	add := func(name string, w, h int, a *App) { out = append(out, scenario{name: name, w: w, h: h, app: a}) }
@@ -95,31 +151,65 @@ func shareScenarios() []scenario {
 		return newShotApp(fb), fb
 	}
 
-	a, _ := room(shareRoom(false))
-	add("20-share-bar-idle", 420, 640, a)
-
-	a, _ = room(sharingSnap(false, false))
-	add("21-share-bar-sharing", 420, 640, a)
-
-	a, _ = room(sharingSnap(false, true))
-	add("22-share-bar-paused", 420, 640, a)
-
+	// The room header: the share icon, idle, disabled and as the pill.
+	hdr := func(name string, w, h int, sn engine.Snapshot, pre func(*App)) {
+		a, _ := room(sn)
+		if pre != nil {
+			pre(a)
+		}
+		out = append(out, scenario{name: name, w: w, h: h, app: a, crop: 150})
+	}
+	hdr("20-header-idle", 420, 640, shareRoom(false), nil)
+	hdr("20b-header-idle-host", 420, 640, shareRoom(true), nil)
 	sn := shareRoom(false)
 	sn.ShareCaps = engine.ShareCapsView{Supported: false, Reason: "The host needs SquadVoice 1.2 for screen sharing."}
-	a, _ = room(sn)
+	hdr("21-header-disabled", 420, 640, sn, nil)
+	a, _ := room(sn)
 	a.showToast(sn.ShareCaps.Reason)
-	add("23-share-bar-disabled-hint", 420, 640, a)
+	add("21b-header-disabled-hint", 420, 640, a)
+	liveSnap := func(host bool, viewers int, paused bool) engine.Snapshot {
+		sn := sharingSnap(host, paused)
+		sn.MyShare.Viewers = viewers
+		return sn
+	}
+	hdr("22-header-live-0", 420, 640, liveSnap(false, 0, false), nil)
+	hdr("22b-header-live-3", 420, 640, liveSnap(false, 3, false), nil)
+	hdr("22c-header-live-host-12", 420, 640, liveSnap(true, 12, false), nil)
+	hdr("23-header-paused", 420, 640, liveSnap(false, 2, true), nil)
+	// Mid-morph: the icon is turning into the pill.
+	hdr("23b-header-morph-half", 420, 640, liveSnap(false, 3, false), func(a *App) {
+		a.share.ctl = morph{init: true, cur: 0.4, from: 0.4, to: 1, t0: time.Now().Add(time.Hour)}
+	})
+	// The narrowest window, the host with its tabs.
+	hdr("24-header-narrow-host-idle", 340, 560, shareRoom(true), nil)
+	hdr("24b-header-narrow-host-live", 340, 560, liveSnap(true, 3, false), nil)
+	hdr("24c-header-narrow-host-paused", 340, 560, liveSnap(true, 2, true), nil)
+	hdr("24d-header-narrow-guest-live", 340, 560, liveSnap(false, 12, false), nil)
+	hdr("24e-header-narrow-host-live-0", 340, 560, liveSnap(true, 0, false), nil)
+	hdr("24f-header-narrow-guest-paused", 340, 560, liveSnap(false, 2, true), nil)
+	hdr("24g-header-narrow-host-live-morph", 340, 560, liveSnap(true, 3, false), func(a *App) {
+		a.share.ctl = morph{init: true, cur: 1, from: 1, to: 1}
+		a.share.txt = morph{init: true, cur: 0.5, from: 1, to: 0, t0: time.Now().Add(time.Hour)}
+	})
+	hdr("24h-header-wide-host-live", 420, 640, liveSnap(true, 3, false), nil)
 
-	pick := func(name string, tab int, sel string, errTxt string, h int) {
+	pick := func(name string, tab int, sel string, errTxt string, w, h int) {
 		a, _ := room(shareRoom(false))
 		a.share.sheet, a.share.tab = sheetPicker, tab
 		a.share.sources, a.share.loaded, a.share.sel, a.share.startErr = fakeSources(), true, sel, errTxt
-		add(name, 420, h, a)
+		a.share.thumbs = fakeThumbs()
+		add(name, w, h, a)
 	}
-	pick("24-picker-windows", 0, "win:2", "", 640)
-	pick("25-picker-screens", 1, "mon:1", "", 640)
-	pick("26-picker-error", 0, "win:1", "Could not start the video encoder. Try a lower quality.", 640)
-	pick("26b-picker-small-window", 0, "win:3", "", 480)
+	pick("60-picker-windows", 0, "win:2", "", 420, 700)
+	pick("60b-picker-windows-scrolled-selected", 0, "win:5", "", 420, 700)
+	pick("61-picker-screens", 1, "mon:1", "", 420, 700)
+	pick("62-picker-error", 0, "win:1", "Could not start the video encoder. Try a lower quality.", 420, 700)
+	pick("63-picker-small-window", 0, "win:3", "", 420, 520)
+	pick("64-picker-narrow", 0, "win:1", "", 340, 600)
+	a, _ = room(shareRoom(false))
+	a.share.sheet = sheetPicker
+	a.share.sources, a.share.loaded = fakeSources(), true // previews still being made
+	add("65-picker-loading-previews", 420, 700, a)
 
 	a, _ = room(sharingSnap(false, false))
 	a.share.sheet = sheetStatus
@@ -159,14 +249,11 @@ func shareScenarios() []scenario {
 		}
 		a, _ := room(sn)
 		a.cfg.Update(func(s *config.Settings) { s.ShareQuality = config.ShareHigh })
-		a.settings.open, a.settings.shareOpen = true, true
+		a.settings.open, a.settings.tab = true, tabScreen
 		return a
 	}
 	add("30-settings-share-guest", 420, 1900, settingsApp(false))
 	add("31-settings-share-host", 420, 1900, settingsApp(true))
-	collapsed := settingsApp(false)
-	collapsed.settings.shareOpen = false
-	add("32-settings-share-collapsed", 420, 1900, collapsed)
 
 	pic := testPicture(1280, 720)
 	live := share.ViewerStats{State: share.ViewerLive, W: 1280, H: 720, FPS: 30, Kbps: 2480, LossPct: 0}
@@ -310,11 +397,17 @@ func TestPickerTracker(t *testing.T) {
 
 func TestSourceText(t *testing.T) {
 	src := fakeSources()
-	if got := sourceTitle(src[6]); got != "Screen 1 (primary)" {
+	if got := sourceTitle(src[6]); got != "Screen 1" {
 		t.Errorf("primary: %q", got)
 	}
-	if got := sourceDetail(src[6]); got != "1920×1080" {
+	if got := sourceDetail(src[6]); got != "Primary · 1920×1080" {
 		t.Errorf("primary detail: %q", got)
+	}
+	if got := sourceDetail(src[7]); got != "2560×1440" {
+		t.Errorf("second detail: %q", got)
+	}
+	if got := sourceDetail(engine.ShareSource{Primary: true}); got != "Primary" {
+		t.Errorf("primary without size: %q", got)
 	}
 	if got := sourceTitle(src[7]); got != "Screen 2" {
 		t.Errorf("second: %q", got)
@@ -328,7 +421,7 @@ func TestSourceText(t *testing.T) {
 	if got := sourceDetail(engine.ShareSource{Window: true, Exe: "a.exe"}); got != "a.exe" {
 		t.Errorf("window without size: %q", got)
 	}
-	if got := sourceTitle(engine.ShareSource{Name: "DISPLAY1", Primary: true}); got != "DISPLAY1 (primary)" {
+	if got := sourceTitle(engine.ShareSource{Name: "DISPLAY1", Primary: true}); got != "DISPLAY1" {
 		t.Errorf("unlabelled primary: %q", got)
 	}
 	w, s := splitSources(src)
@@ -354,12 +447,6 @@ func TestStatText(t *testing.T) {
 		if got, _ := viewerText(st); got != want {
 			t.Errorf("viewerText(%v) = %q, want %q", st, got, want)
 		}
-	}
-	if got := shareDataLine(engine.DataView{}); got != "" {
-		t.Errorf("empty data line: %q", got)
-	}
-	if got := shareDataLine(engine.DataView{VideoUpBytes: 48_300_000, VideoDownBytes: 1}); got != "Screen share this session: sent 48.3 MB, received less than 0.1 MB." {
-		t.Errorf("%q", got)
 	}
 	if limitLabel(0) != "Auto" || limitLabel(6000) != "6" {
 		t.Error("limit labels")
@@ -534,5 +621,87 @@ func TestHubViewersOutsideRoom(t *testing.T) {
 	}
 	if !roomEnded(engine.PhaseIdle) || !roomEnded(engine.PhaseWaiting) || roomEnded(engine.PhaseConnected) {
 		t.Fatal("roomEnded")
+	}
+}
+
+// The previews are made in the background, fall back to the icon, and are
+// dropped when the picker closes.
+func TestPickerThumbnails(t *testing.T) {
+	fb := &fakeBackend{snap: shareRoom(false), sources: fakeSources(),
+		thumbs: map[string]*image.RGBA{"mon:1": synthThumb(1, 320, 180), "win:1": synthThumb(2, 320, 180)},
+		icons:  map[string]*image.RGBA{"win:4": synthIcon(color.RGBA{A: 255})}}
+	a := newShotApp(fb)
+	a.openPicker()
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(2 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("timeout: " + what)
+			}
+		}
+	}
+	get := func(id string) *thumb {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.share.thumbs[id]
+	}
+	waitFor("all previews", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return len(a.share.thumbs) == len(fakeSources())
+	})
+	if th := get("mon:1"); th == nil || th.img == nil || th.img.Bounds().Dx() > 320 {
+		t.Errorf("screen preview: %+v", th)
+	}
+	if th := get("win:4"); th == nil || th.img != nil || th.icon == nil {
+		t.Errorf("window without a picture should have its icon: %+v", th)
+	}
+	if th := get("win:6"); th == nil || th.img != nil || th.icon != nil {
+		t.Errorf("window with neither: %+v", th)
+	}
+	// Refresh rebuilds them.
+	a.mu.Lock()
+	gen := a.share.thumbGen
+	a.mu.Unlock()
+	a.refreshSources()
+	waitFor("rebuilt", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.share.thumbGen > gen && len(a.share.thumbs) == len(fakeSources())
+	})
+	// Closing the picker drops them.
+	a.share.sheet = sheetNone
+	a.pruneThumbs()
+	a.mu.Lock()
+	n := len(a.share.thumbs)
+	a.mu.Unlock()
+	if n != 0 || a.share.thumbs != nil {
+		t.Fatalf("%d previews kept after closing", n)
+	}
+}
+
+func TestMorph(t *testing.T) {
+	var m morph
+	t0 := time.Unix(100, 0)
+	if v, moving := m.step(t0, 0); v != 0 || moving {
+		t.Fatalf("start: %v %v", v, moving)
+	}
+	if v, moving := m.step(t0, 1); v != 0 || !moving {
+		t.Fatalf("begin: %v %v", v, moving)
+	}
+	mid, moving := m.step(t0.Add(morphDur/2), 1)
+	if !moving || mid <= 0.5 || mid >= 1 { // ease-out is past the middle at half time
+		t.Fatalf("mid: %v %v", mid, moving)
+	}
+	if v, moving := m.step(t0.Add(morphDur), 1); v != 1 || moving {
+		t.Fatalf("end: %v %v", v, moving)
+	}
+	// Reversing starts from where it is.
+	m.step(t0.Add(time.Second), 0)
+	if v, _ := m.step(t0.Add(time.Second+morphDur/4), 0); v >= 1 || v <= 0 {
+		t.Fatalf("reverse: %v", v)
+	}
+	if b := breath(time.Unix(0, 0)); b < 0 || b > 1 {
+		t.Fatalf("breath %v", b)
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 
-	"squadvoice/internal/config"
 	"squadvoice/internal/engine"
 )
 
@@ -26,37 +25,39 @@ func TestQualityLines(t *testing.T) {
 	}
 }
 
-func TestDataLine(t *testing.T) {
-	d := engine.DataView{UpKbps: 50.8, DownKbps: 101.6, UpBytes: 6_100_000, DownBytes: 6_200_000}
-	if got, want := dataLine(d), "Now: up 51 kbit/s, down 102 kbit/s. This session: 12.3 MB."; got != want {
-		t.Errorf("%q, want %q", got, want)
-	}
+func TestFormatters(t *testing.T) {
 	for n, want := range map[uint64]string{0: "less than 0.1 MB", 49_999: "less than 0.1 MB", 160_000: "0.2 MB", 2_500_000_000: "2.50 GB"} {
 		if got := formatBytes(n); got != want {
 			t.Errorf("formatBytes(%d) = %q, want %q", n, got, want)
 		}
 	}
+	if got := formatBytesShort(10); got != "< 0.1 MB" {
+		t.Errorf("short: %q", got)
+	}
+	for kbps, want := range map[float64]string{0: "0 kbit/s", 51.2: "51 kbit/s", 999.4: "999 kbit/s", 999.6: "1.0 Mbit/s", 2840: "2.8 Mbit/s", 12500: "12.5 Mbit/s", -3: "0 kbit/s"} {
+		if got := formatRate(kbps); got != want {
+			t.Errorf("formatRate(%v) = %q, want %q", kbps, got, want)
+		}
+	}
 }
 
-func TestAutoSensitivityAndMarkerSwitchToManual(t *testing.T) {
-	st := config.Open("")
-	if !st.Get().AutoSensitivity {
-		t.Fatal("automatic by default")
+// The table shows voice, screen share and total; the screen share row is
+// dimmed until video moved.
+func TestDataRows(t *testing.T) {
+	d := engine.DataView{UpKbps: 3000, DownKbps: 250, UpBytes: 40_000_000, DownBytes: 2_000_000,
+		VideoUpKbps: 2900, VideoUpBytes: 38_000_000, VoiceUpKbps: 100, VoiceDownKbps: 250, VoiceUpBytes: 2_000_000, VoiceDownBytes: 2_000_000}
+	rows := dataRows(d)
+	if len(rows) != 3 || rows[0].name != "Voice" || rows[1].name != "Screen share" || rows[2].name != "Total" {
+		t.Fatalf("rows %+v", rows)
 	}
-	// Dragging the marker: manual with the dragged value.
-	st.Update(manualThreshold(-38))
-	if s := st.Get(); s.AutoSensitivity || s.GateThresholdDB != -38 {
-		t.Fatalf("after drag: %+v", s)
+	if rows[0].upKbps != 100 || rows[1].upKbps != 2900 || rows[2].upKbps != 3000 || rows[1].upB != 38_000_000 {
+		t.Errorf("figures %+v", rows)
 	}
-	// Turning automatic on leaves the manual value stored.
-	st.Update(autoSensitivityChange(true, -52))
-	if s := st.Get(); !s.AutoSensitivity || s.GateThresholdDB != -38 {
-		t.Fatalf("after on: %v %v", s.AutoSensitivity, s.GateThresholdDB)
+	if rows[1].dimmed || !rows[2].emphasis {
+		t.Errorf("flags %+v", rows)
 	}
-	// Turning it off keeps the live value in effect.
-	st.Update(autoSensitivityChange(false, -52.4))
-	if s := st.Get(); s.AutoSensitivity || s.GateThresholdDB != -52 {
-		t.Fatalf("after off: %v %v", s.AutoSensitivity, s.GateThresholdDB)
+	if !dataRows(engine.DataView{UpBytes: 5})[1].dimmed {
+		t.Error("screen share row not dimmed without video")
 	}
 }
 
@@ -78,6 +79,18 @@ func TestMeterDetailOnlyWhileSettingsOpen(t *testing.T) {
 	layoutOnce()
 	if !fb.detail {
 		t.Fatal("detail not requested with settings open")
+	}
+	// Only the pages with live numbers ask: General (data), Audio (mic test)
+	// and Voice (level meter), not Screen, Shortcuts or Hosting.
+	for tab := settingsTab(0); tab < numSettingsTabs; tab++ {
+		a.settings.tab = tab
+		layoutOnce()
+		if fb.detail != tab.meterPage() {
+			t.Errorf("tab %v: detail = %v", settingsTabInfo[tab].name, fb.detail)
+		}
+	}
+	if tabScreen.meterPage() || tabShortcuts.meterPage() || tabHosting.meterPage() || !tabGeneral.meterPage() || !tabVoice.meterPage() {
+		t.Error("meterPage")
 	}
 	a.settings.open = false
 	layoutOnce()

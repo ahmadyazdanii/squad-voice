@@ -55,6 +55,10 @@ type Backend interface {
 
 	// Screen sharing (see engine/share.go for the rules of use).
 	ShareSources() ([]engine.ShareSource, error)
+	// ShareThumbnail and ShareIcon give the picker its previews; they may take
+	// long and are called off the UI goroutine.
+	ShareThumbnail(id string, maxW, maxH int) (*image.RGBA, error)
+	ShareIcon(id string, size int) (*image.RGBA, error)
 	StartShare(srcID, quality string, cursor bool) error
 	StopShare()
 	SetSharePaused(bool)
@@ -113,6 +117,7 @@ type App struct {
 	startOnce sync.Once
 	shown     atomic.Bool
 	pulseMov  atomic.Bool
+	liveAnim  atomic.Bool // the LIVE dot is on screen
 	pulse     pulse
 	lastRect  winRect
 	onChange  func()
@@ -172,7 +177,6 @@ func (a *App) initState() {
 	a.room.list.Axis = layout.Vertical
 	a.room.hostList.Axis = layout.Vertical
 	a.home.list.Axis = layout.Vertical
-	a.settings.list.Axis = layout.Vertical
 	a.settings.port.SingleLine = true
 	a.settings.port.Filter = "0123456789"
 	a.settings.port.MaxLen = 5
@@ -230,15 +234,21 @@ func (a *App) currentToast() string {
 func (a *App) Layout(gtx C) D {
 	snap := a.be.Snapshot()
 	s := a.cfg.Get()
-	a.be.SetMeterDetail(a.settings.open)
+	// The fine-grained engine detail is wanted where something live is shown:
+	// the data table, the microphone level and the mic test.
+	meterOn := a.settings.open && a.settings.tab.meterPage()
+	a.be.SetMeterDetail(meterOn)
 	a.shareInput(gtx, snap)
 	inRoom := snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting
 	if !inRoom || a.settings.open {
 		a.pulseMov.Store(false)
 	}
-	// Meters animate only where a meter is visible.
-	a.setAnimating(snap.AudioRunning && !a.minimized.Load() &&
-		(a.settings.open || snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting))
+	// Meters animate only where a meter is visible; the LIVE dot of the room
+	// header breathes while a share runs (see liveDot).
+	live := inRoom && !a.settings.open && a.share.sheet == sheetNone && snap.MyShare.Active && !snap.MyShare.Paused
+	a.liveAnim.Store(live && !a.minimized.Load())
+	a.setAnimating(!a.minimized.Load() && (live ||
+		snap.AudioRunning && (meterOn || (!a.settings.open && inRoom))))
 
 	fill(gtx, colBg)
 	dims := layout.UniformInset(0).Layout(gtx, func(gtx C) D {

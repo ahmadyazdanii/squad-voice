@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"image"
-	"image/color"
 	"sync/atomic"
 
 	"gioui.org/io/key"
@@ -40,7 +38,11 @@ type shareUI struct {
 
 	// Used on the UI goroutine only.
 	sheet                sheetKind
-	btn, scrim, body     widget.Clickable
+	btn, scrim, body     widget.Clickable // btn is the header control
+	ctl                  morph
+	pill                 pillMemo
+	txt                  morph // 1: the pill shows its LIVE/Paused text, 0: compact
+	budget               int   // px the header leaves the share control; 0 = unlimited
 	closeBtn, refresh    widget.Clickable
 	tabs                 [2]widget.Clickable
 	tab                  int
@@ -48,12 +50,15 @@ type shareUI struct {
 	pause, stop, dismiss widget.Clickable
 	list                 layout.List
 	rows                 []widget.Clickable
+	ops                  map[string]opCache // UI goroutine only
 	qual                 [len(shareQualities)]widget.Clickable
 	cursor               widget.Bool
 	cursorInit           bool
 
 	// Written by background goroutines, guarded by App.mu.
 	sources  []engine.ShareSource
+	thumbs   map[string]*thumb // previews, only while the picker is open
+	thumbGen uint64            // bumped whenever the previews are dropped or rebuilt
 	loaded   bool
 	loading  bool
 	srcErr   string
@@ -85,6 +90,7 @@ func (a *App) shareHub(snap engine.Snapshot) {
 // with the snapshot. It runs at the start of every frame of the main window.
 func (a *App) shareInput(gtx C, snap engine.Snapshot) {
 	sh := &a.share
+	defer a.pruneThumbs()
 	inRoom := !roomEnded(snap.Phase)
 	if !inRoom {
 		sh.sheet = sheetNone
@@ -172,8 +178,14 @@ func (a *App) refreshSources() {
 		if !found {
 			sh.sel = ""
 		}
+		sh.thumbGen++
+		gen := sh.thumbGen
+		sh.thumbs = map[string]*thumb{}
 		a.mu.Unlock()
 		a.invalidate()
+		if err == nil {
+			a.loadThumbs(list, gen)
+		}
 	}()
 }
 
@@ -198,7 +210,7 @@ func (a *App) startShare(id string, q config.ShareQuality, cursor bool) {
 	}()
 }
 
-// shareButtonClicked is the bottom bar button.
+// shareButtonClicked is a click on the share control of the room header.
 func (a *App) shareButtonClicked(snap engine.Snapshot) {
 	sh := &a.share
 	switch {
@@ -213,51 +225,6 @@ func (a *App) shareButtonClicked(snap engine.Snapshot) {
 	default:
 		a.openPicker()
 	}
-}
-
-// shareButton is the small round screen share button of the bottom bar.
-func (a *App) shareButton(gtx C, snap engine.Snapshot) D {
-	sh := &a.share
-	if sh.btn.Clicked(gtx) {
-		a.shareButtonClicked(snap)
-	}
-	my := snap.MyShare
-	enabled := my.Active || (snap.ShareCaps.Supported && snap.ShareCaps.MayShare)
-	bg, fg := colPanel2, colSub
-	switch {
-	case my.Active && my.Paused:
-		bg, fg = colWarn, rgb(0x1a1204)
-	case my.Active:
-		bg, fg = colBad, rgb(0xffffff)
-	case !enabled:
-		bg, fg = withAlpha(colPanel2, 0x80), colDim
-	}
-	size := gtx.Dp(36)
-	if sh.btn.Hovered() && enabled && !my.Active {
-		bg, fg = lighten(bg, 0.1), colText
-	}
-	return sh.btn.Layout(gtx, func(gtx C) D {
-		pointer.CursorPointer.Add(gtx.Ops)
-		circle(gtx, size, bg)
-		in := size * 11 / 20
-		off := (size - in) / 2
-		st := op.Offset(image.Pt(off, off)).Push(gtx.Ops)
-		a.icon(gtx, icScreen, unit.Dp(float32(in)/gtx.Metric.PxPerDp), fg)
-		st.Pop()
-		if my.Active && !my.Paused {
-			// The LIVE dot: a small white dot with a ring in the bar's colour.
-			d := gtx.Dp(9)
-			ring := gtx.Dp(2)
-			x := size - d - ring
-			st := op.Offset(image.Pt(x-ring, -ring+gtx.Dp(1))).Push(gtx.Ops)
-			circle(gtx, d+2*ring, colPanel)
-			st.Pop()
-			st = op.Offset(image.Pt(x, gtx.Dp(1))).Push(gtx.Ops)
-			circle(gtx, d, colBad)
-			st.Pop()
-		}
-		return D{Size: image.Pt(size, size)}
-	})
 }
 
 // shareEndBanner is the dismissable note about why a share ended.
@@ -414,7 +381,7 @@ func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH i
 	}
 
 	// The list takes the room that is left in the window, within limits.
-	listH := min(max(maxH-gtx.Dp(372), gtx.Dp(96)), gtx.Dp(230))
+	listH := min(max(maxH-gtx.Dp(372), gtx.Dp(168)), gtx.Dp(340))
 	empty := ""
 	switch {
 	case srcErr != "":
@@ -457,10 +424,7 @@ func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH i
 					})
 				})
 			}
-			sh.list.Axis = layout.Vertical
-			return sh.list.Layout(gtx, len(list), func(gtx C, i int) D {
-				return a.sourceRow(gtx, &sh.rows[i], list[i], list[i].ID == sel)
-			})
+			return a.sourceGrid(gtx, list, sel)
 		}),
 		layout.Rigid(sp(10).Layout),
 		layout.Rigid(func(gtx C) D { return a.sub(gtx, "Quality") }),
@@ -484,38 +448,6 @@ func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH i
 			return a.buttonIcon(gtx, &sh.start, icScreen, txt, btnPrimary, 44, selected && !starting)
 		}),
 	)
-}
-
-// sourceRow is one window or screen in the picker.
-func (a *App) sourceRow(gtx C, click *widget.Clickable, src engine.ShareSource, selected bool) D {
-	return layout.Inset{Bottom: 4}.Layout(gtx, func(gtx C) D {
-		return click.Layout(gtx, func(gtx C) D {
-			pointer.CursorPointer.Add(gtx.Ops)
-			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			body := func(gtx C) D {
-				return layout.Inset{Left: 12, Right: 12, Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
-					gtx.Constraints.Min.X = gtx.Constraints.Max.X - 0
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return a.label(gtx, ltr(sourceTitle(src)), 13.5, colText, bold, oneLine) }),
-						layout.Rigid(func(gtx C) D {
-							d := sourceDetail(src)
-							if d == "" {
-								return D{}
-							}
-							return a.label(gtx, ltr(d), 12, colSub, oneLine)
-						}),
-					)
-				})
-			}
-			switch {
-			case selected:
-				return outlined(gtx, mix(colPanel, colAccent, 0.16), colAccent, 10, 0, body)
-			case click.Hovered():
-				return panel(gtx, colPanel2, 10, 0, body)
-			}
-			return panel(gtx, color.NRGBA{}, 10, 0, body)
-		})
-	})
 }
 
 // statusSheet is shown while sharing.

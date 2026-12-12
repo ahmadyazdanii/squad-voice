@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -41,6 +42,9 @@ type fakeBackend struct {
 	watched map[uint8]bool
 	vsize   map[uint8]image.Point
 	vcalls  int
+
+	// Picker previews by source id; a missing one fails.
+	thumbs, icons map[string]*image.RGBA
 }
 
 func (f *fakeBackend) Snapshot() engine.Snapshot                       { return f.snap }
@@ -74,6 +78,22 @@ func (f *fakeBackend) ShareSources() ([]engine.ShareSource, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.sources, nil
+}
+func (f *fakeBackend) ShareThumbnail(id string, maxW, maxH int) (*image.RGBA, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p, ok := f.thumbs[id]; ok {
+		return p, nil
+	}
+	return nil, errors.New("no preview")
+}
+func (f *fakeBackend) ShareIcon(id string, size int) (*image.RGBA, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p, ok := f.icons[id]; ok {
+		return p, nil
+	}
+	return nil, errors.New("no icon")
 }
 func (f *fakeBackend) StartShare(id, q string, c bool) error {
 	f.mu.Lock()
@@ -200,6 +220,8 @@ type scenario struct {
 	app  *App
 	// view replaces app for scenarios that are not the main window.
 	view layouter
+	// crop cuts the picture to this many dp from the top (0 = whole).
+	crop int
 }
 
 func (sc scenario) layouter() layouter {
@@ -241,13 +263,6 @@ func scenarios() []scenario {
 	a.inviteUI.open = true
 	add("06-invite-dialog", 420, 640, a)
 
-	a = newShotApp(host)
-	a.settings.open = true
-	a.devCap = []audio.DeviceInfo{{ID: "a", Name: "Microphone (Realtek Audio)", IsDefault: true}, {ID: "b", Name: "Headset Mic (USB)"}}
-	a.devRen = a.devCap
-	a.settings.in.open = true
-	add("07-settings", 420, 1500, a)
-
 	quiet := &fakeBackend{snap: roomSnap()}
 	quiet.snap.Host = hostView()
 	quiet.snap.Host.Pending = nil
@@ -288,6 +303,7 @@ func scenarios() []scenario {
 	circle("15-circle-servermuted-host", true, func(s *engine.Snapshot) { s.Self.ServerMuted = true }, 0, 0)
 	circle("16-circle-quiet-below-gate", false, func(s *engine.Snapshot) { s.MicLevelDB = -48 }, 0.2, 0.12)
 	add("10-connecting", 340, 480, newShotApp(&fakeBackend{snap: engine.Snapshot{Phase: engine.PhaseConnecting}}))
+	out = append(out, settingsScenarios()...)
 	return append(out, shareScenarios()...)
 }
 
@@ -318,7 +334,7 @@ func TestScreenshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sc := range scenarios() {
-		shot(t, dir, sc.name, sc.w, sc.h, sc.layouter())
+		shotCrop(t, dir, sc.name, sc.w, sc.h, sc.crop, sc.layouter())
 	}
 }
 
@@ -357,7 +373,5 @@ func TestDocScreenshots(t *testing.T) {
 	pick("05-host-panel", "host", 0)
 	pick("03-waiting", "waiting", 0)
 
-	st := newShotApp(&fakeBackend{snap: roomSnap()})
-	st.settings.open = true
-	shotCrop(t, dir, "settings", 420, 1700, 1030, st)
+	shotCrop(t, dir, "settings", 420, 640, 0, settingsApp(tabGeneral, func(s *engine.Snapshot) { *s = roomSnap() }, nil))
 }
