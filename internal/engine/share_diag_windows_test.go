@@ -230,7 +230,7 @@ func TestShareDiag(t *testing.T) {
 		lat.phase.Store(int32(pi))
 		_, v0, _ := bob.e.VideoFrame(aliceID)
 		s0 := sh.Stats()
-		down0 := bob.e.Snapshot().Data.VideoDownBytes
+		_, down0 := bob.e.sess.VideoBytes()
 		alice.tapMu.Lock()
 		from := len(alice.pkts)
 		alice.tapMu.Unlock()
@@ -261,7 +261,7 @@ func TestShareDiag(t *testing.T) {
 		lat.phase.Store(-1)
 		_, v1, _ := bob.e.VideoFrame(aliceID)
 		s1 := sh.Stats()
-		down1 := bob.e.Snapshot().Data.VideoDownBytes
+		_, down1 := bob.e.sess.VideoBytes()
 
 		// Voice from Bob to Alice during this phase.
 		alice.tapMu.Lock()

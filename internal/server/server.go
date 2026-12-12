@@ -383,7 +383,11 @@ func (sc *sess) linkLoss(now time.Time) int {
 
 // sendPayload seals and sends one control payload to a session (not the voice
 // path, so a pooled buffer is fine).
-func (s *Server) sendPayload(sc *sess, payload []byte) {
+func (s *Server) sendPayload(sc *sess, payload []byte) { s.sendPayloadKind(sc, payload, false) }
+
+// sendPayloadKind is sendPayload; video marks relayed screen share video
+// (fragments and retransmissions), which the meter counts separately.
+func (s *Server) sendPayloadKind(sc *sess, payload []byte, video bool) {
 	ep := sc.loc.Load()
 	if ep == nil {
 		return
@@ -393,6 +397,9 @@ func (s *Server) sendPayload(sc *sess, payload []byte) {
 	if err == nil {
 		if _, err := ep.conn.WriteToUDPAddrPort(dg, ep.addr); err == nil {
 			s.meter.Sent(ep.addr.Addr(), len(dg))
+			if video {
+				s.meter.VideoSent(ep.addr.Addr(), len(dg))
+			}
 		}
 	}
 	bufPool.Put(bp)

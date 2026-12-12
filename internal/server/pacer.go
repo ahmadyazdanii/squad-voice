@@ -276,5 +276,5 @@ func (s *Server) sendVideo(to *sess, p []byte) {
 	if to.state.Load() != stAdmitted {
 		return
 	}
-	s.sendPayload(to, p)
+	s.sendPayloadKind(to, p, true)
 }

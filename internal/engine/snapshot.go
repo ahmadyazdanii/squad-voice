@@ -12,6 +12,7 @@ import (
 	"squadvoice/internal/invite"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/server"
+	"squadvoice/internal/udpsock"
 )
 
 // Phase is the connection phase the UI shows.
@@ -72,14 +73,37 @@ type HostView struct {
 // DataView is the network use of the session since it began: UDP payload plus
 // IP and UDP headers, loopback (the host's own client) excluded. The rates
 // are averages over about 2 s.
+//
+// Up and Down are everything this process sent and received. The Video fields
+// are the screen share part of it: the video this client sent or received and,
+// for a host, the video its server relays (to viewers, and in from sharers,
+// repairs included). The Voice fields are the rest (voice, control, pings). A
+// host's own client talks to its server over loopback, which is counted
+// nowhere, so nothing is counted twice.
 type DataView struct {
 	UpKbps, DownKbps   float64
 	UpBytes, DownBytes uint64
-	// VideoUpBytes and VideoDownBytes are the screen-share video this client
-	// sent and received, counted separately (headers included). They are
-	// counted on this client's own link, so for the host they pass over
-	// loopback; what the host's server relays to viewers is in Up above.
+
+	VideoUpKbps, VideoDownKbps   float64
 	VideoUpBytes, VideoDownBytes uint64
+	VoiceUpKbps, VoiceDownKbps   float64
+	VoiceUpBytes, VoiceDownBytes uint64
+}
+
+// newDataView splits the totals of a meter into voice and video. The video
+// part is clamped to the total, so a sample taken between the two counters
+// never shows a negative voice figure.
+func newDataView(r udpsock.Rates, tu, td, vu, vd uint64) DataView {
+	vu, vd = min(vu, tu), min(vd, td)
+	vk := func(video, total float64) float64 { return math.Min(video, total) }
+	d := DataView{
+		UpKbps: r.Up, DownKbps: r.Down, UpBytes: tu, DownBytes: td,
+		VideoUpKbps: vk(r.VideoUp, r.Up), VideoDownKbps: vk(r.VideoDown, r.Down),
+		VideoUpBytes: vu, VideoDownBytes: vd,
+		VoiceUpBytes: tu - vu, VoiceDownBytes: td - vd,
+	}
+	d.VoiceUpKbps, d.VoiceDownKbps = d.UpKbps-d.VideoUpKbps, d.DownKbps-d.VideoDownKbps
+	return d
 }
 
 // Snapshot is a consistent view for the UI.
@@ -173,12 +197,12 @@ func (e *Engine) Snapshot() Snapshot {
 	st := sess.Status()
 	s.Hosting = srv != nil
 	if meter := e.meter.Load(); meter != nil {
-		s.Data.UpKbps, s.Data.DownKbps = meter.Rates(time.Now())
-		s.Data.UpBytes, s.Data.DownBytes = meter.Totals()
+		tu, td := meter.Totals()
+		vu, vd := meter.VideoTotals()
+		s.Data = newDataView(meter.AllRates(time.Now()), tu, td, vu, vd)
 	}
 	s.SharePickerRequests = e.sh.picker.Load()
 	s.MyShare = e.myShareView()
-	s.Data.VideoUpBytes, s.Data.VideoDownBytes = sess.VideoBytes()
 	s.ShareCaps = e.shareCapsView(sess)
 	s.SafetyCode = st.SafetyCode
 	switch st.State {
@@ -285,10 +309,11 @@ func (e *Engine) Activity() uint64 {
 		}
 		if m := e.meter.Load(); m != nil {
 			// What the settings screen shows: rates in whole kbit/s, total in 0.1 MB.
-			up, down := m.Rates(time.Now())
+			r := m.AllRates(time.Now())
 			tu, td := m.Totals()
-			d := uint64(math.Round(up))&0xfff | (uint64(math.Round(down))&0xfff)<<12 | ((tu+td)/100_000)<<24
+			d := uint64(math.Round(r.Up))&0xfff | (uint64(math.Round(r.Down))&0xfff)<<12 | ((tu+td)/100_000)<<24
 			sig = sig*1000003 + d
+			sig = sig*1000003 + uint64(math.Round(r.VideoUp))&0xfff | (uint64(math.Round(r.VideoDown))&0xfff)<<12
 		}
 	} else {
 		sig += uint64(math.Min(1, math.Max(0, (level+60)/50))*48) << 1

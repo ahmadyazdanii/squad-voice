@@ -126,6 +126,7 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	case proto.MsgWatch:
 		r.watch(sc, pl, now)
 	case proto.MsgVideoC2S:
+		r.s.meter.VideoReceived(from.Addr(), len(d)) // counted as video, whatever happens to it next
 		r.video(sc, pl, now)
 	case proto.MsgViewerFeedback:
 		r.viewerFeedback(sc, pl, now)

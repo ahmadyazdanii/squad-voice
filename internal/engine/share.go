@@ -172,6 +172,26 @@ func (e *Engine) ShareSources() ([]ShareSource, error) {
 	return out, nil
 }
 
+// ErrNoPreview means the share backend cannot show previews.
+var ErrNoPreview = errors.New("Previews are not available.")
+
+// ShareThumbnail is a small picture (at most maxW x maxH) of a source from
+// ShareSources, for the picker. It is made on request and not kept.
+func (e *Engine) ShareThumbnail(id string, maxW, maxH int) (*image.RGBA, error) {
+	if p, ok := e.backend().(share.Previewer); ok {
+		return p.Thumbnail(id, maxW, maxH)
+	}
+	return nil, ErrNoPreview
+}
+
+// ShareIcon is the program icon of a window source, size x size pixels.
+func (e *Engine) ShareIcon(id string, size int) (*image.RGBA, error) {
+	if p, ok := e.backend().(share.Previewer); ok {
+		return p.Icon(id, size)
+	}
+	return nil, ErrNoPreview
+}
+
 func qualityByte(q string) uint8 {
 	switch config.ShareQuality(q) {
 	case config.ShareLow:

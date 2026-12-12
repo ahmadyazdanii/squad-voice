@@ -1,6 +1,7 @@
 package share
 
 import (
+	"image"
 	"sync"
 	"time"
 
@@ -12,12 +13,69 @@ import (
 // without capture support, Sources is empty and Open fails.
 type ScreenBackend struct{}
 
+// listed remembers the last Sources result, so that previews of a source can
+// find its window or monitor handle without listing everything again.
+var listed struct {
+	sync.Mutex
+	byID map[string]screen.Source
+}
+
+func remember(list []screen.Source) {
+	m := make(map[string]screen.Source, len(list))
+	for _, s := range list {
+		m[s.ID] = s
+	}
+	listed.Lock()
+	listed.byID = m
+	listed.Unlock()
+}
+
+func lookup(id string) (screen.Source, bool) {
+	listed.Lock()
+	s, ok := listed.byID[id]
+	listed.Unlock()
+	if ok {
+		return s, true
+	}
+	list, err := screen.Sources()
+	if err != nil {
+		return screen.Source{}, false
+	}
+	remember(list)
+	for _, s := range list {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return screen.Source{}, false
+}
+
+// Thumbnail is a small picture of a source for the picker (see
+// screen.Thumbnail).
+func (ScreenBackend) Thumbnail(id string, maxW, maxH int) (*image.RGBA, error) {
+	s, ok := lookup(id)
+	if !ok {
+		return nil, ErrNoSource
+	}
+	return screen.Thumbnail(s, maxW, maxH)
+}
+
+// Icon is the program icon of a window source.
+func (ScreenBackend) Icon(id string, size int) (*image.RGBA, error) {
+	s, ok := lookup(id)
+	if !ok {
+		return nil, ErrNoSource
+	}
+	return screen.Icon(s, size)
+}
+
 // Sources lists the windows and displays that can be shared.
 func (ScreenBackend) Sources() ([]SourceInfo, error) {
 	list, err := screen.Sources()
 	if err != nil {
 		return nil, err
 	}
+	remember(list)
 	out := make([]SourceInfo, 0, len(list))
 	for _, s := range list {
 		out = append(out, infoOf(s))

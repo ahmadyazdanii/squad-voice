@@ -11,6 +11,7 @@ package share
 
 import (
 	"errors"
+	"image"
 	"time"
 
 	"squadvoice/internal/proto"
@@ -204,6 +205,15 @@ type Source interface {
 type Backend interface {
 	Sources() ([]SourceInfo, error)
 	Open(id string) (Source, error)
+}
+
+// Previewer is implemented by backends that can show what a source looks
+// like: a picture of it and the icon of its program. The pictures are made on
+// request, kept by the caller only while the picker is open, and never stored
+// or sent.
+type Previewer interface {
+	Thumbnail(id string, maxW, maxH int) (*image.RGBA, error)
+	Icon(id string, size int) (*image.RGBA, error)
 }
 
 // SharerStats is a snapshot of a running share.

@@ -8,6 +8,7 @@ import (
 	"squadvoice/internal/codec"
 	"squadvoice/internal/config"
 	"squadvoice/internal/proto"
+	"squadvoice/internal/udpsock"
 )
 
 // allSame reports whether the last k packet sizes at n are all want.
@@ -326,5 +327,26 @@ func TestSnapshotLinkFigures(t *testing.T) {
 	}
 	if s := a.e.Snapshot().Self; s.LinkKnown {
 		t.Fatalf("the host's loopback link must not be shown: %+v", s)
+	}
+}
+
+// The voice figures are the total without the video; video never exceeds the
+// total, so voice is never negative.
+func TestNewDataView(t *testing.T) {
+	r := udpsock.Rates{Up: 3000, Down: 250, VideoUp: 2900, VideoDown: 0}
+	d := newDataView(r, 40_000_000, 2_000_000, 38_000_000, 0)
+	if d.UpKbps != 3000 || d.UpBytes != 40_000_000 {
+		t.Fatalf("totals changed meaning: %+v", d)
+	}
+	if d.VideoUpKbps != 2900 || d.VoiceUpKbps != 100 || d.VoiceDownKbps != 250 || d.VideoDownKbps != 0 {
+		t.Fatalf("rates %+v", d)
+	}
+	if d.VoiceUpBytes != 2_000_000 || d.VideoUpBytes != 38_000_000 || d.VoiceDownBytes != 2_000_000 {
+		t.Fatalf("bytes %+v", d)
+	}
+	// Skewed counters (video read after the total) are clamped.
+	d = newDataView(udpsock.Rates{Up: 100, VideoUp: 130}, 1000, 0, 1200, 5)
+	if d.VoiceUpBytes != 0 || d.VideoUpBytes != 1000 || d.VoiceUpKbps != 0 || d.VideoDownBytes != 0 {
+		t.Fatalf("clamp %+v", d)
 	}
 }

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"math/rand"
+	"net"
+	"net/netip"
 	"runtime"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 	"squadvoice/internal/client"
 	"squadvoice/internal/config"
 	"squadvoice/internal/hotkey"
+	"squadvoice/internal/server"
 	"squadvoice/internal/share"
 	"squadvoice/internal/vcodec"
 )
@@ -134,13 +137,19 @@ func TestShareEndToEnd(t *testing.T) {
 	if m.SourceName != "Test pattern" || m.Encoder == "" || m.Quality != "auto" || m.Paused || m.EndReason != "" {
 		t.Fatalf("MyShare %+v", m)
 	}
+	// The session's own video counters include loopback (everyone here is on
+	// this machine); the meter-based Data figures do not, see
+	// TestHostRelayVideoAccounting.
 	waitFor(t, "video bytes counted", func() bool {
-		d := alice.e.Snapshot().Data
-		d2 := bob.e.Snapshot().Data
-		return d.VideoDownBytes > 10_000 && d2.VideoUpBytes > 10_000
+		_, down := alice.e.sess.VideoBytes()
+		up, _ := bob.e.sess.VideoBytes()
+		return down > 10_000 && up > 10_000
 	})
-	if d := bob.e.Snapshot().Data; d.VideoDownBytes != 0 {
-		t.Fatalf("sharer received video: %d", d.VideoDownBytes)
+	if _, down := bob.e.sess.VideoBytes(); down != 0 {
+		t.Fatalf("sharer received video: %d", down)
+	}
+	if d := bob.e.Snapshot().Data; d.VideoUpBytes != 0 || d.VideoDownBytes != 0 {
+		t.Fatalf("loopback video was counted as network use: %+v", d)
 	}
 
 	// The viewer size bounds the picture.
@@ -654,5 +663,122 @@ func TestShareStaticSourceStaysLive(t *testing.T) {
 		if _, st, _ := bob.e.VideoFrame(id); st.State != share.ViewerLive {
 			t.Fatalf("viewer state %v on a static source", st.State)
 		}
+	}
+}
+
+// lanAddr returns an IPv4 address of this machine that is not loopback and
+// carries UDP to itself, or skips: the meter does not count loopback.
+func lanAddr(t *testing.T) netip.Addr {
+	t.Helper()
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(ipn.IP.To4())
+		if !ok || !ip.Is4() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		srv, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, 0)))
+		if err != nil {
+			continue
+		}
+		cli, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, 0)))
+		if err != nil {
+			srv.Close()
+			continue
+		}
+		_ = srv.SetDeadline(time.Now().Add(500 * time.Millisecond))
+		_, werr := cli.WriteToUDPAddrPort([]byte("x"), srv.LocalAddr().(*net.UDPAddr).AddrPort())
+		_, _, rerr := srv.ReadFromUDPAddrPort(make([]byte, 4))
+		srv.Close()
+		cli.Close()
+		if werr == nil && rerr == nil {
+			return ip
+		}
+	}
+	t.Skip("no non-loopback IPv4 address that carries UDP to this machine")
+	return netip.Addr{}
+}
+
+// onLAN makes a node's server (as host) and client (as guest) use the LAN
+// address, so that the meter sees real network traffic. The host's own client
+// still talks to its server over loopback.
+func onLAN(lan netip.Addr, host bool) func(*Options) {
+	return func(o *Options) {
+		prev := o.ServerHook
+		o.ServerHook = func(c *server.Config) {
+			prev(c)
+			port := netip.MustParseAddrPort(c.Listen4).Port()
+			c.Listen4 = netip.AddrPortFrom(netip.IPv4Unspecified(), port).String()
+			c.Candidates = []netip.AddrPort{netip.AddrPortFrom(lan, port)}
+		}
+		if !host {
+			o.ClientBind4 = netip.AddrPortFrom(lan, 0).String()
+		}
+	}
+}
+
+// The host relays a guest's video to another guest. The host's data usage
+// counts that relay as video (in from the sharer, out to the viewer) and not
+// as voice; its own client's loopback link is counted nowhere.
+func TestHostRelayVideoAccounting(t *testing.T) {
+	requireVideo(t)
+	lan := lanAddr(t)
+	alice := newShareNode(t, "Alice", nil, onLAN(lan, true))  // host, does not watch
+	bob := newShareNode(t, "Bob", nil, onLAN(lan, false))     // shares
+	carol := newShareNode(t, "Carol", nil, onLAN(lan, false)) // watches
+	room(t, alice, bob, carol)
+	waitCaps(t, bob)
+	if err := bob.e.StartShare("s1", "auto", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := carol.e.Watch(carol.uid("Bob"), true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "picture", func() bool { img, _, _ := carol.e.VideoFrame(carol.uid("Bob")); return img != nil })
+	var maxVideoUp float64 // the rate is sampled by polling, as the UI does
+	waitFor(t, "relay counted", func() bool {
+		d := alice.e.Snapshot().Data
+		maxVideoUp = max(maxVideoUp, d.VideoUpKbps)
+		return d.VideoUpBytes > 20_000 && d.VideoDownBytes > 20_000
+	})
+	for i := 0; i < 8; i++ {
+		time.Sleep(50 * time.Millisecond)
+		maxVideoUp = max(maxVideoUp, alice.e.Snapshot().Data.VideoUpKbps)
+	}
+
+	a, b, c := alice.e.Snapshot().Data, bob.e.Snapshot().Data, carol.e.Snapshot().Data
+	t.Logf("host:  total up/down %d/%d, video %d/%d, voice %d/%d", a.UpBytes, a.DownBytes, a.VideoUpBytes, a.VideoDownBytes, a.VoiceUpBytes, a.VoiceDownBytes)
+	t.Logf("bob:   total up/down %d/%d, video %d/%d", b.UpBytes, b.DownBytes, b.VideoUpBytes, b.VideoDownBytes)
+	t.Logf("carol: total up/down %d/%d, video %d/%d", c.UpBytes, c.DownBytes, c.VideoUpBytes, c.VideoDownBytes)
+	close := func(x, y uint64) bool {
+		lo, hi := min(x, y), max(x, y)
+		return float64(hi-lo) <= 0.2*float64(hi)+3000
+	}
+	// What the sharer sends is what the host receives, and what the host
+	// sends is what the viewer receives.
+	if !close(a.VideoDownBytes, b.VideoUpBytes) {
+		t.Errorf("host got %d video bytes, sharer sent %d", a.VideoDownBytes, b.VideoUpBytes)
+	}
+	if !close(a.VideoUpBytes, c.VideoDownBytes) {
+		t.Errorf("host sent %d video bytes, viewer got %d", a.VideoUpBytes, c.VideoDownBytes)
+	}
+	// Voice is the rest: it is not inflated by the relayed video.
+	if a.VoiceUpBytes != a.UpBytes-a.VideoUpBytes || a.VoiceDownBytes != a.DownBytes-a.VideoDownBytes {
+		t.Errorf("voice is not total minus video: %+v", a)
+	}
+	if a.VoiceUpBytes > a.VideoUpBytes/4 || a.VoiceDownBytes > a.VideoDownBytes/4 {
+		t.Errorf("voice %d/%d looks inflated by video %d/%d", a.VoiceUpBytes, a.VoiceDownBytes, a.VideoUpBytes, a.VideoDownBytes)
+	}
+	if b.VideoDownBytes != 0 || c.VideoUpBytes != 0 {
+		t.Errorf("wrong direction: sharer down %d, viewer up %d", b.VideoDownBytes, c.VideoUpBytes)
+	}
+	if a.VideoUpKbps > a.UpKbps+0.001 || a.VoiceUpKbps < 0 || a.VoiceDownKbps < 0 {
+		t.Errorf("rates %+v", a)
+	}
+	if maxVideoUp <= 0 {
+		t.Error("the host never showed a video rate")
 	}
 }

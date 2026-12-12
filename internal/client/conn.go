@@ -191,6 +191,7 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 			return
 		}
 		s.videoDown.Add(uint64(len(d) + udpsock.Overhead(from.Addr())))
+		s.cfg.Meter.VideoReceived(from.Addr(), len(d))
 		if f := s.cfg.OnVideo; f != nil {
 			f(sharer, h, data)
 		}
@@ -432,6 +433,7 @@ func (l *link) sendVideo(pl []byte) error {
 	if err == nil {
 		l.s.cfg.Meter.Sent(ep.addr.Addr(), len(dg))
 		l.s.videoUp.Add(uint64(len(dg) + udpsock.Overhead(ep.addr.Addr())))
+		l.s.cfg.Meter.VideoSent(ep.addr.Addr(), len(dg))
 	}
 	return err
 }
