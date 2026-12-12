@@ -53,7 +53,9 @@ type shareUI struct {
 	ops                  map[string]opCache // UI goroutine only
 	qual                 [len(shareQualities)]widget.Clickable
 	cursor, hideApp      widget.Bool
+	audio                widget.Bool
 	cursorInit           bool
+	audioInit            bool
 
 	// Written by background goroutines, guarded by App.mu.
 	sources  []engine.ShareSource
@@ -331,6 +333,32 @@ const (
 	hideAppRowDp = 64
 )
 
+// The option that adds sound to a share.
+const (
+	shareSoundTitle = "Share sound"
+	// shareSoundRowDp is the height the picker reserves for its toggle (the
+	// description may wrap to two lines in a narrow window) plus its gap.
+	shareSoundRowDp = 64
+)
+
+// shareSoundDesc is the line under the toggle: what is sent for the tab (0
+// Windows, 1 Screens, other: both), or why the toggle cannot be used.
+func shareSoundDesc(snap engine.Snapshot, tab int) string {
+	switch {
+	case !snap.ShareCaps.AudioSupported:
+		reason := snap.ShareCaps.AudioReason
+		if reason == "" {
+			reason = "Needs Windows 10 version 2004 or newer."
+		}
+		return reason
+	case tab == 0:
+		return "Only this app's sound is sent."
+	case tab == 1:
+		return "Your computer's sound is sent, without SquadVoice."
+	}
+	return "A window sends only that app's sound. A screen sends your computer's sound, without SquadVoice."
+}
+
 // pickerSheet is the source picker. maxH is the window height in pixels; the
 // list takes what is left.
 func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH int) D {
@@ -358,6 +386,17 @@ func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH i
 		a.cfg.Update(func(c *config.Settings) { c.ShareCursor = v })
 	} else {
 		sh.cursor.Value = s.ShareCursor
+	}
+	if !sh.audioInit {
+		sh.audioInit = true
+		sh.audio.Value = s.ShareAudio
+	}
+	audioOK := snap.ShareCaps.AudioSupported
+	if audioOK && sh.audio.Update(gtx) {
+		v := sh.audio.Value
+		a.cfg.Update(func(c *config.Settings) { c.ShareAudio = v })
+	} else {
+		sh.audio.Value = s.ShareAudio && audioOK
 	}
 	// Hiding our windows only matters for a whole screen, so the toggle is
 	// only there (and only handled) on the Screens tab.
@@ -404,9 +443,10 @@ func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH i
 	// The list takes the room that is left in the window, within limits.
 	// The extra toggle on the Screens tab takes its room from the list.
 	// Screens come in one row of cards, which needs a little less room.
-	fixed, minList := 372, 168
+	fixed, minList := 372+shareSoundRowDp, 168
 	if screensTab {
-		fixed, minList = fixed+hideAppRowDp, 158
+		// One more toggle: in the smallest window the list gives up the room.
+		fixed, minList = fixed+hideAppRowDp, 112
 	}
 	listH := min(max(maxH-gtx.Dp(unit.Dp(fixed)), gtx.Dp(unit.Dp(minList))), gtx.Dp(340))
 	empty := ""
@@ -464,6 +504,9 @@ func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH i
 				return D{}
 			}
 			return layout.Inset{Top: 10}.Layout(gtx, a.toggleRow(hideAppTitle, hideAppDesc, &sh.hideApp))
+		}),
+		layout.Rigid(func(gtx C) D {
+			return layout.Inset{Top: 10}.Layout(gtx, a.toggleRowIf(shareSoundTitle, shareSoundDesc(snap, sh.tab), &sh.audio, audioOK))
 		}),
 		layout.Rigid(func(gtx C) D {
 			if startErr == "" {
@@ -533,6 +576,7 @@ func (a *App) statusSheet(gtx C, snap engine.Snapshot) D {
 		row("Picture", orDash(statLine(my.W, my.H, float64(my.FPS), my.Kbps))),
 		row("Viewers", viewers),
 		row("Encoder", orDash(my.Encoder)),
+		row("Sound", soundText(my)),
 		layout.Rigid(sp(16).Layout),
 		layout.Rigid(func(gtx C) D {
 			return layout.Flex{}.Layout(gtx,
@@ -548,6 +592,18 @@ func (a *App) statusSheet(gtx C, snap engine.Snapshot) D {
 			)
 		}),
 	)
+}
+
+// soundText is the value of the Sound row of the status sheet: on or off, and
+// when sound was asked for but is not there, why.
+func soundText(my engine.MyShareView) string {
+	switch {
+	case my.Audio:
+		return "On"
+	case my.AudioNote != "":
+		return "Off. " + my.AudioNote
+	}
+	return "Off"
 }
 
 func orDash(s string) string {

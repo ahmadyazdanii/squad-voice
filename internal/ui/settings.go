@@ -83,6 +83,7 @@ type settingsState struct {
 	shareQual   [len(shareQualities)]widget.Clickable
 	shareCursor widget.Bool
 	shareHide   widget.Bool
+	shareSound  widget.Bool
 	sharePolicy [len(sharePolicies)]widget.Clickable
 	shareLimit  [8]widget.Clickable // one per config.ShareUploadLimits entry
 }
@@ -506,6 +507,7 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 		st.tray.Value = s.KeepInTray
 		st.shareCursor.Value = s.ShareCursor
 		st.shareHide.Value = s.ShareHideApp
+		st.shareSound.Value = s.ShareAudio
 	}
 	for i := range st.shareQual {
 		if st.shareQual[i].Clicked(gtx) {
@@ -525,6 +527,12 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 		a.syncCapture(snap.MyShare.Active, snap.MyShare.Kind) // applies live during a share
 	} else {
 		st.shareHide.Value = s.ShareHideApp
+	}
+	if snap.ShareCaps.AudioSupported && st.shareSound.Update(gtx) {
+		v := st.shareSound.Value
+		a.cfg.Update(func(c *config.Settings) { c.ShareAudio = v })
+	} else {
+		st.shareSound.Value = s.ShareAudio && snap.ShareCaps.AudioSupported
 	}
 	for i := range st.sharePolicy {
 		if st.sharePolicy[i].Clicked(gtx) && snap.Host != nil {
@@ -657,16 +665,29 @@ func (a *App) sliderRow(gtx C, label string, f *widget.Float, val string) D {
 }
 
 func (a *App) toggleRow(title, desc string, b *widget.Bool) W {
+	return a.toggleRowIf(title, desc, b, true)
+}
+
+// toggleRowIf is toggleRow that can be switched off: a disabled row is dimmed,
+// shows desc (the reason) and ignores clicks.
+func (a *App) toggleRowIf(title, desc string, b *widget.Bool, enabled bool) W {
 	return func(gtx C) D {
+		if !enabled {
+			gtx = gtx.Disabled()
+		}
+		col := colText
+		if !enabled {
+			col = colDim
+		}
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx C) D {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return a.label(gtx, title, 14, colText) }),
+					layout.Rigid(func(gtx C) D { return a.label(gtx, title, 14, col) }),
 					layout.Rigid(func(gtx C) D { return a.sub(gtx, desc) }),
 				)
 			}),
 			layout.Rigid(spx(10).Layout),
-			layout.Rigid(func(gtx C) D { return a.toggle(gtx, b) }),
+			layout.Rigid(func(gtx C) D { return a.toggleState(gtx, b, enabled) }),
 		)
 	}
 }
@@ -989,6 +1010,8 @@ func (a *App) screenPage(snap engine.Snapshot, s config.Settings) []W {
 				layout.Rigid(a.toggleRow("Show cursor", "Others see your mouse pointer in the share.", &st.shareCursor)),
 				layout.Rigid(sp(12).Layout),
 				layout.Rigid(a.toggleRow(hideAppTitle, hideAppDesc, &st.shareHide)),
+				layout.Rigid(sp(12).Layout),
+				layout.Rigid(a.toggleRowIf(shareSoundTitle, shareSoundDesc(snap, -1), &st.shareSound, snap.ShareCaps.AudioSupported)),
 			)
 		}),
 	}

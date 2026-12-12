@@ -76,6 +76,10 @@ type Options struct {
 	NewDecoder   share.NewDecoder
 	VideoDropOut func() bool
 	VideoDropIn  func() bool
+	// ShareAudio replaces the sound capture of a share (tests inject a synthetic
+	// source); it also makes sound sharing count as supported. VideoDropOut and
+	// VideoDropIn drop share sound packets as well.
+	ShareAudio share.StartAudio
 }
 
 // Errors returned to the UI.
@@ -354,7 +358,7 @@ func (e *Engine) newSession(key proto.Keypair, rooms *client.RoomStore, m *udpso
 		Key: key, Name: e.userName(), Rooms: rooms, Timings: e.opt.ClientTimings,
 		Bind4: e.opt.ClientBind4, Logger: e.log,
 		OnVoice: e.onVoice, Meter: m,
-		OnVideo: e.onVideo, OnSharerFeedback: e.onSharerFeedback,
+		OnVideo: e.onVideo, OnSharerFeedback: e.onSharerFeedback, OnShareAudio: e.onShareAudio,
 	}
 	cc.OnCaps = func(c proto.Caps) { e.onCaps(s, c) }
 	cc.OnChange = func() { e.onClientChange(s) }
@@ -980,6 +984,9 @@ func (e *Engine) updateAudio() {
 		e.stMu.Unlock()
 		e.capture = e.fac.NewCapture(e.onCapture, e.onCapState)
 		e.render = e.fac.NewRender(e.onRender, e.onRenState)
+		if sr, ok := e.render.(audio.StereoRenderStream); ok {
+			sr.SetStereoFill(e.onRenderStereo) // the share sound keeps its stereo image
+		}
 		e.render.Start(s.OutputDevice)
 		e.capture.Start(s.InputDevice)
 		if e.hk != nil {

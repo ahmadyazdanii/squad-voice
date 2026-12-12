@@ -91,10 +91,13 @@ func (c *captureState) apply(s *capSettings) {
 
 // renderState is owned by the render thread.
 type renderState struct {
-	mix  [frameSamples]float32
-	tmp  [frameSamples]float32
-	cues cuePlayer
-	lim  *dsp.SoftLimiter
+	mix [frameSamples]float32
+	tmp [frameSamples]float32
+	// Share sound: the stereo frame of one sharer and the sum of all of them.
+	shTmp    [codec.MusicFrameValues]float32
+	shL, shR [frameSamples]float32
+	cues     cuePlayer
+	lim      *dsp.SoftLimiter
 }
 
 // loopRing is a single-producer single-consumer ring of frames used by the
@@ -246,18 +249,12 @@ func (e *Engine) storeLevel(db float64) {
 	e.peakBits.Store(f64bits(c.peak))
 }
 
-// onRender runs on the render audio thread and fills 20 ms of output. It does
-// not allocate.
-func (e *Engine) onRender(out []float32) {
+// mixVoice mixes the voice of everyone and the mic test into r.mix (mono) and
+// reports whether the user is deaf. Every jitter buffer is popped, also while
+// deaf, so that they keep their pace.
+func (e *Engine) mixVoice() (deaf bool) {
 	r := &e.ren
-	if len(out) != frameSamples {
-		clear(out)
-		return
-	}
-	if bits := e.cueReq.Swap(0); bits != 0 {
-		r.cues.start(bits)
-	}
-	deaf := e.deaf.Load()
+	deaf = e.deaf.Load()
 	clear(r.mix[:])
 	var now int64
 	for i := range e.remotes {
@@ -285,6 +282,23 @@ func (e *Engine) onRender(out []float32) {
 			r.mix[j] += v
 		}
 	}
+	return deaf
+}
+
+// onRender is the mono render callback (a render stream that cannot play two
+// channels, as the test fakes): voice, cues and the share sound downmixed to
+// mono ((L+R)/2). It runs on the render audio thread and does not allocate.
+func (e *Engine) onRender(out []float32) {
+	r := &e.ren
+	if len(out) != frameSamples {
+		clear(out)
+		return
+	}
+	if bits := e.cueReq.Swap(0); bits != 0 {
+		r.cues.start(bits)
+	}
+	deaf := e.mixVoice()
+	sound := e.mixShare(deaf)
 	if deaf {
 		r.cues = cuePlayer{}
 		clear(out)
@@ -293,10 +307,49 @@ func (e *Engine) onRender(out []float32) {
 	r.cues.mix(r.mix[:])
 	m := math.Float32frombits(e.master.Load())
 	for j, v := range r.mix {
+		if sound {
+			v += 0.5 * (r.shL[j] + r.shR[j])
+		}
 		r.mix[j] = v * m
 	}
 	r.lim.Process(r.mix[:])
 	copy(out, r.mix[:])
+}
+
+// onRenderStereo is the render callback of a stream that plays two channels (the
+// WASAPI one): the voice and the cues, which are mono, go to both channels
+// equally, and the share sound keeps its stereo image. It runs on the render
+// audio thread and does not allocate.
+func (e *Engine) onRenderStereo(l, rt []float32) {
+	r := &e.ren
+	if len(l) != frameSamples || len(rt) != frameSamples {
+		clear(l)
+		clear(rt)
+		return
+	}
+	if bits := e.cueReq.Swap(0); bits != 0 {
+		r.cues.start(bits)
+	}
+	deaf := e.mixVoice()
+	sound := e.mixShare(deaf)
+	if deaf {
+		r.cues = cuePlayer{}
+		clear(l)
+		clear(rt)
+		return
+	}
+	r.cues.mix(r.mix[:])
+	m := math.Float32frombits(e.master.Load())
+	for j, v := range r.mix {
+		a, b := v, v
+		if sound {
+			a += r.shL[j]
+			b += r.shR[j]
+		}
+		l[j], rt[j] = a*m, b*m
+	}
+	r.lim.Process(l)
+	r.lim.Process(rt)
 }
 
 // atomicString is a string readable from any goroutine.

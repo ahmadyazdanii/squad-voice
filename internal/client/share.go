@@ -109,3 +109,27 @@ func (s *Session) SendVideoPayload(pl []byte) error {
 	}
 	return l.sendVideo(pl)
 }
+
+// SendShareAudio sends one frame of this user's share sound (Opus, 1 to
+// proto.MaxShareAudio bytes). Like video it is counted as share traffic.
+func (s *Session) SendShareAudio(h proto.ShareAudioHeader, opus []byte) error {
+	if len(opus) == 0 || len(opus) > proto.MaxShareAudio {
+		return ErrTooLarge
+	}
+	var b [proto.ShareAudioC2SHeaderLen + proto.MaxShareAudio]byte
+	return s.SendShareAudioPayload(proto.AppendShareAudioC2S(b[:0], h, opus))
+}
+
+// SendShareAudioPayload sends an already encoded ShareAudioC2S payload (as
+// built with proto.AppendShareAudioC2S). It takes the send lock for one
+// datagram only, so voice and pings never wait behind it.
+func (s *Session) SendShareAudioPayload(pl []byte) error {
+	l, err := s.linkOrErr()
+	if err != nil {
+		return err
+	}
+	if len(pl) < proto.ShareAudioC2SHeaderLen+1 || len(pl) > proto.ShareAudioC2SHeaderLen+proto.MaxShareAudio {
+		return ErrTooLarge
+	}
+	return l.sendVideo(pl) // same accounting as video: share traffic
+}

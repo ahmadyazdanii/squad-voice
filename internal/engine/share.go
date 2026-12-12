@@ -60,6 +60,10 @@ type ShareCapsView struct {
 	MayShare bool
 	// Reason is a sentence for the user when sharing is not possible, else "".
 	Reason string
+	// AudioSupported says whether this computer can share sound with a share
+	// (Windows 10 version 2004 or newer); AudioReason is a short reason when not.
+	AudioSupported bool
+	AudioReason    string
 }
 
 // MyShareView describes the share of this user.
@@ -73,6 +77,11 @@ type MyShareView struct {
 	// measured rate and Viewers the number of people watching.
 	W, H, FPS, Kbps int
 	Viewers         int
+	// Audio: the share carries sound now. AudioKbps is its rate and AudioNote
+	// says in words why requested sound is not there ("" otherwise).
+	Audio     bool
+	AudioKbps int
+	AudioNote string
 	// Encoder names the encoder ("... (hardware)" or "Software (Microsoft)").
 	Encoder string
 	// Quality is "auto", "low", "medium" or "high".
@@ -92,8 +101,9 @@ type shareState struct {
 	lastSrc  string
 	endText  string
 	viewers  map[uint8]*viewerEntry
-	wasConn  bool // the session was connected at the last look
-	everConn bool // ... and had been connected before
+	aud      [256]atomic.Pointer[shareAudio] // read by the render thread
+	wasConn  bool                            // the session was connected at the last look
+	everConn bool                            // ... and had been connected before
 
 	cur    atomic.Pointer[share.Sharer]
 	arr    [256]atomic.Pointer[share.Viewer]
@@ -105,6 +115,7 @@ type shareState struct {
 
 type viewerEntry struct {
 	v     *share.Viewer
+	aud   *shareAudio
 	name  string
 	endAt time.Time // since when the sharer is gone (zero while sharing)
 }
@@ -225,6 +236,13 @@ func (l capsLink) SendVideoPayload(pl []byte) error {
 	return l.Session.SendVideoPayload(pl)
 }
 
+func (l capsLink) SendShareAudioPayload(pl []byte) error {
+	if l.drop != nil && l.drop() {
+		return nil
+	}
+	return l.Session.SendShareAudioPayload(pl)
+}
+
 func reasonText(c client.ShareCaps) string {
 	switch {
 	case !c.Supported:
@@ -285,8 +303,10 @@ func (e *Engine) StartShare(srcID, quality string, cursor bool) error {
 	id := e.sh.gen
 	e.sh.endText = ""
 	e.sh.mu.Unlock()
+	areq := e.audioRequest(src)
 	sh, err := share.StartSharer(share.SharerConfig{
 		Link: capsLink{sess, e.opt.VideoDropOut}, Source: src, Quality: qualityByte(quality), Cursor: cursor,
+		Audio: areq, StartAudio: e.opt.ShareAudio,
 		Logger: e.log, NewEncoder: e.opt.NewEncoder,
 		OnEnd:    func(r share.EndReason, err error) { go e.onShareEnd(id, r, err) },
 		OnChange: e.notify,
@@ -406,6 +426,11 @@ func (e *Engine) onVideo(sharer uint8, h proto.VideoHeader, data []byte) {
 		return
 	}
 	v.Push(h, data)
+	if h.Frag == 0 {
+		if a := e.sh.aud[sharer].Load(); a != nil {
+			a.rcv.VideoClock(h.TS) // keeps the sound in step with the picture
+		}
+	}
 }
 
 // Watch starts or stops watching the share of user uid. Only a stream the
@@ -451,7 +476,17 @@ func (e *Engine) Watch(uid uint8, on bool) error {
 	if e.sh.viewers == nil {
 		e.sh.viewers = map[uint8]*viewerEntry{}
 	}
-	e.sh.viewers[uid] = &viewerEntry{v: v, name: name}
+	ent := &viewerEntry{v: v, name: name}
+	if a, err := newShareAudio(e.sharePref(name)); err == nil {
+		for _, u := range st.Roster {
+			if u.ID == uid {
+				a.present.Store(u.Flags&proto.FlagShareAudio != 0)
+			}
+		}
+		ent.aud = a
+		e.sh.aud[uid].Store(a)
+	}
+	e.sh.viewers[uid] = ent
 	e.sh.arr[uid].Store(v)
 	e.notify()
 	return nil
@@ -462,6 +497,7 @@ func (e *Engine) dropViewer(uid uint8) {
 	ent := e.sh.viewers[uid]
 	delete(e.sh.viewers, uid)
 	e.sh.arr[uid].Store(nil)
+	e.sh.aud[uid].Store(nil)
 	e.sh.mu.Unlock()
 	if ent != nil {
 		ent.v.Stop()
@@ -508,9 +544,13 @@ func (e *Engine) syncViewers(roster []proto.RosterEntry) {
 			drop = append(drop, ent.v)
 			delete(e.sh.viewers, uid)
 			e.sh.arr[uid].Store(nil)
+			e.sh.aud[uid].Store(nil)
 			continue
 		}
 		sharing := u.Flags&proto.FlagSharing != 0
+		if ent.aud != nil {
+			ent.aud.present.Store(u.Flags&proto.FlagShareAudio != 0)
+		}
 		ent.v.SetSharerState(sharing, u.Flags&proto.FlagSharePaused != 0)
 		switch {
 		case sharing:
@@ -521,6 +561,7 @@ func (e *Engine) syncViewers(roster []proto.RosterEntry) {
 			drop = append(drop, ent.v)
 			delete(e.sh.viewers, uid)
 			e.sh.arr[uid].Store(nil)
+			e.sh.aud[uid].Store(nil)
 		}
 	}
 	e.sh.mu.Unlock()
@@ -566,6 +607,7 @@ func (e *Engine) shutdownShare() {
 	for uid, ent := range e.sh.viewers {
 		vs = append(vs, ent.v)
 		e.sh.arr[uid].Store(nil)
+		e.sh.aud[uid].Store(nil)
 	}
 	e.sh.viewers = nil
 	e.sh.wasConn, e.sh.everConn = false, false
@@ -690,7 +732,8 @@ func (e *Engine) onShareHotkey() {
 
 func (e *Engine) shareCapsView(sess *client.Session) ShareCapsView {
 	c := sess.ShareCaps()
-	return ShareCapsView{Supported: c.Supported, MayShare: c.MayShare, Reason: reasonText(c)}
+	ok, why := e.shareAudioSupported()
+	return ShareCapsView{Supported: c.Supported, MayShare: c.MayShare, Reason: reasonText(c), AudioSupported: ok, AudioReason: why}
 }
 
 func (e *Engine) myShareView() MyShareView {
@@ -713,6 +756,7 @@ func (e *Engine) myShareView() MyShareView {
 	}
 	v.W, v.H, v.FPS, v.Kbps, v.Viewers = st.W, st.H, st.FPS, st.Kbps, st.Viewers
 	v.Quality = qualityName(st.Quality)
+	v.Audio, v.AudioKbps, v.AudioNote = st.Audio, st.AudioKbps, st.AudioErr
 	v.Encoder = st.Encoder.Name
 	if st.Encoder.Hardware {
 		v.Encoder += " (hardware)"

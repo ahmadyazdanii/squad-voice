@@ -469,6 +469,13 @@ func (a *App) userHeader(gtx C, u engine.UserView, row *userRow, expanded bool) 
 											return layout.Inset{Left: 6}.Layout(gtx, func(gtx C) D { return a.shareChip(gtx, u, &row.watch) })
 										}),
 										layout.Rigid(func(gtx C) D {
+											if !u.Sharing || !u.ShareAudio {
+												return D{}
+											}
+											// The share has sound.
+											return layout.Inset{Left: 4}.Layout(gtx, func(gtx C) D { return a.icon(gtx, icVolumeUp, 15, colSub) })
+										}),
+										layout.Rigid(func(gtx C) D {
 											if u.Host {
 												return layout.Inset{Left: 6}.Layout(gtx, func(gtx C) D { return a.icon(gtx, icStar, 16, colWarn) })
 											}

@@ -31,6 +31,7 @@ type fakeLink struct {
 	mu        sync.Mutex
 	states    []proto.ShareState
 	payloads  [][]byte
+	audio     [][]byte
 	watches   []bool
 	feedbacks []proto.ViewerFeedback
 	rtt       time.Duration
@@ -242,4 +243,27 @@ func waitUntil(t *testing.T, what string, f func() bool) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatalf("timeout waiting for %s", what)
+}
+
+func (l *fakeLink) SendShareAudioPayload(p []byte) error {
+	if l.down.Load() {
+		return errors.New("down")
+	}
+	l.mu.Lock()
+	l.audio = append(l.audio, append([]byte(nil), p...))
+	l.mu.Unlock()
+	return nil
+}
+
+// audioPackets parses the share sound sent so far.
+func (l *fakeLink) audioPackets() (hs []proto.ShareAudioHeader, opus [][]byte) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, p := range l.audio {
+		if h, o, err := proto.ParseShareAudioC2S(p); err == nil {
+			hs = append(hs, h)
+			opus = append(opus, o)
+		}
+	}
+	return hs, opus
 }

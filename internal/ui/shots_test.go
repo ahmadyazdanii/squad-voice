@@ -45,6 +45,11 @@ type fakeBackend struct {
 
 	// Picker previews by source id; a missing one fails.
 	thumbs, icons map[string]*image.RGBA
+
+	// Share sound of the watched sharers.
+	audio   engine.ShareAudioView
+	volSet  []int
+	muteSet []bool
 }
 
 func (f *fakeBackend) Snapshot() engine.Snapshot                       { return f.snap }
@@ -124,6 +129,26 @@ func (f *fakeBackend) SetViewerSize(uid uint8, w, h int) {
 		f.vsize = map[uint8]image.Point{}
 	}
 	f.vsize[uid] = image.Pt(w, h)
+}
+func (f *fakeBackend) ShareAudio(uint8) engine.ShareAudioView {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.audio.Percent == 0 && !f.audio.Present && !f.audio.Muted {
+		return engine.ShareAudioView{Percent: 100}
+	}
+	return f.audio
+}
+func (f *fakeBackend) SetShareVolume(_ uint8, p int) {
+	f.mu.Lock()
+	f.volSet = append(f.volSet, p)
+	f.audio.Percent = p
+	f.mu.Unlock()
+}
+func (f *fakeBackend) SetShareMuted(_ uint8, m bool) {
+	f.mu.Lock()
+	f.muteSet = append(f.muteSet, m)
+	f.audio.Muted = m
+	f.mu.Unlock()
 }
 func (f *fakeBackend) VideoFrame(uint8) (*image.RGBA, share.ViewerStats, uint64) {
 	f.mu.Lock()

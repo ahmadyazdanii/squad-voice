@@ -34,10 +34,16 @@ const (
 	// Rate limits (authenticated flood protection).
 	videoRate  = 1500.0 // video packets/s from one sharer
 	videoBurst = 600.0
-	feedbackRL = 50.0 // ViewerFeedback messages/s from one viewer
-	feedbackB  = 50.0
-	nackRate   = 300.0 // retransmitted packets/s to one viewer
-	nackBurst  = 300.0
+	// audioRate and audioBurst limit the share sound packets of one sharer: 50 per
+	// second are sent, twice that is room for catching up after a stall.
+	audioRate  = 100.0
+	audioBurst = 50.0
+	// maxPrioPackets bounds the priority lane of one viewer queue (over a second of sound; more than the sharer burst).
+	maxPrioPackets = 64
+	feedbackRL     = 50.0 // ViewerFeedback messages/s from one viewer
+	feedbackB      = 50.0
+	nackRate       = 300.0 // retransmitted packets/s to one viewer
+	nackBurst      = 300.0
 )
 
 type qkey struct {
@@ -47,8 +53,11 @@ type qkey struct {
 
 // vq is the queue of one viewer for one stream.
 type vq struct {
-	key    qkey
-	items  [][]byte
+	key   qkey
+	items [][]byte
+	// prio is the priority lane (share sound): it leaves before any video and
+	// is not held back by the video rate or the aggregate cap.
+	prio   [][]byte
 	head   int
 	bytes  int
 	tokens float64 // bytes that may be sent now (may go negative: debt)
@@ -134,6 +143,29 @@ func (vp *videoPacer) enqueue(viewer *sess, st *stream, p []byte) (overflow bool
 	return overflow
 }
 
+// enqueueAudio adds a share sound packet to the priority lane of the queue of
+// viewer. It never waits behind video; when the lane is full the oldest packet
+// goes, because stale sound is worth nothing.
+func (vp *videoPacer) enqueueAudio(viewer *sess, st *stream, p []byte) {
+	k := qkey{viewer, st}
+	vp.mu.Lock()
+	q := vp.queues[k]
+	if q == nil {
+		q = &vq{key: k}
+		vp.queues[k] = q
+		vp.list = append(vp.list, q)
+	}
+	if len(q.prio) >= maxPrioPackets {
+		copy(q.prio, q.prio[1:])
+		q.prio[len(q.prio)-1] = nil
+		q.prio = q.prio[:len(q.prio)-1]
+		vp.queued.Add(-1)
+	}
+	q.prio = append(q.prio, p)
+	vp.queued.Add(1)
+	vp.mu.Unlock()
+}
+
 // drain returns the packets that may be sent at time now (unix nanos). The
 // slice is valid until the next call. Each queue is limited to its own rate
 // and, if set, all queues together to the aggregate cap; queues take turns
@@ -163,6 +195,20 @@ func (vp *videoPacer) drain(now int64) []sendItem {
 		}
 		q.last = now
 		q.tokens = min(q.tokens+dt*rate, rate*max(burstWindow.Seconds(), dt)+proto.MaxDatagram)
+	}
+	// The priority lane goes first and out of turn. Its bytes still count against
+	// the queue and the aggregate budgets, so video pays for it.
+	for _, q := range vp.list {
+		for i, p := range q.prio {
+			vp.queued.Add(-1)
+			q.tokens -= float64(len(p))
+			if limit > 0 {
+				vp.gTokens -= float64(len(p))
+			}
+			vp.out = append(vp.out, sendItem{to: q.key.viewer, p: p})
+			q.prio[i] = nil
+		}
+		q.prio = q.prio[:0]
 	}
 	// Queues take turns; the turn carries over between calls so that under a
 	// tight aggregate cap the queue listed first does not always win.
@@ -194,7 +240,7 @@ func (vp *videoPacer) remove(match func(qkey) bool) {
 	kept := vp.list[:0]
 	for _, q := range vp.list {
 		if match(q.key) {
-			vp.queued.Add(-int64(q.len()))
+			vp.queued.Add(-int64(q.len() + len(q.prio)))
 			delete(vp.queues, q.key)
 			continue
 		}

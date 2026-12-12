@@ -79,6 +79,7 @@ type sess struct {
 	vl       voiceLimiter
 	cl       voiceLimiter // authenticated control packets (not voice, video, feedback)
 	vidl     voiceLimiter // video fragments from a sharer
+	audl     voiceLimiter // share sound packets from a sharer
 	fbl      voiceLimiter // ViewerFeedback
 	nackl    voiceLimiter // video retransmissions served to this viewer
 

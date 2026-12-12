@@ -52,6 +52,8 @@ type UserView struct {
 	// roster). Watching: the user watches at least one share. Viewing: this
 	// client has a viewer open for the user (see Engine.Watch).
 	Sharing, SharePaused, Watching, Viewing bool
+	// ShareAudio: the user's share has sound (from the roster).
+	ShareAudio bool
 	// Local playback settings (not for Self).
 	VolumePct  int
 	LocalMuted bool
@@ -229,7 +231,7 @@ func (e *Engine) Snapshot() Snapshot {
 				Muted: u.Flags&proto.FlagMuted != 0, Deafened: u.Flags&proto.FlagDeafened != 0,
 				ServerMuted: u.Flags&proto.FlagServerMuted != 0,
 				PingMs:      int(u.Ping), LossPct: int(u.Loss), VolumePct: 100,
-				Sharing: u.Flags&proto.FlagSharing != 0, SharePaused: u.Flags&proto.FlagSharePaused != 0,
+				Sharing: u.Flags&proto.FlagSharing != 0, SharePaused: u.Flags&proto.FlagSharePaused != 0, ShareAudio: u.Flags&proto.FlagShareAudio != 0,
 				Watching: u.Flags&proto.FlagWatching != 0, Viewing: e.viewing(u.ID),
 			}
 			if u.ID == st.UserID {

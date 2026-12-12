@@ -3,6 +3,7 @@ package ui
 import (
 	"image"
 	"image/color"
+	"math"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"squadvoice/internal/engine"
 	"squadvoice/internal/share"
 )
 
@@ -150,6 +152,9 @@ type viewerWin struct {
 	click      gesture.Click
 	fsBtn      widget.Clickable
 	closeBtn   widget.Clickable
+	// Sound of the share: the speaker button (mute) and the volume slider (0-200%).
+	muteBtn widget.Clickable
+	vol     widget.Float
 }
 
 func newViewerWin(a *App, uid uint8, name string) *viewerWin {
@@ -230,7 +235,7 @@ func (v *viewerWin) setFullscreen(on bool) {
 }
 
 // input handles keys, double clicks, the overlay buttons and mouse activity.
-func (v *viewerWin) input(gtx C) {
+func (v *viewerWin) input(gtx C, av engine.ShareAudioView) {
 	for {
 		ev, ok := gtx.Event(key.Filter{Name: key.NameF11}, key.Filter{Name: key.NameEscape},
 			pointer.Filter{Target: v, Kinds: pointer.Move | pointer.Press | pointer.Drag | pointer.Enter | pointer.Scroll,
@@ -268,6 +273,7 @@ func (v *viewerWin) input(gtx C) {
 	if v.closeBtn.Clicked(gtx) {
 		v.close()
 	}
+	v.audioInput(gtx, av)
 }
 
 var black = color.NRGBA{A: 0xff}
@@ -276,7 +282,8 @@ var black = color.NRGBA{A: 0xff}
 func (v *viewerWin) layout(gtx C) D {
 	size := gtx.Constraints.Max
 	gtx.Constraints.Min = image.Point{} // overlays take their natural size
-	v.input(gtx)
+	av := v.be.ShareAudio(v.uid)
+	v.input(gtx, av)
 	if size != v.size && size.X > 0 && size.Y > 0 {
 		v.size = size
 		v.be.SetViewerSize(v.uid, size.X, size.Y)
@@ -343,7 +350,7 @@ func (v *viewerWin) layout(gtx C) D {
 		a.Pop()
 	}
 	if v.hide.visible(gtx.Now) {
-		v.topBar(gtx, st)
+		v.topBar(gtx, st, av)
 		gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(v.hide.remaining(gtx.Now) + 20*time.Millisecond)})
 	}
 
@@ -372,14 +379,78 @@ func (v *viewerWin) drawPicture(gtx C, size image.Point) {
 	tr.Pop()
 }
 
+// audioInput handles the speaker button and the volume slider: the volume and the
+// mute are kept for this sharer by the engine and only touch this share.
+func (v *viewerWin) audioInput(gtx C, av engine.ShareAudioView) {
+	if v.muteBtn.Clicked(gtx) {
+		v.be.SetShareMuted(v.uid, !av.Muted)
+	}
+	if v.vol.Update(gtx) {
+		pct := int(math.Round(float64(v.vol.Value) * 200))
+		if pct >= 96 && pct <= 104 {
+			pct = 100
+		}
+		v.be.SetShareVolume(v.uid, pct)
+		v.vol.Value = float32(pct) / 200
+		// Moving the slider of a muted sound unmutes it, like a mixer does.
+		if av.Muted && pct > 0 {
+			v.be.SetShareMuted(v.uid, false)
+		}
+	} else if !v.vol.Dragging() {
+		v.vol.Value = float32(av.Percent) / 200
+	}
+}
+
+// Sizes of the sound controls of the top bar, in dp.
+const (
+	soundSliderDp  = 96
+	soundLabelDp   = 44
+	soundWideBarDp = 560 // the percentage is shown from this window width on
+)
+
+// soundControls is the speaker button (mute) and the volume slider of the top
+// bar; there is nothing when the share has no sound. barW is the bar width in
+// pixels.
+func (v *viewerWin) soundControls(gtx C, av engine.ShareAudioView, barW int) D {
+	if !av.Present {
+		return D{}
+	}
+	ic, col := icVolumeUp, colText
+	if av.Muted || av.Percent == 0 {
+		ic, col = icVolumeOff, colWarn
+	}
+	wide := barW >= gtx.Dp(soundWideBarDp)
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		layout.Rigid(func(gtx C) D { return v.ui.iconButton(gtx, &v.muteBtn, ic, col, 38) }),
+		layout.Rigid(func(gtx C) D {
+			gtx.Constraints.Min.X = gtx.Dp(soundSliderDp)
+			gtx.Constraints.Max.X = gtx.Dp(soundSliderDp)
+			if av.Muted {
+				return v.ui.slider(gtx, &v.vol, colDim)
+			}
+			return v.ui.slider(gtx, &v.vol, colAccent)
+		}),
+		layout.Rigid(func(gtx C) D {
+			if !wide {
+				return layout.Spacer{Width: 8}.Layout(gtx)
+			}
+			return layout.Inset{Left: 8, Right: 8}.Layout(gtx, func(gtx C) D {
+				gtx.Constraints.Min.X = gtx.Dp(soundLabelDp - 16)
+				return v.ui.label(gtx, strconvI(int(math.Round(float64(v.vol.Value)*200)))+"%", 13, colText, oneLine)
+			})
+		}),
+	)
+}
+
 // topBar is the overlay shown while the mouse moves: name, picture
 // information, fullscreen and close.
-func (v *viewerWin) topBar(gtx C, st share.ViewerStats) {
+func (v *viewerWin) topBar(gtx C, st share.ViewerStats, av engine.ShareAudioView) {
 	ic := icFullscreen
 	if v.fullscreen {
 		ic = icFullscreenExit
 	}
 	info := statLine(st.W, st.H, st.FPS, st.Kbps)
+	size := gtx.Constraints.Max.X
 	m := op.Record(gtx.Ops)
 	dims := layout.Inset{Left: 14, Right: 6, Top: 4, Bottom: 4}.Layout(gtx, func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -397,6 +468,7 @@ func (v *viewerWin) topBar(gtx C, st share.ViewerStats) {
 					}),
 				)
 			}),
+			layout.Rigid(func(gtx C) D { return v.soundControls(gtx, av, size) }),
 			layout.Rigid(func(gtx C) D { return v.ui.iconButton(gtx, &v.fsBtn, ic, colText, 38) }),
 			layout.Rigid(func(gtx C) D { return v.ui.iconButton(gtx, &v.closeBtn, icClose, colText, 38) }),
 		)

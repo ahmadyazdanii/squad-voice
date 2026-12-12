@@ -195,6 +195,16 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		if f := s.cfg.OnVideo; f != nil {
 			f(sharer, h, data)
 		}
+	case proto.MsgShareAudioS2C:
+		sharer, h, opus, err := proto.ParseShareAudioS2C(pl)
+		if err != nil {
+			return
+		}
+		s.videoDown.Add(uint64(len(d) + udpsock.Overhead(from.Addr()))) // share traffic, like video
+		s.cfg.Meter.VideoReceived(from.Addr(), len(d))
+		if f := s.cfg.OnShareAudio; f != nil {
+			f(sharer, h, opus)
+		}
 	case proto.MsgSharerFeedback:
 		var nk [proto.MaxNacks]uint16
 		if fb, err := proto.ParseSharerFeedback(pl, nk[:0]); err == nil {

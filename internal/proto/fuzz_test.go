@@ -21,6 +21,8 @@ func FuzzParsers(f *testing.F) {
 	f.Add(AppendVideoS2C(nil, 3, VideoHeader{Seq: 1, Frag: 1, Frags: 2}, []byte{1, 2}))
 	f.Add(AppendViewerFeedback(nil, ViewerFeedback{Sharer: 1, Nacks: []uint16{4, 5}}))
 	f.Add(AppendSharerFeedback(nil, SharerFeedback{Viewers: 1, Nacks: []uint16{4, 5}}))
+	f.Add(AppendShareAudioC2S(nil, ShareAudioHeader{Stream: 1, Seq: 2, TS: 3, Flags: 1}, []byte{1, 2, 3}))
+	f.Add(AppendShareAudioS2C(nil, 3, ShareAudioHeader{Stream: 1, Seq: 2, TS: 3}, []byte{1, 2, 3}))
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		ParseVoiceC2S(b)
@@ -34,6 +36,7 @@ func FuzzParsers(f *testing.F) {
 		ParseShareState(b)
 		ParseWatch(b)
 		fuzzVideo(t, b)
+		fuzzShareAudio(t, b)
 		parseInitPayload(b)
 		DatagramSessionID(b)
 		k := MAC1Key([32]byte{1})

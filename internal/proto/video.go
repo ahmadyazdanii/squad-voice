@@ -25,6 +25,9 @@ const (
 const (
 	ShareActive = 1 << 0
 	SharePaused = 1 << 1
+	// ShareAudio says the share carries sound (ShareAudioC2S packets follow).
+	// Peers from before share sound ignore the bit.
+	ShareAudio = 1 << 2
 )
 
 // Video fragment flags.
@@ -97,6 +100,9 @@ func (s ShareState) Active() bool { return s.Flags&ShareActive != 0 }
 
 // Paused reports whether the share is paused.
 func (s ShareState) Paused() bool { return s.Flags&SharePaused != 0 }
+
+// Audio reports whether the share carries sound.
+func (s ShareState) Audio() bool { return s.Flags&ShareAudio != 0 }
 
 // Valid reports whether the size and rate of an active share are within the
 // protocol bounds (even sizes of 16..1920 x 16..1088, 1..30 fps).

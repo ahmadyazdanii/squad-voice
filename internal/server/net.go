@@ -112,7 +112,7 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	}
 	// Voice, video and viewer feedback have their own buckets; everything
 	// else shares the control bucket.
-	if t := pl[0]; t != proto.MsgVoiceC2S && t != proto.MsgVideoC2S && t != proto.MsgViewerFeedback &&
+	if t := pl[0]; t != proto.MsgVoiceC2S && t != proto.MsgVideoC2S && t != proto.MsgShareAudioC2S && t != proto.MsgViewerFeedback &&
 		!sc.cl.allowAt(now, ctlRate, ctlBurst) {
 		return // authenticated flood protection; lastRecv was already updated
 	}
@@ -128,6 +128,9 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	case proto.MsgVideoC2S:
 		r.s.meter.VideoReceived(from.Addr(), len(d)) // counted as video, whatever happens to it next
 		r.video(sc, pl, now)
+	case proto.MsgShareAudioC2S:
+		r.s.meter.VideoReceived(from.Addr(), len(d)) // share traffic, whatever happens to it next
+		r.shareAudio(sc, pl, now)
 	case proto.MsgViewerFeedback:
 		r.viewerFeedback(sc, pl, now)
 	case proto.MsgBye:

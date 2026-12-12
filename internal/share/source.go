@@ -102,7 +102,7 @@ func infoOf(s screen.Source) SourceInfo {
 	if s.Kind == screen.KindMonitor {
 		k = KindScreen
 	}
-	return SourceInfo{ID: s.ID, Kind: k, Name: s.Name, Exe: s.Exe, Primary: s.Primary, W: s.Width, H: s.Height}
+	return SourceInfo{ID: s.ID, Kind: k, Name: s.Name, Exe: s.Exe, PID: s.PID, Primary: s.Primary, W: s.Width, H: s.Height}
 }
 
 type screenSource struct{ src screen.Source }
