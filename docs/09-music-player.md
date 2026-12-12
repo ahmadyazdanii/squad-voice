@@ -12,7 +12,7 @@ Any member can play the sound of one application on their PC (Spotify, a browser
    |  media (SMTC): title, artist,         |                                  ducking envelope
    |  cover (96x96 JPEG, <= 12 KB)         |                                  volume, mute -> mix
    v                                       v
- Opus 64/96/128 kbit/s ----> MusicAudioC2S ---> MusicAudioS2C ----> everyone except the player
+ Opus 96/128/320 kbit/s ----> MusicAudioC2S ---> MusicAudioS2C ----> everyone except the player
  DTX after 1 s of silence    MusicState/Meta    MusicInfo/Meta        and deafened users
 ```
 
@@ -38,7 +38,7 @@ Any member can play the sound of one application on their PC (Spotify, a browser
 
 The player picks an application from the list of audio sessions that are producing sound (`appaudio.ListSessions`, one entry per executable, SquadVoice itself never listed). The capture is `INCLUDE_TARGET_PROCESS_TREE` for that process (a browser's audio process is a child of the browser), 48 kHz stereo float, 20 ms frames.
 
-Opus is `MusicEncoder` at 64, 96 or 128 kbit/s (Low, Normal, High; setting `musicQuality`, default Normal), constrained VBR, application AUDIO, no in-band FEC (CELT has none at these rates; loss is repaired by NACK).
+Opus is `MusicEncoder` at 96, 128 or 320 kbit/s (Low, Normal, High; setting `musicQuality`, default Normal), constrained VBR, application AUDIO, no in-band FEC (CELT has none at these rates; loss is repaired by NACK). A frame is about 240, 320 and 800 bytes on average; the encoder buffer is `codec.MaxMusicPacketBytes` (1000 bytes, the protocol limit `MaxMusicAudio`), so a packet, also the first of a stream which can spike, never exceeds it. Voice and share sound keep the 400-byte limit and their own rates (the share sound stays at 96 or 64 kbit/s).
 
 DTX: after 50 silent frames (1 s) the player sends the last frame with the `MusicDTX` flag and then nothing, so a pause in the app costs no traffic. The sequence number does not advance during DTX. The state message (once a second) keeps the stream alive.
 
@@ -61,8 +61,8 @@ Details and byte layouts are in section 2.9.2. In short:
 - `MusicState` (player, every second while playing, three times on stop): active flag, stream epoch, quality, application name. The server creates the stream from it and expires it after 3 s without one.
 - `MusicInfo` (server to everyone): the player, epoch, quality and application name. On every change and every 2 s while music plays, and three times when it ends. A client treats 6 s without one as the end.
 - `MusicMeta` (player) and `MusicMetaS2C`: the track text (title at most 96 bytes, artist at most 64, sanitized like names) and the cover in chunks of at most 1000 bytes with an index and count, tied together by a one-byte version. The server caches the current track data. A user who joins later gets it, and everybody gets it once more 3 s after a change in case a packet was lost. Limits: 2 text messages per second, 30 cover chunks per second.
-- `MusicAudioC2S` and `MusicAudioS2C`: epoch, sequence, timestamp, flags, at most 400 Opus bytes. Relayed to every admitted user except the player, deafened users and users who do not listen. Per player 100 packets per second, burst 50.
-- `MusicNack`: both ways. A listener asks the server for frames; the server answers from its ring (the last 128 frames, 2.5 s) to that listener only, limited to 150 frames per second. The server asks the player for frames the uplink lost (each number at most twice), and the player answers from a ring of its own; those frames are then relayed to everybody.
+- `MusicAudioC2S` and `MusicAudioS2C`: epoch, sequence, timestamp, flags, at most 1000 Opus bytes. Relayed to every admitted user except the player, deafened users and users who do not listen. Per player 100 packets per second, burst 50.
+- `MusicNack`: both ways. A listener asks the server for frames; the server answers from its ring (the last 128 frames, 2.5 s, about 100 KB at 320 kbit/s) to that listener only, limited to 150 frames per second. The server asks the player for frames the uplink lost (each number at most twice), and the player answers from a ring of its own; those frames are then relayed to everybody.
 
 The audio goes through the priority lane of the video pacer (the one share sound uses): it leaves before queued video and does not wait behind a keyframe, and the bytes still count against the aggregate budget so video pays for it. Voice never waits behind any of it.
 

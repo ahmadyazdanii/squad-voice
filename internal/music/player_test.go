@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"squadvoice/internal/codec"
+	"squadvoice/internal/config"
 	"squadvoice/internal/media"
 	"squadvoice/internal/proto"
 )
@@ -63,7 +64,7 @@ func TestPlayerSendsStateAndAudio(t *testing.T) {
 	if !st.Active() || st.Epoch != 5 || st.Quality != proto.MusicNormal || st.App != "Spotify" {
 		t.Fatalf("state %+v", st)
 	}
-	if s := p.Stats(); s.Frames != 10 || !s.Sending || s.Kbps < 40 || s.Kbps > 130 {
+	if s := p.Stats(); s.Frames != 10 || !s.Sending || s.Kbps < 80 || s.Kbps > 180 {
 		t.Fatalf("stats %+v", s)
 	}
 	p.Stop()
@@ -84,6 +85,7 @@ func TestPlayerSendsStateAndAudio(t *testing.T) {
 
 func TestPlayerQualityBitrates(t *testing.T) {
 	var rates [3]int
+	var maxes [3]int
 	for q := Low; q <= High; q++ {
 		q := q
 		_, link, fc, _ := startTestPlayer(t, func(c *PlayerConfig) { c.Quality = q })
@@ -91,13 +93,38 @@ func TestPlayerQualityBitrates(t *testing.T) {
 		total := 0
 		for _, pl := range link.audio {
 			total += len(pl) - proto.MusicAudioC2SHeaderLen
+			maxes[q] = max(maxes[q], len(pl)-proto.MusicAudioC2SHeaderLen)
+			if len(pl) > proto.MusicAudioC2SHeaderLen+proto.MaxMusicAudio {
+				t.Fatalf("quality %d: payload of %d bytes", q, len(pl))
+			}
 		}
 		rates[q] = total * 8 / 2 / 1000 // 100 frames = 2 s
 	}
 	if !(rates[Low] < rates[Normal] && rates[Normal] < rates[High]) {
 		t.Fatalf("rates not ordered: %v kbit/s", rates)
 	}
-	t.Logf("kbit/s low %d, normal %d, high %d", rates[Low], rates[Normal], rates[High])
+	for q, want := range [3]int{96, 128, 320} {
+		if got := rates[q]; got < want*8/10 || got > want*13/10 {
+			t.Errorf("quality %d sends %d kbit/s, want about %d", q, got, want)
+		}
+	}
+	t.Logf("kbit/s low %d, normal %d, high %d; max Opus bytes %v", rates[Low], rates[Normal], rates[High], maxes)
+}
+
+func TestQualityBitrates(t *testing.T) {
+	for q, want := range map[Quality]int{Low: 96000, Normal: 128000, High: 320000} {
+		if q.Bitrate() != want {
+			t.Errorf("quality %d: %d", q, q.Bitrate())
+		}
+	}
+	for q, want := range map[config.MusicQuality]int{config.MusicLow: 96, config.MusicNormal: 128, config.MusicHigh: 320, "": 128} {
+		if q.Kbps() != want || FromConfig(q).Bitrate() != want*1000 {
+			t.Errorf("config quality %q: %d kbit/s", q, q.Kbps())
+		}
+	}
+	if codec.MaxMusicPacketBytes != proto.MaxMusicAudio {
+		t.Errorf("codec limit %d, protocol limit %d", codec.MaxMusicPacketBytes, proto.MaxMusicAudio)
+	}
 }
 
 func TestPlayerDTXAfterASecondOfSilence(t *testing.T) {

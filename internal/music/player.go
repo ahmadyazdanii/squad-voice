@@ -90,7 +90,7 @@ type Player struct {
 	seq    uint16
 	silent int
 	inDTX  bool
-	pkt    [codec.MaxPacketBytes]byte
+	pkt    [codec.MaxMusicPacketBytes]byte
 	buf    [proto.MusicAudioC2SHeaderLen + proto.MaxMusicAudio]byte
 
 	ringMu sync.Mutex

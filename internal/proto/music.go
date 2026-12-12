@@ -62,9 +62,9 @@ const (
 
 // Music qualities of MusicState (the stereo Opus rate).
 const (
-	MusicLow    = 0 // 64 kbit/s
-	MusicNormal = 1 // 96 kbit/s
-	MusicHigh   = 2 // 128 kbit/s
+	MusicLow    = 0 // 96 kbit/s
+	MusicNormal = 1 // 128 kbit/s
+	MusicHigh   = 2 // 320 kbit/s
 )
 
 // MusicState and MusicInfo flags.
@@ -249,8 +249,10 @@ const (
 const (
 	MusicAudioC2SHeaderLen = 9  // type, epoch, seq(2), ts(4), flags
 	MusicAudioS2CHeaderLen = 10 // type, player, epoch, seq(2), ts(4), flags
-	// MaxMusicAudio is the most Opus bytes of one frame (same as voice).
-	MaxMusicAudio = MaxOpus
+	// MaxMusicAudio is the most Opus bytes of one music frame. It is larger than
+	// MaxOpus (voice and share sound): 320 kbit/s stereo is about 800 bytes per
+	// 20 ms. A payload of 10 + 1000 bytes stays well inside MaxPlaintext.
+	MaxMusicAudio = 1000
 	// MusicAudioS2CFlagsOffset is where the flags byte sits in a MusicAudioS2C
 	// payload.
 	MusicAudioS2CFlagsOffset = 9

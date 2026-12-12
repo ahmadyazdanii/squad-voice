@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"squadvoice/internal/appaudio"
-	"squadvoice/internal/codec"
 	"squadvoice/internal/config"
 	"squadvoice/internal/media"
 	"squadvoice/internal/proto"
@@ -29,15 +28,22 @@ const (
 	High   = Quality(proto.MusicHigh)
 )
 
-// Bitrate is the Opus rate in bit/s: 64, 96 or 128 kbit/s.
+// Bitrates of the qualities in bit/s: 96, 128 (the default) and 320 kbit/s.
+const (
+	LowBitrate    = 96000
+	NormalBitrate = 128000
+	HighBitrate   = 320000
+)
+
+// Bitrate is the Opus rate in bit/s: 96, 128 or 320 kbit/s.
 func (q Quality) Bitrate() int {
 	switch q {
 	case Low:
-		return 64000
+		return LowBitrate
 	case High:
-		return 128000
+		return HighBitrate
 	}
-	return codec.MusicBitrate
+	return NormalBitrate
 }
 
 // FromConfig maps the stored setting to a Quality.

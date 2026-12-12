@@ -10,7 +10,7 @@ import (
 // the file. Unknown values read as "" and clamp to normal.
 type MusicQuality string
 
-// Music qualities: 64, 96 and 128 kbit/s.
+// Music qualities: 96, 128 and 320 kbit/s.
 const (
 	MusicLow    MusicQuality = "low"
 	MusicNormal MusicQuality = "normal"
@@ -33,11 +33,11 @@ func (q MusicQuality) valid() bool { return q == MusicLow || q == MusicNormal ||
 func (q MusicQuality) Kbps() int {
 	switch q {
 	case MusicLow:
-		return 64
+		return 96
 	case MusicHigh:
-		return 128
+		return 320
 	}
-	return 96
+	return 128
 }
 
 // MusicPrefKey is the key of the Music player's playback preference (volume

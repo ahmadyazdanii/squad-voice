@@ -32,11 +32,11 @@ var musicQualities = [...]struct {
 func musicQualityLine(q config.MusicQuality) string {
 	switch q {
 	case config.MusicLow:
-		return "Stereo, 64 kbit/s. Uses the least data."
+		return "Stereo, 96 kbit/s. Saves data."
 	case config.MusicHigh:
-		return "Stereo, 128 kbit/s. Best sound."
+		return "Stereo, 320 kbit/s. Best sound; needs a good connection."
 	}
-	return "Stereo, 96 kbit/s. Good for most music."
+	return "Stereo, 128 kbit/s. Good for most music."
 }
 
 type musicUI struct {
@@ -374,7 +374,9 @@ func (a *App) musicSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH in
 		layout.Rigid(sp(4).Layout),
 		layout.Rigid(func(gtx C) D { return a.segmented(gtx, qb[:], ql[:], qsel, 34) }),
 		layout.Rigid(sp(6).Layout),
-		layout.Rigid(func(gtx C) D { return a.label(gtx, musicQualityLine(s.MusicQuality), 12.5, colSub) }),
+		layout.Rigid(func(gtx C) D {
+			return a.label(gtx, musicQualityLine(s.MusicQuality)+" The host uploads one copy per listener.", 12.5, colSub)
+		}),
 		layout.Rigid(func(gtx C) D {
 			if startErr == "" {
 				return D{}
@@ -519,7 +521,7 @@ func (a *App) musicSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 		layout.Rigid(func(gtx C) D { return a.segmented(gtx, qb[:], ql[:], qsel, 38) }),
 		layout.Rigid(sp(6).Layout),
 		layout.Rigid(func(gtx C) D {
-			return a.sub(gtx, musicQualityLine(s.MusicQuality)+" This is what you send when you play music.")
+			return a.sub(gtx, musicQualityLine(s.MusicQuality)+" This is what you send when you play music. The host uploads one copy per listener.")
 		}),
 	}
 	if h := snap.Host; h != nil {

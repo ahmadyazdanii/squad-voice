@@ -243,3 +243,31 @@ func fuzzMusic(t *testing.T, b []byte) {
 	}
 	ParseMusicMetaS2C(b)
 }
+
+// Music frames may be larger than voice and share sound (320 kbit/s is about
+// 800 bytes per 20 ms), and still fit a datagram; the other limits stay.
+func TestMusicAudioLimit(t *testing.T) {
+	if MaxMusicAudio != 1000 || MaxOpus != 400 || MaxShareAudio != 400 {
+		t.Fatalf("limits: music %d, voice %d, share %d", MaxMusicAudio, MaxOpus, MaxShareAudio)
+	}
+	if n := MusicAudioS2CHeaderLen + MaxMusicAudio + DataHeaderLen + TagLen; n > MaxDatagram {
+		t.Fatalf("largest music datagram is %d bytes, over %d", n, MaxDatagram)
+	}
+	h := MusicAudioHeader{Epoch: 1, Seq: 9}
+	for _, n := range []int{1, 400, 401, 800, MaxMusicAudio} {
+		opus := make([]byte, n)
+		if _, got, err := ParseMusicAudioC2S(AppendMusicAudioC2S(nil, h, opus)); err != nil || len(got) != n {
+			t.Errorf("c2s %d bytes: %d %v", n, len(got), err)
+		}
+		if _, _, got, err := ParseMusicAudioS2C(AppendMusicAudioS2C(nil, 1, h, opus)); err != nil || len(got) != n {
+			t.Errorf("s2c %d bytes: %d %v", n, len(got), err)
+		}
+	}
+	big := make([]byte, MaxMusicAudio+1)
+	if _, _, err := ParseMusicAudioC2S(AppendMusicAudioC2S(nil, h, big)); err != ErrMalformed {
+		t.Errorf("c2s over the limit: %v", err)
+	}
+	if _, _, _, err := ParseMusicAudioS2C(AppendMusicAudioS2C(nil, 1, h, big)); err != ErrMalformed {
+		t.Errorf("s2c over the limit: %v", err)
+	}
+}

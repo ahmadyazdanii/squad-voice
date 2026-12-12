@@ -209,3 +209,22 @@ func TestListenerHotPathDoesNotAllocate(t *testing.T) {
 		t.Fatalf("%v allocations per frame", a)
 	}
 }
+
+// The listener takes frames up to proto.MaxMusicAudio (a 320 kbit/s frame is
+// about 800 bytes), not beyond.
+func TestListenerAcceptsLargeFrames(t *testing.T) {
+	l, err := NewListener(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := make([]byte, proto.MaxMusicAudio)
+	frame[0] = 0xFC
+	l.Push(proto.MusicAudioHeader{Epoch: 1, Seq: 1}, frame)
+	if r := l.buf.Stats().Rejected; r != 0 {
+		t.Fatalf("a %d-byte frame was rejected", len(frame))
+	}
+	l.Push(proto.MusicAudioHeader{Epoch: 1, Seq: 2}, make([]byte, proto.MaxMusicAudio+1))
+	if r := l.buf.Stats().Rejected; r != 1 {
+		t.Fatalf("rejected %d, want the oversized frame only", r)
+	}
+}

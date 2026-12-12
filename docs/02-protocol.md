@@ -435,7 +435,7 @@ Sent by the player every second while music plays, and three times when it stops
 | message type | 1 | `0x12` |
 | flags | 1 | bit 0 = active (a stop is a state without it) |
 | epoch | 1 (u8) | stream epoch of this run; audio and track data of any other epoch are dropped |
-| quality | 1 (u8) | `0` low (64 kbit/s), `1` normal (96), `2` high (128). Informative |
+| quality | 1 (u8) | `0` low (96 kbit/s), `1` normal (128), `2` high (320). Informative |
 | app name length | 1 | at most 32 |
 | app name | N | UTF-8, sanitized like user names |
 
@@ -478,13 +478,13 @@ Limits: 2 text messages per second (burst 4) and 30 art chunks per second per pl
 | seq | 2 (u16) | frames actually sent; does not advance during DTX |
 | timestamp | 4 (u32) | ms since the player started the stream |
 | flags | 1 | bit 0 = DTX: the last frame before a pause of the sound |
-| Opus bytes | N | 1 to 400, stereo, 20 ms |
+| Opus bytes | N | 1 to 1000, stereo, 20 ms |
 
-Payload size: 9 + N bytes.
+Payload size: 9 + N bytes, at most 1009. The music limit is larger than the 400 bytes of voice and share sound because a frame at 320 kbit/s is about 800 bytes (constrained VBR; the encoder is given a 1000-byte buffer, so a packet never exceeds it). The largest sealed datagram (S2C) is 1010 + 9 + 16 = 1035 bytes, inside the 1200-byte limit.
 
 #### MusicAudioS2C (0x17)
 
-As MusicAudioC2S with the player's user ID after the message type (set by the server). Payload size: 10 + N bytes, at most 410.
+As MusicAudioC2S with the player's user ID after the message type (set by the server). Payload size: 10 + N bytes, at most 1010.
 
 #### MusicNack (0x18)
 

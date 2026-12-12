@@ -51,7 +51,7 @@ func NewListener(now func() time.Time) (*Listener, error) {
 	}
 	l := &Listener{dec: dec, now: now}
 	l.buf = jitter.NewWith(dec, jitter.Config{
-		FrameLen: codec.MusicFrameValues, MaxPacket: codec.MaxPacketBytes,
+		FrameLen: codec.MusicFrameValues, MaxPacket: codec.MaxMusicPacketBytes,
 		MinTarget: MinTargetFrames, MaxTarget: MaxTargetFrames, BaseMs: 250,
 	})
 	l.epoch.Store(-1)

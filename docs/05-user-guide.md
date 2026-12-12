@@ -249,7 +249,7 @@ Play the sound of one app (Spotify, a browser tab with YouTube or SoundCloud, a 
 1. Start the music in your app first.
 2. Click the music note button at the top of the room, next to the share button. (With the host tabs in a narrow window the button is a row, **Play music for the room**, at the top of the list.)
 3. Pick the app. Apps that are playing sound now are marked "Playing now". The button with the circular arrow refreshes the list.
-4. Choose the quality: **Low** (64 kbit/s), **Normal** (96, the default) or **High** (128). All are stereo.
+4. Choose the quality: **Low** (96 kbit/s, saves data), **Normal** (128, the default, good for most music) or **High** (320, the best sound; it needs a good connection). All are stereo. The host uploads one copy of the music for each listener, so High costs the host 320 kbit/s per listener.
 5. Click **Start music**.
 
 Only the sound of the app you picked is sent. Nothing else on your PC is captured, and neither is your microphone. You do not hear the Music player yourself (you hear the app directly, so there is no echo). When you pause the app, nothing is sent until it plays again.
@@ -276,7 +276,7 @@ Under **Settings → Music**, **Who can play music**: **Everyone** (default), **
 
 ### Data use
 
-Music has its own row in **Settings → General → Data usage**. About 100 kbit/s up for the player at Normal quality and the same down for each listener while music plays; a host relays the music to every listener. Quality **Low** uses the least.
+Music has its own row in **Settings → General → Data usage**. About 130 kbit/s up for the player at Normal quality (96 at Low, 320 at High) and the same down for each listener while music plays; a host relays the music to every listener, so the host uploads one copy per listener. Quality **Low** uses the least.
 
 ### Responsibility
 

@@ -406,6 +406,15 @@ func TestMusicPauseShowsAsSilentAndResumes(t *testing.T) {
 // Under 5% packet loss in each direction the listener asks for the missing
 // frames again and the music stays complete; voice flows meanwhile.
 func TestMusicRepairsLossWithNacks(t *testing.T) {
+	for _, q := range []config.MusicQuality{config.MusicNormal, config.MusicHigh} {
+		t.Run(string(q), func(t *testing.T) { musicRepairsLoss(t, q) })
+	}
+}
+
+// musicRepairsLoss runs the loss test with the player at quality q. At High a
+// frame is about 800 bytes: the stream must pass the limits and the repairs
+// (server ring, the player's ring) must carry the large frames too.
+func musicRepairsLoss(t *testing.T, q config.MusicQuality) {
 	var rngA, rngB atomic.Uint64
 	rngA.Store(1)
 	rngB.Store(7)
@@ -424,11 +433,15 @@ func TestMusicRepairsLossWithNacks(t *testing.T) {
 	dropIn = lossy(&rngB)
 	m.alice.e.opt.VideoDropIn = dropIn // the downlink of Alice
 	m.dave.fac.c().setAmp(0.15)
+	m.bob.e.SetMusicQuality(q)
 	if err := m.bob.e.StartMusic(spotifyPID); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "playing", func() bool { return m.alice.e.Snapshot().Music.Playing })
 	time.Sleep(700 * time.Millisecond)
+	if got := m.alice.e.Snapshot().Music.Quality; got != string(q) {
+		t.Fatalf("quality %q, want %q", got, q)
+	}
 	base := m.alice.e.mus.lis.Stats()
 	voice0 := m.alice.sizeCount()
 	time.Sleep(8 * time.Second)
@@ -436,7 +449,11 @@ func TestMusicRepairsLossWithNacks(t *testing.T) {
 	played := st.Jitter.Played + st.Jitter.Concealed + st.Jitter.Recovered - base.Jitter.Played - base.Jitter.Concealed - base.Jitter.Recovered
 	concealed := st.Jitter.Concealed - base.Jitter.Concealed
 	asked := st.Asked - base.Asked
-	t.Logf("8 s at 5%% loss: %d frames, %d asked again, %d concealed (%.2f%%), %d repaired by the player", played, asked, concealed, 100*float64(concealed)/float64(max(played, 1)), m.bob.e.mus.player.Stats().Resent)
+	ps := m.bob.e.mus.player.Stats()
+	t.Logf("%s, %d kbit/s sent: 8 s at 5%% loss: %d frames, %d asked again, %d concealed (%.2f%%), %d repaired by the player", q, ps.Kbps, played, asked, concealed, 100*float64(concealed)/float64(max(played, 1)), ps.Resent)
+	if want := q.Kbps(); ps.Kbps < want*7/10 || ps.Kbps > want*13/10 {
+		t.Fatalf("player sends %d kbit/s, want about %d", ps.Kbps, want)
+	}
 	if played < 350 {
 		t.Fatalf("only %d frames played in 8 s", played)
 	}
