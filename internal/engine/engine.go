@@ -83,7 +83,7 @@ type Options struct {
 	// VideoDropIn drop share sound packets as well.
 	ShareAudio share.StartAudio
 
-	// Music bot. MusicSource replaces the capture of the played app (tests inject
+	// Music player. MusicSource replaces the capture of the played app (tests inject
 	// a synthetic one; it also makes playing music count as supported),
 	// MusicMedia the system media controls, MusicApps the list of apps that make
 	// sound, MusicIcon their icons and MusicWindowTitle the title of an app's
@@ -531,7 +531,7 @@ func (e *Engine) beginLocked(sess *client.Session, srv *server.Server, hostKey [
 	m, d := e.muted.Load() || e.deaf.Load(), e.deaf.Load()
 	sess.SetState(m, d)
 	e.cur.Store(sess)
-	e.loadBotPref(sess, hostKey)
+	e.loadMusicPref(sess, hostKey)
 	e.notify()
 }
 

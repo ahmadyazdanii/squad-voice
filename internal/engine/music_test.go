@@ -185,7 +185,7 @@ func TestMusicEndToEnd(t *testing.T) {
 		t.Fatalf("capture of %v", pids)
 	}
 
-	// The room sees the Bot: who plays what.
+	// The room sees the Music player: who plays what.
 	av := alice.e.Snapshot().Music
 	if !av.Active || av.Self || av.PlayerName != "Bob" || av.PlayerID != m.bobID || av.App != "Spotify" || av.Quality != "normal" {
 		t.Fatalf("alice's view %+v", av)
@@ -280,7 +280,7 @@ func TestMusicEndToEnd(t *testing.T) {
 		t.Fatalf("view %+v", v)
 	}
 	hk := alice.e.hostKeyForTest()
-	if p := alice.cfg.Get().User(config.BotKey(hk)); p.Percent != 50 || p.Muted {
+	if p := alice.cfg.Get().User(config.MusicPrefKey(hk)); p.Percent != 50 || p.Muted {
 		t.Fatalf("stored %+v", p)
 	}
 	if p := alice.cfg.Get().User(config.UserKey(hk, "Bob")); p.Percent != 100 {
@@ -296,7 +296,7 @@ func TestMusicEndToEnd(t *testing.T) {
 	if tone(l, 523) > 0.01 {
 		t.Fatal("muted music is audible")
 	}
-	// A muted Bot is not sent: the server stops the frames.
+	// A muted Music player is not sent: the server stops the frames.
 	waitFor(t, "frames stop for a muted listener", func() bool {
 		a := alice.e.mus.lis.Stats().Frames
 		time.Sleep(200 * time.Millisecond)
@@ -304,11 +304,11 @@ func TestMusicEndToEnd(t *testing.T) {
 	})
 	// The settings survive a restart of the session: reload them as a join does.
 	alice.e.mus.applyPref(config.UserPref{Percent: 100})
-	alice.e.loadBotPref(alice.e.cur.Load(), hk)
+	alice.e.loadMusicPref(alice.e.cur.Load(), hk)
 	if v := alice.e.Snapshot().Music; v.Percent != 50 || !v.Muted {
 		t.Fatalf("not restored: %+v", v)
 	}
-	if p := alice.cfg.Get().User(config.BotKey([32]byte{9})); p.Percent != 100 || p.Muted {
+	if p := alice.cfg.Get().User(config.MusicPrefKey([32]byte{9})); p.Percent != 100 || p.Muted {
 		t.Fatalf("another host has the preference: %+v", p)
 	}
 	alice.e.SetMusicMuted(false)
@@ -393,7 +393,7 @@ func TestMusicPauseShowsAsSilentAndResumes(t *testing.T) {
 	m.snd.quiet.Store(true) // the app pauses: digital silence
 	waitFor(t, "paused for the listener", func() bool { return !m.alice.e.Snapshot().Music.Playing })
 	if !m.alice.e.Snapshot().Music.Active {
-		t.Fatal("the Bot left the room list during a pause")
+		t.Fatal("the Music player left the room list during a pause")
 	}
 	waitFor(t, "paused for the player", func() bool { return !m.bob.e.Snapshot().Music.Playing })
 	m.snd.quiet.Store(false)

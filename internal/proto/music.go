@@ -2,16 +2,16 @@ package proto
 
 import "encoding/binary"
 
-// Music bot messages. One member at a time plays the sound of one application
-// to the room; the room shows it as a member named Bot. Like everything in
+// Music player messages. One member at a time plays the sound of one application
+// to the room; the room shows it as a member named Music player. Like everything in
 // msgs.go the Append functions never allocate when dst has room and the Parse
 // functions are strictly bounds checked; slices they return alias the input.
-// See docs/09-music-bot.md.
+// See docs/09-music-player.md.
 
 // Music capabilities carried in the upper bits of Caps.Bits, so that the Caps
 // message keeps its length of 6 (old peers read the lower bits only).
 const (
-	CapMusic    = 1 << 8 // the server supports the music bot
+	CapMusic    = 1 << 8 // the server supports the music player
 	CapMayMusic = 1 << 9 // this user may start music now
 	// The reason why CapMayMusic is not set is in the three bits from
 	// CapMusicReasonShift.

@@ -160,7 +160,7 @@ func TestVideoPart(t *testing.T) {
 	}
 }
 
-// Music bot bytes are a part of the totals like video, counted on their own,
+// Music player bytes are a part of the totals like video, counted on their own,
 // and never on loopback.
 func TestMusicPart(t *testing.T) {
 	var m Meter

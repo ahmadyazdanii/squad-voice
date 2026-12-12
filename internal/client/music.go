@@ -7,12 +7,12 @@ import (
 	"squadvoice/internal/udpsock"
 )
 
-// The music bot, client side: what the server allows, the messages, and the
-// byte counters that make the Data usage figures. See docs/09-music-bot.md.
+// The music player, client side: what the server allows, the messages, and the
+// byte counters that make the Data usage figures. See docs/09-music-player.md.
 
-// MusicCaps is what the server allows for the music bot, from the Caps
+// MusicCaps is what the server allows for the music player, from the Caps
 // message. The zero value (no music bits, as from a host that predates the
-// music bot) means "not supported".
+// music player) means "not supported".
 type MusicCaps struct {
 	// Supported: the server can relay music.
 	Supported bool
@@ -45,7 +45,7 @@ func (s *Session) MusicBytes() (sent, received uint64) {
 }
 
 // SetMusicListen says whether this client wants the music of the room (it
-// understands the music messages and the bot is not muted). It is sent with
+// understands the music messages and the Music player is not muted). It is sent with
 // the next ping, and at once.
 func (s *Session) SetMusicListen(on bool) {
 	if s.musicListen.Swap(on) != on {

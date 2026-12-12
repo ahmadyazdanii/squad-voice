@@ -1,4 +1,4 @@
-// Package music is the music bot of SquadVoice: one member plays the sound of
+// Package music is the music player of SquadVoice: one member plays the sound of
 // one application to the room. The Player captures that application's sound,
 // encodes it as stereo Opus music and sends it with the track information; the
 // Listener receives, repairs, smooths and decodes it; the Ducker lowers it
@@ -6,7 +6,7 @@
 //
 // Like internal/share it holds no global state and talks to small interfaces
 // (Link, Media, StartCapture), so everything is tested with synthetic sound
-// and fakes. See docs/09-music-bot.md.
+// and fakes. See docs/09-music-player.md.
 package music
 
 import (

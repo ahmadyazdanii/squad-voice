@@ -18,9 +18,9 @@ import (
 	"squadvoice/internal/engine"
 )
 
-// The music bot UI of the main window: the header action, the app picker
-// sheet, and the glue between them. The Bot card of the room list is in
-// botcard.go.
+// The music player UI of the main window: the header action, the app picker
+// sheet, and the glue between them. The Music player card of the room list is in
+// musiccard.go.
 
 // musicQualities are the picker's quality choices, in button order.
 var musicQualities = [...]struct {
@@ -48,7 +48,7 @@ type musicUI struct {
 	dismiss             widget.Clickable
 	row                 widget.Clickable // the music action in the room list (tight header)
 	tight               bool
-	card                botCardState
+	card                musicCardState
 	ops                 map[uint32]opCache // GPU images of app icons by pid
 
 	// Written by background goroutines, guarded by App.mu.
@@ -200,7 +200,7 @@ func musicReason(snap engine.Snapshot) string {
 		return r
 	}
 	if !snap.Music.Supported {
-		return "The host needs SquadVoice 1.3 for the music bot."
+		return "The host needs SquadVoice 1.3 for the Music player."
 	}
 	return "You cannot play music in this room right now."
 }
@@ -210,7 +210,7 @@ func (a *App) musicButtonClicked(snap engine.Snapshot) {
 	m := snap.Music
 	switch {
 	case m.Self:
-		a.showToast("Your music is playing. Stop it on the Bot card.")
+		a.showToast("Your music is playing. Stop it on the Music player card.")
 	case !m.Supported || !m.MayPlay:
 		a.showToast(musicReason(snap))
 	case !m.CaptureOK:
@@ -539,7 +539,7 @@ func (a *App) musicSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 			layout.Rigid(func(gtx C) D { return a.segmented(gtx, pb[:], pl[:], psel, 38) }),
 			layout.Rigid(sp(6).Layout),
 			layout.Rigid(func(gtx C) D {
-				return a.sub(gtx, "You can stop anyone's music from the Bot card. People are responsible for what they play.")
+				return a.sub(gtx, "You can stop anyone's music from the Music player card. People are responsible for what they play.")
 			}),
 		)
 	}
@@ -547,7 +547,7 @@ func (a *App) musicSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 }
 
 // musicRow is the music action as a slim row at the top of the room list, for a
-// header without room for its icon. It shows while no music plays (then the Bot
+// header without room for its icon. It shows while no music plays (then the Music player
 // card is there instead).
 func (a *App) musicRow(snap engine.Snapshot) []W {
 	m := snap.Music

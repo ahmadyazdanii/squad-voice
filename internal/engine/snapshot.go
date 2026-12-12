@@ -92,7 +92,7 @@ type DataView struct {
 	VideoUpBytes, VideoDownBytes uint64
 	VoiceUpKbps, VoiceDownKbps   float64
 	VoiceUpBytes, VoiceDownBytes uint64
-	// The music bot part: what this client sent as the player, received as a
+	// The music player part: what this client sent as the player, received as a
 	// listener and, for a host, relays.
 	MusicUpKbps, MusicDownKbps   float64
 	MusicUpBytes, MusicDownBytes uint64
@@ -155,7 +155,7 @@ type Snapshot struct {
 	// SharePickerRequests grows each time the share hotkey wants the source
 	// picker (see Engine.SharePickerRequests).
 	SharePickerRequests uint64
-	// Music is the state of the music bot (see MusicView).
+	// Music is the state of the music player (see MusicView).
 	Music MusicView
 }
 

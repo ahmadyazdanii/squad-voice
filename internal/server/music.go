@@ -8,10 +8,10 @@ import (
 	"squadvoice/internal/proto"
 )
 
-// The music bot: one member at a time plays the sound of one application to
+// The music player: one member at a time plays the sound of one application to
 // the room. This file holds the policy, the single stream and the announcements
 // (Caps and MusicInfo); music_relay.go relays audio, repairs and track meta.
-// See docs/09-music-bot.md.
+// See docs/09-music-player.md.
 
 // MusicPolicy says who may play music. It has the values of SharePolicy.
 type MusicPolicy = SharePolicy

@@ -44,7 +44,7 @@ type State struct {
 	People  int
 	// Sharing: this user shares their screen.
 	Sharing bool
-	// PlayingMusic: this user plays an app's sound to the room (music bot).
+	// PlayingMusic: this user plays an app's sound to the room (music player).
 	PlayingMusic bool
 }
 

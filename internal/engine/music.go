@@ -21,14 +21,14 @@ import (
 	"squadvoice/internal/share"
 )
 
-// The music bot in the engine: the player (your app's sound to the room), the
+// The music player in the engine: the player (your app's sound to the room), the
 // listener (the room's music into your mix, with volume, mute and ducking), the
-// Bot's state for the UI, and the host's controls. See docs/09-music-bot.md.
+// Music player's state for the UI, and the host's controls. See docs/09-music-player.md.
 
 // Music errors returned to the UI (the texts are shown as they are).
 var (
 	ErrAlreadyPlayingMusic = errors.New("You are already playing music.")
-	ErrMusicUnsupported    = errors.New("The host needs SquadVoice 1.3 for the music bot.")
+	ErrMusicUnsupported    = errors.New("The host needs SquadVoice 1.3 for the Music player.")
 	ErrMusicApp            = errors.New("That app is not playing sound any more. Start it, then refresh the list.")
 	ErrMusicCapture        = errors.New("Playing an app's sound needs Windows 10 version 2004 or newer.")
 )
@@ -37,7 +37,7 @@ const (
 	// infoExpiry: music is over for a listener when no MusicInfo came for this
 	// long (the server repeats it every 2 s while music plays).
 	infoExpiry = 6 * time.Second
-	// musicWatchEvery is how often the Bot's flowing state is looked at while
+	// musicWatchEvery is how often the Music player's flowing state is looked at while
 	// music plays, so the UI follows pauses and resumes.
 	musicWatchEvery = 250 * time.Millisecond
 )
@@ -58,7 +58,7 @@ type musicState struct {
 	lis  *music.Listener // read by the render thread; never replaced
 	duck *music.Ducker   // render thread only
 
-	gain      atomic.Uint32 // float32 bits: the Bot's volume as a factor (0..2)
+	gain      atomic.Uint32 // float32 bits: the Music player's volume as a factor (0..2)
 	muted     atomic.Bool
 	ducking   atomic.Bool
 	duckBits  atomic.Uint32 // float32 bits: the ducking gain of the last frame
@@ -88,9 +88,9 @@ func (m *musicState) pref() config.UserPref {
 	return config.UserPref{Percent: int(math.Round(float64(math.Float32frombits(m.gain.Load())) * 100)), Muted: m.muted.Load()}
 }
 
-// MusicView is what the UI shows about the music bot.
+// MusicView is what the UI shows about the music player.
 type MusicView struct {
-	// Supported: the host knows the music bot. MayPlay: you may start music
+	// Supported: the host knows the music player. MayPlay: you may start music
 	// now. Reason says why not, in words ("" when you may, or no room).
 	Supported, MayPlay bool
 	Reason             string
@@ -120,7 +120,7 @@ type MusicView struct {
 	// CanControl: you are the player and the app has media controls.
 	CanControl bool
 
-	// Listener settings for the Bot (not for the player): volume 0-200, mute,
+	// Listener settings for the Music player (not for the player): volume 0-200, mute,
 	// and whether the music is being ducked by voices now.
 	Percent int
 	Muted   bool
@@ -436,19 +436,19 @@ func (e *Engine) MusicControl(cmd media.Command) {
 	}()
 }
 
-// SetMusicVolume sets the playback volume of the Bot, in percent (0-200). It is
+// SetMusicVolume sets the playback volume of the Music player, in percent (0-200). It is
 // kept for this host.
 func (e *Engine) SetMusicVolume(percent int) {
-	e.setBotPref(func(p *config.UserPref) { p.Percent = min(max(percent, 0), 200) })
+	e.setMusicPref(func(p *config.UserPref) { p.Percent = min(max(percent, 0), 200) })
 }
 
-// SetMusicMuted mutes or unmutes the Bot for you only. The server then stops
+// SetMusicMuted mutes or unmutes the Music player for you only. The server then stops
 // sending you the music. It is kept for this host.
 func (e *Engine) SetMusicMuted(muted bool) {
-	e.setBotPref(func(p *config.UserPref) { p.Muted = muted })
+	e.setMusicPref(func(p *config.UserPref) { p.Muted = muted })
 }
 
-func (e *Engine) setBotPref(edit func(*config.UserPref)) {
+func (e *Engine) setMusicPref(edit func(*config.UserPref)) {
 	p := e.mus.pref()
 	edit(&p)
 	e.mus.applyPref(p)
@@ -456,16 +456,16 @@ func (e *Engine) setBotPref(edit func(*config.UserPref)) {
 	hk, sess := e.hostKey, e.sess
 	e.mu.Unlock()
 	if sess != nil {
-		e.cfg.SetUser(config.BotKey(hk), p)
+		e.cfg.SetUser(config.MusicPrefKey(hk), p)
 		sess.SetMusicListen(!p.Muted)
 	}
 	e.notify()
 }
 
-// loadBotPref applies the stored preference of the Bot of the room with hostKey
+// loadMusicPref applies the stored preference of the Music player of the room with hostKey
 // and tells the server whether to send the music. e.mu is not held.
-func (e *Engine) loadBotPref(sess *client.Session, hostKey [32]byte) {
-	p := e.cfg.Get().User(config.BotKey(hostKey))
+func (e *Engine) loadMusicPref(sess *client.Session, hostKey [32]byte) {
+	p := e.cfg.Get().User(config.MusicPrefKey(hostKey))
 	e.mus.applyPref(p)
 	sess.SetMusicListen(!p.Muted)
 }

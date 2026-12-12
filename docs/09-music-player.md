@@ -1,6 +1,6 @@
-# 9. Music Bot
+# 9. Music player
 
-Any member can play the sound of one application on their PC (Spotify, a browser tab with SoundCloud or YouTube, a desktop player) to everyone in the room, like putting music on in the room. The room shows it as a special member named **Bot**. This chapter is the design; the wire format is in [02-protocol.md](02-protocol.md) (types `0x12` to `0x18`), the user view in [05-user-guide.md](05-user-guide.md) section 5.12 and the security notes in [07-security.md](07-security.md) section 7.8.
+Any member can play the sound of one application on their PC (Spotify, a browser tab with SoundCloud or YouTube, a desktop player) to everyone in the room, like putting music on in the room. The room shows it as a special member named **Music player**. This chapter is the design; the wire format is in [02-protocol.md](02-protocol.md) (types `0x12` to `0x18`), the user view in [05-user-guide.md](05-user-guide.md) section 5.12 and the security notes in [07-security.md](07-security.md) section 7.8.
 
 ## 9.1 Overview
 
@@ -17,7 +17,7 @@ Any member can play the sound of one application on their PC (Spotify, a browser
 ```
 
 - One stream per room (`MaxMusic = 1`). While somebody plays, everybody else sees "<name> is playing music" and the music action explains that it is busy.
-- The player does not hear the stream from the room (they hear the app directly: no echo). Deafened users are not sent it at all. A listener who muted the Bot tells the server (the `PingMusic` bit of the Ping is cleared), and then is not sent it either.
+- The player does not hear the stream from the room (they hear the app directly: no echo). Deafened users are not sent it at all. A listener who muted the Music player tells the server (the `PingMusic` bit of the Ping is cleared), and then is not sent it either.
 - Everybody hears it automatically (opt-out, unlike a screen share).
 
 ## 9.2 Packages
@@ -32,7 +32,7 @@ Any member can play the sound of one application on their PC (Spotify, a browser
 | `internal/proto` | `music.go`: messages and Caps bits |
 | `internal/server` | `music.go` (policy, stream, MusicInfo), `music_relay.go` (relay, repairs, track data) |
 | `internal/engine` | `music.go`: start and stop, listener state, mixing, host controls, `MusicView` |
-| `internal/ui` | `music.go` (header action, picker), `botcard.go` (the Bot card) |
+| `internal/ui` | `music.go` (header action, picker), `musiccard.go` (the Music player card) |
 
 ## 9.3 Capture and encoding
 
@@ -73,7 +73,7 @@ The meter has a Music category. The server counts relayed music (and repairs and
 - Host policy `musicPolicy`: everyone (default), only the host, nobody. Changing it stops a player who is no longer allowed (not sticky).
 - The host can stop anyone's music (`StopMusic`). It is sticky until the player's client sends an inactive state, which it does when it learns why (the Caps reason is `3`).
 - A user muted by the host cannot play, and muting ends the music.
-- Caps: the music bits sit in the upper bits of the Caps `caps` field so that the message keeps its 6 bytes: bit 8 the server supports music, bit 9 this user may play now, bits 10 to 12 the reason. An old host never sends them; the music action is then disabled with "The host needs SquadVoice 1.3 for the music bot."
+- Caps: the music bits sit in the upper bits of the Caps `caps` field so that the message keeps its 6 bytes: bit 8 the server supports music, bit 9 this user may play now, bits 10 to 12 the reason. An old host never sends them; the music action is then disabled with "The host needs SquadVoice 1.3 for the Music player."
 
 ## 9.7 Listening
 
@@ -83,7 +83,7 @@ The engine mixes it in the render callback next to share sound, in stereo:
 
 1. The listener is popped every frame, also while deafened or muted, so it keeps its pace.
 2. The ducking envelope is stepped every frame. While a remote voice is audible (not muted, not deafened) the gain goes to 30 % (-10.5 dB) in 80 ms; 600 ms after the last voice it returns to 100 % over 200 ms. The gain is interpolated per sample. Setting `musicDucking` (default on) turns it off.
-3. The volume (0 to 200 %) and mute of the Bot are applied, and the sum goes through the limiter with voice and cues.
+3. The volume (0 to 200 %) and mute of the Music player are applied, and the sum goes through the limiter with voice and cues.
 
 Volume and mute are the listener's own and are kept per host in the per-user preference table under a key that cannot collide with a user name. Muting also tells the server to stop sending the music, saving the listener's bandwidth.
 
@@ -93,7 +93,7 @@ None of this allocates on the render thread or on the voice path; the existing a
 
 - The room header has a music note button next to the share button (same style; dimmed when music cannot be played, a click says why; lit while you play). With the host tabs in a window narrower than 400 dp there is no room for a third icon, so the action becomes a slim "Play music for the room" row at the top of the list.
 - The picker sheet lists the apps that produce sound (icon from one of their windows, name, file, "Playing now"), a refresh button, the quality choice and **Start music**.
-- The Bot card is the first card of the list while music plays: avatar, "Playing from <player>'s <app>", the track with its cover, an equalizer that moves only while sound flows, volume and mute for listeners, and for the player the transport buttons and **Stop music**. The host sees **Stop music** for anyone's music.
+- The Music player card is the first card of the list while music plays: avatar, "Playing from <player>'s <app>", the track with its cover, an equalizer that moves only while sound flows, volume and mute for listeners, and for the player the transport buttons and **Stop music**. The host sees **Stop music** for anyone's music.
 - The equalizer asks for frames only while the music is playing and the window is visible; nothing redraws when it is silent or minimized.
 - Settings, General: a Music card with "Lower music while people talk", the music quality and, for the host, who can play music. Data usage has a Music row.
 - The tray tooltip adds "Playing music" while you play, and the menu has **Stop music**.
@@ -105,7 +105,7 @@ None of this allocates on the render thread or on the voice path; the existing a
 - `internal/music`: the ducking envelope (80 ms down, 600 ms hold, 200 ms up), gap tracking, listener playout depth, NACK repair and concealment, player DTX, ring, track and cover, fallbacks; no allocations on the hot paths.
 - `internal/media`: matching, window titles, cover re-encoding limits and rejection of hostile pictures.
 - `internal/engine` (`music_test.go`): one player and three others over loopback with a synthetic source: the player does not hear the stream, a listener does (in stereo), a deafened one hears silence, ducking, volume and mute and their persistence, a second player is refused, host stop, policy, NACK repair under 5 % injected loss in both directions with voice flowing, app closed, pauses.
-- `internal/ui`: screenshots of every state, header and picker behaviour, Bot card controls, animation only while playing.
+- `internal/ui`: screenshots of every state, header and picker behaviour, Music player card controls, animation only while playing.
 - Diagnostics (`SQUADVOICE_DIAG=1`) against the real system: `internal/media` lists the media sessions with title and artist, `internal/music` captures an active audio session for two seconds. They play nothing and write nothing.
 
 ## 9.10 Limits

@@ -91,7 +91,7 @@ func (a *App) layoutRoom(gtx C, snap engine.Snapshot, s config.Settings) D {
 			var items []W
 			items = append(items, a.roomNotices(snap)...)
 			if r.tab == 0 || !snap.Hosting {
-				items = append(items, a.botCard(snap)...)
+				items = append(items, a.musicCard(snap)...)
 				if a.music.tight {
 					items = append(items, a.musicRow(snap)...)
 				}

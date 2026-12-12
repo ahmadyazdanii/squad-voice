@@ -77,7 +77,7 @@ type Backend interface {
 	SetShareVolume(uid uint8, percent int)
 	SetShareMuted(uid uint8, muted bool)
 
-	// Music bot (see engine/music.go).
+	// Music player (see engine/music.go).
 	MusicApps() ([]engine.MusicApp, error)
 	MusicIcon(app engine.MusicApp, size int) (*image.RGBA, error)
 	StartMusic(pid uint32) error
@@ -138,7 +138,7 @@ type App struct {
 	shown     atomic.Bool
 	pulseMov  atomic.Bool
 	liveAnim  atomic.Bool // the LIVE dot is on screen
-	eqAnim    atomic.Bool // the Bot card's equalizer moves
+	eqAnim    atomic.Bool // the Music player card's equalizer moves
 	pulse     pulse
 	lastRect  winRect
 	onChange  func()

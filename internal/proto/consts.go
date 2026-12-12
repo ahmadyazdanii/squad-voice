@@ -42,7 +42,7 @@ const (
 	MsgShareAudioC2S = 0x10 // client -> server: one Opus frame of the share sound
 	MsgShareAudioS2C = 0x11 // server -> client: the same, with the sharer user ID
 
-	// Music bot (added after v1.2.0 with share sound; older peers ignore these).
+	// Music player (added after v1.2.0 with share sound; older peers ignore these).
 	MsgMusicState    = 0x12 // client -> server: announce / refresh the music stream
 	MsgMusicInfo     = 0x13 // server -> client: who plays what app, to everyone
 	MsgMusicMeta     = 0x14 // client -> server: track title, artist or an art chunk

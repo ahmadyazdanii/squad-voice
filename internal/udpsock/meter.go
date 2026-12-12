@@ -38,7 +38,7 @@ type sample struct {
 }
 
 // Rates are the smoothed send and receive rates in kbit/s: of all traffic,
-// and of its screen share video and music bot parts.
+// and of its screen share video and music player parts.
 type Rates struct {
 	Up, Down           float64
 	VideoUp, VideoDown float64
@@ -57,7 +57,7 @@ type Meter struct {
 	// only ever raised for bytes that Sent or Received counted already, so
 	// they never exceed the totals.
 	vup, vdn atomic.Uint64
-	// mup and mdn are the music bot part, counted the same way.
+	// mup and mdn are the music player part, counted the same way.
 	mup, mdn atomic.Uint64
 
 	mu      sync.Mutex
@@ -108,7 +108,7 @@ func (m *Meter) VideoReceived(from netip.Addr, payload int) {
 }
 
 // MusicSent marks a datagram of payload bytes sent to to, already counted by
-// Sent, as music bot traffic (audio, track info and repairs).
+// Sent, as music player traffic (audio, track info and repairs).
 func (m *Meter) MusicSent(to netip.Addr, payload int) {
 	if m == nil || payload < 0 || to.Unmap().IsLoopback() {
 		return
@@ -117,7 +117,7 @@ func (m *Meter) MusicSent(to netip.Addr, payload int) {
 }
 
 // MusicReceived marks a datagram received from from, already counted by
-// Received, as music bot traffic.
+// Received, as music player traffic.
 func (m *Meter) MusicReceived(from netip.Addr, payload int) {
 	if m == nil || payload < 0 || from.Unmap().IsLoopback() {
 		return
@@ -125,7 +125,7 @@ func (m *Meter) MusicReceived(from netip.Addr, payload int) {
 	m.mdn.Add(uint64(payload + Overhead(from)))
 }
 
-// MusicTotals returns the music bot part of Totals.
+// MusicTotals returns the music player part of Totals.
 func (m *Meter) MusicTotals() (up, down uint64) {
 	if m == nil {
 		return 0, 0

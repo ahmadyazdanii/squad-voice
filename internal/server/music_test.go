@@ -145,7 +145,7 @@ func TestMusicRelayRules(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 	// A listener who is deafened later stops getting music, one who stops
-	// listening too (the bot is muted for them).
+	// listening too (the Music player is muted for them).
 	b.listen(true, true)
 	h.waitDeaf(t, b, true)
 	b.clear()
@@ -159,7 +159,7 @@ func TestMusicRelayRules(t *testing.T) {
 	a.sendMusic(4, 7, 0, opusOf(7, 100))
 	settle()
 	if b.count(proto.MsgMusicAudioS2C) != 0 {
-		t.Fatal("music reached a user who muted the bot")
+		t.Fatal("music reached a user who muted the Music player")
 	}
 }
 

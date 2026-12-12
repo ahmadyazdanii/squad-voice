@@ -159,15 +159,15 @@ Metadata and host access:
 - The host relays the picture, so the host can see it, in the same way the host can hear voice (see 7.6).
 - Packet sizes and timing show that a share is running, as they do for voice.
 
-## 7.8 Music bot
+## 7.8 Music player
 
-The music bot runs inside the same encrypted session as voice and share sound (payload types `0x12` to `0x18`). It adds no keys, ports or handshakes. The design is in [09-music-bot.md](09-music-bot.md).
+The music player runs inside the same encrypted session as voice and share sound (payload types `0x12` to `0x18`). It adds no keys, ports or handshakes. The design is in [09-music-player.md](09-music-player.md).
 
 - **Only the chosen app is captured, and nothing else.** The player picks one application; Windows process loopback then delivers only the sound of that process tree. The microphone, other apps and the system sounds are not part of it. With no music started, no capture is open.
-- **Stop at any time.** The player stops it from the Bot card or the tray menu; closing the app ends the capture and so the music; leaving the room ends it. The server drops a stream that is not refreshed for 3 s.
+- **Stop at any time.** The player stops it from the Music player card or the tray menu; closing the app ends the capture and so the music; leaving the room ends it. The server drops a stream that is not refreshed for 3 s.
 - **Host control.** The host chooses who may play (everyone, only the host, nobody), can stop anyone's music at any time (the stop is sticky until the player's client acknowledges it), and a user muted by the host cannot play. At most one stream exists.
 - **The server sets the player's ID** on every audio packet and every MusicInfo, so a client cannot play as another user. Audio and track data are accepted only from the owner of the stream with the current epoch.
 - **Limits.** A player may send 100 audio packets per second (burst 50), 2 track text messages per second and 30 cover chunks per second; a listener may send 20 NACK messages per second and is repaired at most 150 frames per second. Opus payloads are at most 400 bytes. Texts (app name, title, artist) are sanitized like user names (no control, bidi or invisible characters, bounded length). A cover is at most 12 KB; the receiver checks its announced length, that it is a JPEG and that it is at most 512 x 512 before it is decoded for display, and the player re-encodes covers to 96 x 96 locally, with a decoder that refuses pictures of more than 16 million pixels.
-- **Listening is local.** Deafened users and users who muted the Bot are not sent the audio. Volume and mute are kept on the listener's PC only.
+- **Listening is local.** Deafened users and users who muted the Music player are not sent the audio. Volume and mute are kept on the listener's PC only.
 - **The host hears it,** like all relayed audio (see 7.6).
 - **Copyright.** The music is whatever the player's app plays. SquadVoice does not store or record it; the host relays it and keeps only the last 2.5 s in memory for repairs. Players are responsible for what they play and for the terms of the service they play it from.

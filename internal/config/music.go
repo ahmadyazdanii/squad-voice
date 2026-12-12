@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 )
 
-// Music bot settings (see docs/09-music-bot.md).
+// Music player settings (see docs/09-music-player.md).
 
 // MusicQuality is the stereo Opus rate of the music you play, as stored in
 // the file. Unknown values read as "" and clamp to normal.
@@ -40,9 +40,11 @@ func (q MusicQuality) Kbps() int {
 	return 96
 }
 
-// BotKey is the key of the Bot's playback preference (volume and mute) in
-// Settings.Users for a host. The leading control character cannot occur in a
-// sanitized user name, so it never collides with a person.
-func BotKey(hostKey [32]byte) string {
+// MusicPrefKey is the key of the Music player's playback preference (volume
+// and mute) in Settings.Users for a host. The leading control character cannot
+// occur in a sanitized user name, so it never collides with a person. The
+// "bot" in it is the feature's old name; it stays so that saved settings
+// still read.
+func MusicPrefKey(hostKey [32]byte) string {
 	return UserKey(hostKey, "\x01bot")
 }

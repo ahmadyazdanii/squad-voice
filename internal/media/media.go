@@ -1,7 +1,7 @@
 // Package media reads what an application is playing and drives its
 // transport (play, pause, next, previous) through the Windows System Media
 // Transport Controls (SMTC), the same source the volume flyout shows. It is
-// used by the music bot for the track title, the artist, a small album cover
+// used by the music player for the track title, the artist, a small album cover
 // and the player's buttons.
 //
 // The Windows code drives the WinRT classes from pure Go through COM vtables

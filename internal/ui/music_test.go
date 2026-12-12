@@ -111,7 +111,7 @@ func musicScenarios() []scenario {
 	hdr("70b-header-music-idle-host", 420, 640, musicSnap(true, nil), nil)
 	hdr("70c-header-music-busy", 420, 640, musicSnap(false, listening), nil)
 	old := musicSnap(false, func(m *engine.MusicView) {
-		m.Supported, m.MayPlay, m.Reason = false, false, "The host needs SquadVoice 1.3 for the music bot."
+		m.Supported, m.MayPlay, m.Reason = false, false, "The host needs SquadVoice 1.3 for the Music player."
 	})
 	hdr("70d-header-music-old-host", 420, 640, old, nil)
 	hdr("70e-header-music-playing", 420, 640, musicSnap(false, playing), nil)
@@ -148,41 +148,41 @@ func musicScenarios() []scenario {
 	noIcons.music.icons = nil
 	add("72h-picker-nothing-selected-no-icons", 420, 700, 0, noIcons)
 
-	// The Bot card, in every state.
+	// The Music player card, in every state.
 	card := func(name string, host bool, mod func(*engine.MusicView), w, h int) {
 		a, _ := musicApp(musicSnap(host, mod))
 		add(name, w, h, 330, a)
 	}
-	card("73-bot-playing-art", false, listening, 420, 640)
-	card("73b-bot-playing-no-art", false, func(m *engine.MusicView) { listening(m); m.Art, m.ArtVersion = nil, 2 }, 420, 640)
-	card("73c-bot-silent", false, func(m *engine.MusicView) { listening(m); m.Playing = false }, 420, 640)
-	card("73d-bot-self-controls", false, playing, 420, 640)
-	card("73e-bot-self-paused", false, func(m *engine.MusicView) { playing(m); m.Playing, m.Paused = false, true }, 420, 640)
-	card("73f-bot-self-no-media-session", false, func(m *engine.MusicView) {
+	card("73-music-playing-art", false, listening, 420, 640)
+	card("73b-music-playing-no-art", false, func(m *engine.MusicView) { listening(m); m.Art, m.ArtVersion = nil, 2 }, 420, 640)
+	card("73c-music-silent", false, func(m *engine.MusicView) { listening(m); m.Playing = false }, 420, 640)
+	card("73d-music-self-controls", false, playing, 420, 640)
+	card("73e-music-self-paused", false, func(m *engine.MusicView) { playing(m); m.Playing, m.Paused = false, true }, 420, 640)
+	card("73f-music-self-no-media-session", false, func(m *engine.MusicView) {
 		playing(m)
 		m.CanControl, m.Title, m.Artist, m.Art = false, "", "", nil
 	}, 420, 640)
-	card("73g-bot-host-stop", true, listening, 420, 640)
-	card("73h-bot-muted-and-quiet", false, func(m *engine.MusicView) { listening(m); m.Muted, m.Percent = true, 60 }, 420, 640)
-	card("73i-bot-volume-150", false, func(m *engine.MusicView) { listening(m); m.Percent = 150 }, 420, 640)
-	card("73j-bot-long-title", false, func(m *engine.MusicView) {
+	card("73g-music-host-stop", true, listening, 420, 640)
+	card("73h-music-muted-and-quiet", false, func(m *engine.MusicView) { listening(m); m.Muted, m.Percent = true, 60 }, 420, 640)
+	card("73i-music-volume-150", false, func(m *engine.MusicView) { listening(m); m.Percent = 150 }, 420, 640)
+	card("73j-music-long-title", false, func(m *engine.MusicView) {
 		listening(m)
 		m.Title = "Sandstorm (Radio Edit) [Remastered 2009] - Extended Original Mix"
 		m.Artist = "Darude featuring several other artists"
 		m.PlayerName = "A person with a very long display name"
 	}, 420, 640)
-	card("73k-bot-persian", false, func(m *engine.MusicView) {
+	card("73k-music-persian", false, func(m *engine.MusicView) {
 		listening(m)
 		m.Title, m.Artist, m.PlayerName = "ای ایران", "گروه ماهور", "علی رضایی"
 	}, 420, 640)
-	card("73l-bot-app-name-only", false, func(m *engine.MusicView) { listening(m); m.Title, m.Artist, m.Art = "", "", nil }, 420, 640)
-	card("73m-bot-narrow", false, listening, 340, 560)
-	card("73n-bot-narrow-self", false, playing, 340, 560)
-	card("73o-bot-narrow-host", true, listening, 340, 560)
+	card("73l-music-app-name-only", false, func(m *engine.MusicView) { listening(m); m.Title, m.Artist, m.Art = "", "", nil }, 420, 640)
+	card("73m-music-narrow", false, listening, 340, 560)
+	card("73n-music-narrow-self", false, playing, 340, 560)
+	card("73o-music-narrow-host", true, listening, 340, 560)
 	busy, _ := musicApp(musicSnap(false, listening))
 	busy.showToast("Sara is already playing music.")
 	busy.toastEnd = time.Now().Add(time.Hour) // still there when the picture is taken
-	add("74-bot-busy-for-others-with-hint", 420, 640, 0, busy)
+	add("74-music-busy-for-others-with-hint", 420, 640, 0, busy)
 	ended, _ := musicApp(musicSnap(false, func(m *engine.MusicView) { m.EndReason = "The host stopped your music." }))
 	add("74b-music-ended-banner", 420, 640, 330, ended)
 
@@ -286,12 +286,12 @@ func TestMusicHeaderActionExplainsWhyNot(t *testing.T) {
 		want string
 	}{
 		"busy":     {musicSnap(false, listening), "Sara is already playing music."},
-		"old host": {musicSnap(false, func(m *engine.MusicView) { m.Supported, m.MayPlay, m.Reason = false, false, "" }), "The host needs SquadVoice 1.3 for the music bot."},
+		"old host": {musicSnap(false, func(m *engine.MusicView) { m.Supported, m.MayPlay, m.Reason = false, false, "" }), "The host needs SquadVoice 1.3 for the Music player."},
 		"policy":   {musicSnap(false, func(m *engine.MusicView) { m.MayPlay, m.Reason = false, "The host does not allow music in this room." }), "The host does not allow music in this room."},
 		"no capture": {musicSnap(false, func(m *engine.MusicView) {
 			m.CaptureOK, m.CaptureReason = false, "Needs Windows 10 version 2004 or newer."
 		}), "Needs Windows 10 version 2004 or newer."},
-		"playing": {musicSnap(false, playing), "Your music is playing. Stop it on the Bot card."},
+		"playing": {musicSnap(false, playing), "Your music is playing. Stop it on the Music player card."},
 	} {
 		a, _ := musicApp(c.sn)
 		f := &frames{w: 420, h: 640}
@@ -358,7 +358,7 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-func TestBotCardControls(t *testing.T) {
+func TestMusicCardControls(t *testing.T) {
 	// Listener: the mute button and the slider reach the engine; no stop.
 	a, fb := musicApp(musicSnap(false, listening))
 	f := &frames{w: 420, h: 640}
@@ -388,7 +388,7 @@ func TestBotCardControls(t *testing.T) {
 	}
 }
 
-func TestBotCardStopAndTransport(t *testing.T) {
+func TestMusicCardStopAndTransport(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		sn   engine.Snapshot
@@ -432,27 +432,27 @@ func TestBotCardStopAndTransport(t *testing.T) {
 	_ = media.Next
 }
 
-func TestBotCardOnlyWhileMusicPlays(t *testing.T) {
+func TestMusicCardOnlyWhileMusicPlays(t *testing.T) {
 	a, _ := musicApp(musicSnap(false, nil))
-	if len(a.botCard(musicSnap(false, nil))) != 0 {
-		t.Fatal("a Bot card without music")
+	if len(a.musicCard(musicSnap(false, nil))) != 0 {
+		t.Fatal("a Music player card without music")
 	}
-	if len(a.botCard(musicSnap(false, listening))) != 1 {
-		t.Fatal("no Bot card with music")
+	if len(a.musicCard(musicSnap(false, listening))) != 1 {
+		t.Fatal("no Music player card with music")
 	}
 	_ = a
 }
 
-func TestBotTextLines(t *testing.T) {
+func TestMusicTextLines(t *testing.T) {
 	m := engine.MusicView{App: "Spotify", PlayerName: "Sara"}
-	if got := botSubtitle(m); got != "Playing from Sara's Spotify" {
+	if got := musicSubtitle(m); got != "Playing from Sara's Spotify" {
 		t.Errorf("%q", got)
 	}
 	m.Self = true
-	if got := botSubtitle(m); got != "Playing from your Spotify" {
+	if got := musicSubtitle(m); got != "Playing from your Spotify" {
 		t.Errorf("%q", got)
 	}
-	if got := botSubtitle(engine.MusicView{}); got != "Playing from someone's an app" {
+	if got := musicSubtitle(engine.MusicView{}); got != "Playing from someone's an app" {
 		t.Errorf("%q", got)
 	}
 	for _, c := range []struct {
@@ -476,7 +476,7 @@ func TestBotTextLines(t *testing.T) {
 		{engine.MusicView{Self: true, Paused: true}, "PAUSED"},
 		{engine.MusicView{}, "SILENT"},
 	} {
-		if got, _, _ := botStatus(c.m); got != c.want {
+		if got, _, _ := musicStatus(c.m); got != c.want {
 			t.Errorf("status %+v = %q", c.m, got)
 		}
 	}
@@ -630,8 +630,8 @@ func TestMusicActionMovesIntoTheListWhenTheHeaderIsTight(t *testing.T) {
 			t.Errorf("host=%v width=%d is tight", c.host, c.w)
 		}
 	}
-	// No row while music plays: the Bot card is there.
+	// No row while music plays: the Music player card is there.
 	if len(a.musicRow(musicSnap(true, listening))) != 0 {
-		t.Fatal("music row beside the Bot card")
+		t.Fatal("music row beside the Music player card")
 	}
 }

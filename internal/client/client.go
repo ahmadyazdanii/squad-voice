@@ -116,7 +116,7 @@ type Config struct {
 	// copied if kept. The callback must not block.
 	OnShareAudio func(sharer uint8, h proto.ShareAudioHeader, opus []byte)
 	// OnMusicInfo, OnMusicMeta, OnMusicAudio and OnMusicNack are called on the
-	// receive goroutine for the music bot messages (see docs/09-music-bot.md).
+	// receive goroutine for the music player messages (see docs/09-music-player.md).
 	// What they get aliases the datagram buffer and is only valid during the
 	// call. They must not block.
 	OnMusicInfo  func(proto.MusicInfo)

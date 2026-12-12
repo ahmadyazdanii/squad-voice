@@ -39,7 +39,7 @@ Kick, server-mute, room lock, and member management are direct in-process method
 | `internal/screen` | Window and monitor capture with Windows.Graphics.Capture, GPU conversion to NV12. Windows only; `_other.go` stubs elsewhere |
 | `internal/vcodec` | H.264 encoder and decoder through Media Foundation, without cgo. Windows only; stubs elsewhere |
 | `internal/share` | Sharer and viewer: connects capture, encoder, and packetizer (sharer), or assembler, decoder, and conversion (viewer) |
-| `internal/music` | Music bot: player (capture, Opus, DTX, repair ring), listener (jitter buffer, NACK, decode), ducking envelope |
+| `internal/music` | Music player: player (capture, Opus, DTX, repair ring), listener (jitter buffer, NACK, decode), ducking envelope |
 | `internal/media` | Windows System Media Transport Controls: now playing, transport buttons, cover re-encoding |
 | `internal/engine` | Joins audio, dsp, codec, jitter, screen sharing, and client |
 | `internal/hotkey` | Global hotkeys |

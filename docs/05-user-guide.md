@@ -240,9 +240,9 @@ These settings appear under **Settings → Screen → As the host**, when you ho
 - **Upload limit for video (Mbit/s)**: **Auto** (default, no fixed limit), 3, 6, 10, or 20. This limits the total video your PC sends for all viewers together. With a 10 Mbit/s limit and four viewers, each viewer gets at most 2.5 Mbit/s.
 - **Stop someone's share**: expand the row of the user in the user list. When that user is sharing, a **Stop sharing** button appears. The sharer sees "The host stopped your screen share."
 
-## 5.12 Music bot
+## 5.12 Music player
 
-Play the sound of one app (Spotify, a browser tab with YouTube or SoundCloud, a desktop player) to everyone in the room, like putting music on in the room. The room shows it as a member named **Bot**. It needs Windows 10 version 2004 or newer on the PC that plays, and a host with SquadVoice 1.3 or newer. Anyone can listen.
+Play the sound of one app (Spotify, a browser tab with YouTube or SoundCloud, a desktop player) to everyone in the room, like putting music on in the room. The room shows it as a member named **Music player**. It needs Windows 10 version 2004 or newer on the PC that plays, and a host with SquadVoice 1.3 or newer. Anyone can listen.
 
 ### Play music
 
@@ -252,19 +252,19 @@ Play the sound of one app (Spotify, a browser tab with YouTube or SoundCloud, a 
 4. Choose the quality: **Low** (64 kbit/s), **Normal** (96, the default) or **High** (128). All are stereo.
 5. Click **Start music**.
 
-Only the sound of the app you picked is sent. Nothing else on your PC is captured, and neither is your microphone. You do not hear the Bot yourself (you hear the app directly, so there is no echo). When you pause the app, nothing is sent until it plays again.
+Only the sound of the app you picked is sent. Nothing else on your PC is captured, and neither is your microphone. You do not hear the Music player yourself (you hear the app directly, so there is no echo). When you pause the app, nothing is sent until it plays again.
 
 One person plays at a time. While somebody does, the music button is dimmed and says who plays.
 
-### The Bot card
+### The Music player card
 
-The Bot card is at the top of the room list while music plays. It shows who plays what, the track title and artist, and the album cover when the app gives them. The bars move while sound flows and rest when it is paused. If the app does not report a track, you see only its name.
+The Music player card is at the top of the room list while music plays. It shows who plays what, the track title and artist, and the album cover when the app gives them. The bars move while sound flows and rest when it is paused. If the app does not report a track, you see only its name.
 
-- **Listeners**: the speaker button mutes the Bot for you only, and the slider sets its volume from 0 to 200 %. Both are remembered for each host. A muted Bot also stops using your download.
+- **Listeners**: the speaker button mutes the Music player for you only, and the slider sets its volume from 0 to 200 %. Both are remembered for each host. A muted Bot also stops using your download.
 - **The player**: the buttons below the track go to the previous track, pause or play, and the next track in the app. They need an app that shows up in the Windows media controls. **Stop music** ends it. The tray menu has **Stop music** too, and the tray tooltip says "Playing music".
 - **The host** can press **Stop music** for anyone's music.
 
-Deafening yourself silences the Bot like everyone else.
+Deafening yourself silences the Music player like everyone else.
 
 ### Lower music while people talk
 

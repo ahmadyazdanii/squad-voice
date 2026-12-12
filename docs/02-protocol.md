@@ -188,7 +188,7 @@ The first byte of the decrypted payload is the message type.
 
 Types `0x09` to `0x0F` are screen sharing. They were added after v1.1.0, and older peers ignore them. Types `0x10` and `0x11` carry the sound of a share and were added after v1.2.0; older peers ignore them too (the payload type is a different namespace from the datagram type `0x10` of section 2.3). The design is in [08-screen-share.md](08-screen-share.md).
 
-Types `0x12` to `0x18` are the music bot, added after share sound; older peers ignore them. The design is in [09-music-bot.md](09-music-bot.md).
+Types `0x12` to `0x18` are the music player, added after share sound; older peers ignore them. The design is in [09-music-player.md](09-music-player.md).
 
 #### Voice c2s (0x01)
 
@@ -221,7 +221,7 @@ Sent every **1 s**, and immediately when state changes.
 |-------|------|-------|
 | message type | 1 | `0x03` |
 | client timestamp | 8 (u64) | milliseconds |
-| state flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = the received-loss byte is downlink loss measured from the packet counters, bit 3 = this client listens to the music bot (it understands the music messages and has not muted the Bot) |
+| state flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = the received-loss byte is downlink loss measured from the packet counters, bit 3 = this client listens to the music player (it understands the music messages and has not muted the Music player) |
 | last RTT | 2 (u16) | milliseconds |
 | received loss | 1 (u8) | percent. Downlink loss when state flags bit 2 is set |
 
@@ -305,7 +305,7 @@ Sent after every roster send to that user, and at once when that user's permissi
 
 Payload size: 6 bytes. A client that never receives Caps treats screen sharing as unsupported. This is the case for an old server.
 
-The music bot uses the upper bits of `caps`, so the message keeps its 6 bytes and old clients read only the lower bits: bit 8 the server supports the music bot, bit 9 this user may start music now, bits 10 to 12 the reason bit 9 is clear (`0` ok, `1` not allowed by host policy, `2` somebody else already plays, `3` stopped by host until the user sends an inactive MusicState, `4` server-muted). A host from before the music bot never sets bit 8, and the client then disables the music action.
+The music player uses the upper bits of `caps`, so the message keeps its 6 bytes and old clients read only the lower bits: bit 8 the server supports the music player, bit 9 this user may start music now, bits 10 to 12 the reason bit 9 is clear (`0` ok, `1` not allowed by host policy, `2` somebody else already plays, `3` stopped by host until the user sends an inactive MusicState, `4` server-muted). A host from before the music player never sets bit 8, and the client then disables the music action.
 
 #### ShareState c2s (0x0A)
 
@@ -526,7 +526,7 @@ From a listener to the server: the server answers each number it still has (the 
 - It uses the priority lane of the pacer like share sound. The limit is **100 packets/s** per player with bursts of **50**. Track data has its own limits (2 text messages/s, 30 art chunks/s) and MusicNack from one listener **20/s**; repairs are limited to **150 frames/s** per listener.
 - The server keeps the last **128** frames, the current track data and the stream state, and nothing after the music ends. The server counts music in its own meter category.
 - The server NACKs the player for uplink gaps, at most twice per sequence number and 32 numbers per message.
-- The design is in [09-music-bot.md](09-music-bot.md).
+- The design is in [09-music-player.md](09-music-player.md).
 
 ### 2.9.4 Waiting room and safety code
 

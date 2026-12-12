@@ -94,7 +94,7 @@ type sess struct {
 	shStopped bool // stopped by the host: no new share until an inactive ShareState
 	capsSent  atomic.Uint64
 
-	// Music bot: musicStopped is guarded by Server.mh.mu; musicListen is the
+	// Music player: musicStopped is guarded by Server.mh.mu; musicListen is the
 	// PingMusic bit of the last Ping; metaKey is the version of the track data
 	// sent to this user.
 	musicStopped bool
@@ -410,7 +410,7 @@ type trafficKind uint8
 const (
 	kindControl trafficKind = iota // voice and everything else
 	kindVideo                      // relayed screen share video and its sound
-	kindMusic                      // relayed music bot audio, track data and repairs
+	kindMusic                      // relayed music player audio, track data and repairs
 )
 
 // sendPayloadKind is sendPayload; kind says which part of the meter counts it

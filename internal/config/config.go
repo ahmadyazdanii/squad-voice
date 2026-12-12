@@ -180,7 +180,7 @@ type Settings struct {
 
 	// MusicQuality is the rate of the music you play, MusicPolicy (a host
 	// setting) says who may play music, and MusicDucking lowers the music while
-	// people talk. The volume and mute of the Bot are kept per host in Users.
+	// people talk. The volume and mute of the Music player are kept per host in Users.
 	MusicQuality MusicQuality `json:"musicQuality"`
 	MusicPolicy  SharePolicy  `json:"musicPolicy"`
 	MusicDucking bool         `json:"musicDucking"`

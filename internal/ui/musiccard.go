@@ -18,9 +18,9 @@ import (
 	"squadvoice/internal/media"
 )
 
-// The Bot card: the room's music at the top of the member list.
+// The Music player card: the room's music at the top of the member list.
 
-type botCardState struct {
+type musicCardState struct {
 	mute, stop       widget.Clickable
 	prev, play, next widget.Clickable
 	vol              widget.Float
@@ -32,8 +32,8 @@ type botCardState struct {
 	artOK   bool
 }
 
-// botName is the name the room list shows for the music.
-const botName = "Bot"
+// musicName is the name the room list shows for the music.
+const musicName = "Music player"
 
 // eqBars is the number of bars of the equalizer.
 const eqBars = 4
@@ -75,8 +75,8 @@ func (a *App) equalizer(gtx C, w, h unit.Dp, playing bool, col, rest colorNRGBA)
 	return D{Size: image.Pt(pw, ph)}
 }
 
-// botSubtitle is the line under the name: who plays what.
-func botSubtitle(m engine.MusicView) string {
+// musicSubtitle is the line under the name: who plays what.
+func musicSubtitle(m engine.MusicView) string {
 	app := m.App
 	if app == "" {
 		app = "an app"
@@ -102,8 +102,8 @@ func trackLine(m engine.MusicView) string {
 	return m.Artist
 }
 
-// botStatus is the chip of the card: what the music does now.
-func botStatus(m engine.MusicView) (txt string, fg, bg colorNRGBA) {
+// musicStatus is the chip of the card: what the music does now.
+func musicStatus(m engine.MusicView) (txt string, fg, bg colorNRGBA) {
 	switch {
 	case m.Playing:
 		return "PLAYING", colGood, mix(colPanel, colGood, 0.18)
@@ -114,7 +114,7 @@ func botStatus(m engine.MusicView) (txt string, fg, bg colorNRGBA) {
 }
 
 // artImage decodes the album art of the view when it changed.
-func (c *botCardState) artImage(m engine.MusicView) {
+func (c *musicCardState) artImage(m engine.MusicView) {
 	if m.ArtVersion == c.artVer && (c.artOK == (len(m.Art) > 0)) {
 		return
 	}
@@ -133,19 +133,19 @@ func (c *botCardState) artImage(m engine.MusicView) {
 	c.art, c.artSize, c.artOK = paint.NewImageOp(img), b.Size(), true
 }
 
-// botCard is the card of the room list for the music that plays. It returns
+// musicCard is the card of the room list for the music that plays. It returns
 // nothing while there is no music.
-func (a *App) botCard(snap engine.Snapshot) []W {
+func (a *App) musicCard(snap engine.Snapshot) []W {
 	m := snap.Music
 	if !m.Active {
 		return nil
 	}
 	return []W{func(gtx C) D {
-		return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D { return a.botCardBody(gtx, snap) })
+		return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D { return a.musicCardBody(gtx, snap) })
 	}}
 }
 
-func (a *App) botCardBody(gtx C, snap engine.Snapshot) D {
+func (a *App) musicCardBody(gtx C, snap engine.Snapshot) D {
 	m := snap.Music
 	c := &a.music.card
 	c.artImage(m)
@@ -182,32 +182,32 @@ func (a *App) botCardBody(gtx C, snap engine.Snapshot) D {
 	accent := mix(colPanel, colAccent, 0.09)
 	return outlined(gtx, accent, mix(colLine, colAccent, 0.4), 12, 12, func(gtx C) D {
 		kids := []layout.FlexChild{
-			layout.Rigid(func(gtx C) D { return a.botHeader(gtx, m) }),
+			layout.Rigid(func(gtx C) D { return a.musicHeader(gtx, m) }),
 		}
 		if line := trackLine(m); line != "" {
-			kids = append(kids, layout.Rigid(sp(10).Layout), layout.Rigid(func(gtx C) D { return a.botTrack(gtx, m, line) }))
+			kids = append(kids, layout.Rigid(sp(10).Layout), layout.Rigid(func(gtx C) D { return a.musicTrack(gtx, m, line) }))
 		}
-		kids = append(kids, layout.Rigid(sp(10).Layout), layout.Rigid(func(gtx C) D { return a.botControls(gtx, snap, canStop) }))
+		kids = append(kids, layout.Rigid(sp(10).Layout), layout.Rigid(func(gtx C) D { return a.musicControls(gtx, snap, canStop) }))
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
 	})
 }
 
-// botHeader: the Bot's avatar, its name with the state, and the equalizer.
-func (a *App) botHeader(gtx C, m engine.MusicView) D {
-	txt, fg, bg := botStatus(m)
+// musicHeader: the Music player's avatar, its name with the state, and the equalizer.
+func (a *App) musicHeader(gtx C, m engine.MusicView) D {
+	txt, fg, bg := musicStatus(m)
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-		layout.Rigid(func(gtx C) D { return a.botAvatar(gtx, 42) }),
+		layout.Rigid(func(gtx C) D { return a.musicAvatar(gtx, 42) }),
 		layout.Rigid(spx(12).Layout),
 		layout.Flexed(1, func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return a.label(gtx, botName, 15, colText, bold, oneLine) }),
+						layout.Rigid(func(gtx C) D { return a.label(gtx, musicName, 15, colText, bold, oneLine) }),
 						layout.Rigid(spx(6).Layout),
 						layout.Rigid(func(gtx C) D { return a.chip(gtx, txt, fg, bg) }),
 					)
 				}),
-				layout.Rigid(func(gtx C) D { return a.label(gtx, ltr(botSubtitle(m)), 12.5, colSub, oneLine) }),
+				layout.Rigid(func(gtx C) D { return a.label(gtx, ltr(musicSubtitle(m)), 12.5, colSub, oneLine) }),
 			)
 		}),
 		layout.Rigid(spx(8).Layout),
@@ -215,8 +215,8 @@ func (a *App) botHeader(gtx C, m engine.MusicView) D {
 	)
 }
 
-// botAvatar is the Bot's round avatar: a music note on the accent color.
-func (a *App) botAvatar(gtx C, dp float32) D {
+// musicAvatar is the Music player's round avatar: a music note on the accent color.
+func (a *App) musicAvatar(gtx C, dp float32) D {
 	px := gtx.Dp(unit.Dp(dp))
 	circle(gtx, px, mix(colPanel2, colAccent, 0.55))
 	in := px * 11 / 20
@@ -226,8 +226,8 @@ func (a *App) botAvatar(gtx C, dp float32) D {
 	return D{Size: image.Pt(px, px)}
 }
 
-// botTrack: the album art (when there is one) and the track line.
-func (a *App) botTrack(gtx C, m engine.MusicView, line string) D {
+// musicTrack: the album art (when there is one) and the track line.
+func (a *App) musicTrack(gtx C, m engine.MusicView, line string) D {
 	c := &a.music.card
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 		layout.Rigid(func(gtx C) D {
@@ -267,9 +267,9 @@ func (a *App) botTrack(gtx C, m engine.MusicView, line string) D {
 	)
 }
 
-// botControls: the listener's volume and mute; for the player the transport
+// musicControls: the listener's volume and mute; for the player the transport
 // buttons; for the player and the host the stop button.
-func (a *App) botControls(gtx C, snap engine.Snapshot, canStop bool) D {
+func (a *App) musicControls(gtx C, snap engine.Snapshot, canStop bool) D {
 	m := snap.Music
 	c := &a.music.card
 	stopTxt := "Stop music"

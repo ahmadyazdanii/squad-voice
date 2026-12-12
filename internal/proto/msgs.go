@@ -42,8 +42,8 @@ const (
 	// the old per-sender estimate and the server ignores it.
 	PingLinkLoss = 1 << 2
 
-	// PingMusic says the client listens to the music bot (it understands the music
-	// messages and has not muted the bot). The server sends no music to a client
+	// PingMusic says the client listens to the music player (it understands the music
+	// messages and has not muted the Music player). The server sends no music to a client
 	// without it.
 	PingMusic = 1 << 3
 )
