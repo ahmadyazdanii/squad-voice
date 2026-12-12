@@ -112,7 +112,7 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	}
 	// Voice, video and viewer feedback have their own buckets; everything
 	// else shares the control bucket.
-	if t := pl[0]; t != proto.MsgVoiceC2S && t != proto.MsgVideoC2S && t != proto.MsgShareAudioC2S && t != proto.MsgViewerFeedback &&
+	if t := pl[0]; !ownBucket(t) &&
 		!sc.cl.allowAt(now, ctlRate, ctlBurst) {
 		return // authenticated flood protection; lastRecv was already updated
 	}
@@ -133,6 +133,17 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 		r.shareAudio(sc, pl, now)
 	case proto.MsgViewerFeedback:
 		r.viewerFeedback(sc, pl, now)
+	case proto.MsgMusicState:
+		r.musicState(sc, pl, now)
+	case proto.MsgMusicAudioC2S:
+		r.s.meter.MusicReceived(from.Addr(), len(d))
+		r.musicAudio(sc, pl, now)
+	case proto.MsgMusicMeta:
+		r.s.meter.MusicReceived(from.Addr(), len(d))
+		r.musicMeta(sc, pl, now)
+	case proto.MsgMusicNack:
+		r.s.meter.MusicReceived(from.Addr(), len(d))
+		r.musicNack(sc, pl, now)
 	case proto.MsgBye:
 		if _, err := proto.ParseBye(pl); err == nil {
 			s.leave(sc)
@@ -178,6 +189,7 @@ func (r *reader) ping(sc *sess, pl []byte) {
 	changed := sc.muted.Swap(muted) != muted
 	changed = sc.deaf.Swap(deaf) != deaf || changed
 	sc.rttMs.Store(uint32(p.RTTMs))
+	sc.musicListen.Store(p.State&proto.PingMusic != 0)
 	if p.State&proto.PingLinkLoss != 0 {
 		sc.setDownLoss(int(p.LossPercent))
 	} else {
@@ -193,4 +205,15 @@ func (r *reader) ping(sc *sess, pl []byte) {
 			r.s.meter.Sent(ep.addr.Addr(), len(dg))
 		}
 	}
+}
+
+// ownBucket reports whether a payload type has a rate limiter of its own, so
+// it does not draw from the control bucket.
+func ownBucket(t byte) bool {
+	switch t {
+	case proto.MsgVoiceC2S, proto.MsgVideoC2S, proto.MsgShareAudioC2S, proto.MsgViewerFeedback,
+		proto.MsgMusicAudioC2S, proto.MsgMusicMeta, proto.MsgMusicNack:
+		return true
+	}
+	return false
 }

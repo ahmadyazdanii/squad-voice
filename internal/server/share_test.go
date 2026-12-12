@@ -68,7 +68,7 @@ func TestCapsPolicy(t *testing.T) {
 		a.clear()
 		a.send(shareMsg(1))
 		eventually(t, 10*time.Second, "denial caps", func() bool { return a.count(proto.MsgCaps) > 0 })
-		if cp, _ := a.lastCaps(); cp.Reason != proto.ShareNotAllowed || cp.Bits != proto.CapScreenShare {
+		if cp, _ := a.lastCaps(); cp.Reason != proto.ShareNotAllowed || cp.Bits&0xFF != proto.CapScreenShare {
 			t.Fatalf("denial caps %+v", cp)
 		}
 		if h.streams() != 0 {

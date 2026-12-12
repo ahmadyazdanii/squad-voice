@@ -28,6 +28,12 @@ func invisible(r rune) bool {
 // MaxNameBytes bytes (cut on a rune boundary). An empty result becomes
 // DefaultName.
 func SanitizeName(s string) string {
+	return TruncateName(CleanText(s), MaxNameBytes)
+}
+
+// CleanText makes untrusted text safe to display like SanitizeName does, but
+// applies no length limit and may return "".
+func CleanText(s string) string {
 	s = strings.ToValidUTF8(s, "")
 	var b strings.Builder
 	b.Grow(len(s))
@@ -46,7 +52,21 @@ func SanitizeName(s string) string {
 		}
 		b.WriteRune(r)
 	}
-	return TruncateName(b.String(), MaxNameBytes)
+	return b.String()
+}
+
+// SanitizeText is CleanText cut to at most n bytes on a rune boundary; the
+// result may be empty.
+func SanitizeText(s string, n int) string {
+	s = CleanText(s)
+	if len(s) > n {
+		s = s[:n]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
+		s = strings.TrimRight(s, " ")
+	}
+	return s
 }
 
 // TruncateName cuts s to at most n bytes on a rune boundary and substitutes

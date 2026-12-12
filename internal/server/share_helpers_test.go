@@ -12,11 +12,12 @@ import (
 // registered with keep) and records every payload it receives.
 type sclient struct {
 	*rawClient
-	mu   sync.Mutex
-	in   []got
-	keep [][]byte
-	stop chan struct{}
-	once sync.Once
+	mu    sync.Mutex
+	in    []got
+	keep  [][]byte
+	state byte // the State of the pings (PingMusic, PingDeafened, ...)
+	stop  chan struct{}
+	once  sync.Once
 }
 
 type got struct {
@@ -59,7 +60,10 @@ func (c *sclient) loop() {
 		default:
 		}
 		if now := time.Now(); !now.Before(next) {
-			c.send(proto.AppendPing(nil, proto.Ping{TimestampMs: uint64(now.UnixMilli())}))
+			c.mu.Lock()
+			st := c.state
+			c.mu.Unlock()
+			c.send(proto.AppendPing(nil, proto.Ping{TimestampMs: uint64(now.UnixMilli()), State: st}))
 			// Sent under the lock: once dropKeep returns, no refresh of a
 			// dropped message is still on its way.
 			c.mu.Lock()
@@ -137,7 +141,7 @@ func (c *sclient) waitCaps(t *testing.T, reason uint8) {
 	}
 	eventually(t, 10*time.Second, "caps reason", func() bool {
 		cp, ok := c.lastCaps()
-		return ok && cp.Reason == reason && cp.Bits == want
+		return ok && cp.Reason == reason && cp.Bits&0xFF == want
 	})
 }
 

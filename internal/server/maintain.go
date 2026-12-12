@@ -44,8 +44,11 @@ func (s *Server) maintain() {
 		now := time.Now()
 		s.expire(now)
 		s.sweepShares(now.UnixNano())
+		s.sweepMusic(now.UnixNano())
 		s.sendRosterIfDue(&rs, now, forced)
 		s.syncCaps(now.UnixNano())
+		s.syncMusicInfo(now.UnixNano())
+		s.syncMusicMeta(now.UnixNano())
 		if now.Sub(lastLink) >= s.tm.LinkStatsInterval {
 			s.sendLinkStats(now)
 			lastLink = now

@@ -267,7 +267,7 @@ func (s *Server) wakeVideo() {
 
 // videoBusy reports whether the video loop has anything to do.
 func (s *Server) videoBusy() bool {
-	return s.sh.streams.Load() > 0 || s.vp.queued.Load() > 0
+	return s.sh.streams.Load() > 0 || s.vp.queued.Load() > 0 || s.musicHotNow(s.nowNs())
 }
 
 // videoLoop drives the pacer and the sharers' feedback. It sleeps while no
@@ -314,6 +314,7 @@ func (s *Server) videoTick(now int64) {
 	for i := 0; i < n; i++ {
 		s.sendPayload(fb[i].to, fb[i].buf[:fb[i].n])
 	}
+	s.musicFeedback(now)
 }
 
 // sendVideo seals and sends one video payload to a viewer. Sealing happens
@@ -322,5 +323,9 @@ func (s *Server) sendVideo(to *sess, p []byte) {
 	if to.state.Load() != stAdmitted {
 		return
 	}
-	s.sendPayloadKind(to, p, true)
+	kind := kindVideo
+	if p[0] == proto.MsgMusicAudioS2C {
+		kind = kindMusic
+	}
+	s.sendPayloadKind(to, p, kind)
 }

@@ -1,0 +1,258 @@
+package server
+
+import (
+	"squadvoice/internal/proto"
+)
+
+// Relaying the music: audio frames through the priority lane of the pacer,
+// repairs from a ring, and the track text and picture to everyone.
+
+// musicMeta is the track data of the current stream, kept as ready payloads
+// so that a user who joins later gets it.
+type musicMeta struct {
+	have   bool
+	epoch  uint8
+	ver    uint8
+	chunks uint8
+	text   []byte
+	art    [proto.MaxMusicArtChunks][]byte
+	repeat int64 // when to send it once more to everyone (0: not planned)
+}
+
+// key identifies the version of the track data (0: none).
+func (m *musicMeta) key() uint32 {
+	if !m.have {
+		return 0
+	}
+	return 1<<16 | uint32(m.epoch)<<8 | uint32(m.ver)
+}
+
+// payloads returns the cached payloads in the order they should be sent.
+func (m *musicMeta) payloads(dst [][]byte) [][]byte {
+	if !m.have {
+		return dst
+	}
+	dst = append(dst, m.text)
+	for _, c := range m.art[:m.chunks] {
+		if c != nil {
+			dst = append(dst, c)
+		}
+	}
+	return dst
+}
+
+// musicState parses and applies a MusicState datagram.
+func (r *reader) musicState(sc *sess, pl []byte, now int64) {
+	m, err := proto.ParseMusicState(pl)
+	if err != nil || sc.state.Load() != stAdmitted {
+		return
+	}
+	r.s.musicState(sc, m, now)
+}
+
+// musicAudio relays one frame of music from the player.
+func (r *reader) musicAudio(sc *sess, pl []byte, now int64) {
+	if sc.state.Load() != stAdmitted || !sc.musl.allowAt(now, audioRate, audioBurst) {
+		return
+	}
+	h, opus, err := proto.ParseMusicAudioC2S(pl)
+	if err != nil {
+		return
+	}
+	r.s.relayMusicAudio(sc, h, opus, now)
+}
+
+// musicMeta relays the track text or a chunk of the picture.
+func (r *reader) musicMeta(sc *sess, pl []byte, now int64) {
+	if sc.state.Load() != stAdmitted {
+		return
+	}
+	lim, rate, burst := &sc.mml, musicMetaRate, musicMetaBurst
+	if len(pl) > 3 && pl[3] == proto.MetaArt {
+		lim, rate, burst = &sc.mal, musicArtRate, musicArtBurst
+	}
+	if !lim.allowAt(now, rate, burst) {
+		return
+	}
+	m, err := proto.ParseMusicMeta(pl)
+	if err != nil {
+		return
+	}
+	r.s.relayMusicMeta(sc, m, now)
+}
+
+// musicNack serves a listener's request for frames.
+func (r *reader) musicNack(sc *sess, pl []byte, now int64) {
+	if sc.state.Load() != stAdmitted || !sc.mnl.allowAt(now, musicNackRate, musicNackBurst) {
+		return
+	}
+	var seqs [proto.MaxMusicNacks]uint16
+	n, err := proto.ParseMusicNack(pl, seqs[:0])
+	if err != nil {
+		return
+	}
+	r.s.serveMusicNack(sc, n, now)
+}
+
+// relayMusicAudio checks a frame against the stream of the player, remembers it
+// for repairs, and queues it in the priority lane for every listener. Frames of
+// anybody but the player, or of another epoch, are dropped.
+func (s *Server) relayMusicAudio(sc *sess, h proto.MusicAudioHeader, opus []byte, now int64) {
+	s.mh.mu.Lock()
+	cur := s.mh.cur
+	if cur == nil || cur.owner != sc || cur.epoch != h.Epoch || !cur.live(now) || !cur.track(h.Seq, now) {
+		s.mh.mu.Unlock()
+		return
+	}
+	p := proto.AppendMusicAudioS2C(make([]byte, 0, proto.MusicAudioS2CHeaderLen+len(opus)), sc.uid, h, opus)
+	cur.put(h.Seq, p)
+	cur.inBytes += len(p)
+	cur.rollRate(now)
+	cur.rollLoss(now)
+	s.mh.lastPkt.Store(now)
+	st := cur.stream
+	s.mh.mu.Unlock()
+	n := 0
+	for _, v := range *s.room.Load() {
+		if v.hearsMusic(sc.uid) {
+			s.vp.enqueueAudio(v, st, p)
+			n++
+		}
+	}
+	if n > 0 {
+		s.wakeVideo()
+	}
+}
+
+// serveMusicNack answers a listener's NACK from the ring, to that listener
+// only. Frames the server does not have are not answered: the uplink NACK to
+// the player brings them, and they are then relayed to everyone.
+func (s *Server) serveMusicNack(listener *sess, n proto.MusicNack, now int64) {
+	var out [proto.MaxMusicNacks][]byte
+	k := 0
+	s.mh.mu.Lock()
+	cur := s.mh.cur
+	if cur == nil || cur.owner == listener || cur.epoch != n.Epoch || !cur.live(now) || !listener.hearsMusic(cur.owner.uid) {
+		s.mh.mu.Unlock()
+		return
+	}
+	for _, seq := range n.Seqs {
+		if !cur.haveSeq || int16(cur.high-seq) < 0 || int16(cur.high-seq) >= musicRepairWindow {
+			continue
+		}
+		p := cur.get(seq)
+		if p == nil {
+			continue
+		}
+		if !listener.mrl.allowAt(now, musicRepRate, musicRepBurst) {
+			break
+		}
+		out[k] = p
+		k++
+	}
+	st := cur.stream
+	s.mh.mu.Unlock()
+	for _, p := range out[:k] {
+		s.vp.enqueueAudio(listener, st, p)
+	}
+	if k > 0 {
+		s.wakeVideo()
+	}
+}
+
+// relayMusicMeta caches a piece of track data of the player's stream and sends
+// it to everyone but the player.
+func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMeta, now int64) {
+	s.mh.mu.Lock()
+	cur := s.mh.cur
+	if cur == nil || cur.owner != sc || cur.epoch != m.Epoch || !cur.live(now) {
+		s.mh.mu.Unlock()
+		return
+	}
+	c := &cur.meta
+	p := proto.AppendMusicMetaS2C(make([]byte, 0, 4+2+proto.MaxMusicTitle+proto.MaxMusicArtist+8+len(m.Data)), m)
+	switch m.Kind {
+	case proto.MetaText:
+		if c.have && c.epoch == m.Epoch && c.ver == m.Version {
+			s.mh.mu.Unlock()
+			return // a duplicate
+		}
+		*c = musicMeta{have: true, epoch: m.Epoch, ver: m.Version, chunks: m.ArtChunks, text: p}
+	default:
+		if !c.have || c.epoch != m.Epoch || c.ver != m.Version || c.chunks != m.ArtChunks || c.art[m.ArtIdx] != nil {
+			s.mh.mu.Unlock()
+			return // not of the current track, or a duplicate
+		}
+		c.art[m.ArtIdx] = p
+	}
+	c.repeat = now + int64(musicMetaRepeat)
+	key := c.key()
+	owner := cur.owner
+	s.mh.mu.Unlock()
+	for _, v := range *s.room.Load() {
+		if v == owner {
+			continue
+		}
+		v.metaKey.Store(key)
+		s.sendPayloadKind(v, p, kindMusic)
+	}
+}
+
+// syncMusicMeta sends the cached track data to the users who do not have this
+// version yet (they joined later), and once more to everyone shortly after it
+// changed, in case a packet of it was lost.
+func (s *Server) syncMusicMeta(now int64) {
+	s.mh.mu.Lock()
+	cur := s.mh.cur
+	if cur == nil || !cur.live(now) || !cur.meta.have {
+		s.mh.mu.Unlock()
+		return
+	}
+	key := cur.meta.key()
+	again := cur.meta.repeat != 0 && now >= cur.meta.repeat
+	if again {
+		cur.meta.repeat = 0
+	}
+	var buf [2 + proto.MaxMusicArtChunks][]byte
+	pls := cur.meta.payloads(buf[:0])
+	owner := cur.owner
+	s.mh.mu.Unlock()
+	for _, v := range *s.room.Load() {
+		if v == owner || v.state.Load() != stAdmitted || (!again && v.metaKey.Load() == key) {
+			continue
+		}
+		v.metaKey.Store(key)
+		for _, p := range pls {
+			s.sendPayloadKind(v, p, kindMusic)
+		}
+	}
+}
+
+// musicFeedback asks the player for frames the uplink lost (once or twice
+// each, see commitNacks); the player's client keeps a ring for it.
+func (s *Server) musicFeedback(now int64) {
+	var buf [proto.MaxNacks]uint16
+	s.mh.mu.Lock()
+	cur := s.mh.cur
+	if cur == nil || !cur.live(now) || len(cur.missing) == 0 {
+		s.mh.mu.Unlock()
+		return
+	}
+	n := cur.dueNacks(now, cur.owner.rttMs.Load(), buf[:0])
+	n = min(n, proto.MaxMusicNacks)
+	cur.commitNacks(buf[:n], now)
+	owner, epoch := cur.owner, cur.epoch
+	s.mh.mu.Unlock()
+	if n == 0 {
+		return
+	}
+	var pl [3 + 2*proto.MaxMusicNacks]byte
+	s.sendPayloadKind(owner, proto.AppendMusicNack(pl[:0], proto.MusicNack{Epoch: epoch, Seqs: buf[:n]}), kindMusic)
+}
+
+// musicHotNow reports whether music frames arrived recently, which keeps the
+// pacer loop awake.
+func (s *Server) musicHotNow(now int64) bool {
+	last := s.mh.lastPkt.Load()
+	return last != 0 && now-last < int64(musicHot)
+}

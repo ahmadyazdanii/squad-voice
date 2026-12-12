@@ -81,12 +81,24 @@ type sess struct {
 	vidl     voiceLimiter // video fragments from a sharer
 	audl     voiceLimiter // share sound packets from a sharer
 	fbl      voiceLimiter // ViewerFeedback
+	musl     voiceLimiter // music frames from the player
+	mml      voiceLimiter // track text from the player
+	mal      voiceLimiter // album art chunks from the player
+	mnl      voiceLimiter // MusicNack messages from a listener
+	mrl      voiceLimiter // music frames repaired for a listener
 	nackl    voiceLimiter // video retransmissions served to this viewer
 
 	// Screen sharing; sh and shStopped are guarded by Server.sh.mu.
 	sh        *stream
 	shStopped bool // stopped by the host: no new share until an inactive ShareState
 	capsSent  atomic.Uint64
+
+	// Music bot: musicStopped is guarded by Server.mh.mu; musicListen is the
+	// PingMusic bit of the last Ping; metaKey is the version of the track data
+	// sent to this user.
+	musicStopped bool
+	musicListen  atomic.Bool
+	metaKey      atomic.Uint32
 
 	name       string // sanitized requested name until admitted, then the unique display name
 	reqName    string
@@ -153,6 +165,7 @@ type Server struct {
 	rosterRev   uint32
 
 	sh    shareHub
+	mh    musicHub
 	vp    *videoPacer
 	vwake chan struct{}
 
@@ -219,6 +232,10 @@ func Start(cfg Config) (*Server, error) {
 	s.sh.policy = cfg.SharePolicy
 	if s.sh.policy > SharePolicyNobody {
 		s.sh.policy = SharePolicyEveryone
+	}
+	s.mh.policy = cfg.MusicPolicy
+	if s.mh.policy > SharePolicyNobody {
+		s.mh.policy = SharePolicyEveryone
 	}
 	s.sh.limit = max(cfg.ShareUploadLimitKbps, 0)
 	s.vp.limitBps.Store(int64(s.sh.limit) * 125)
@@ -384,11 +401,21 @@ func (sc *sess) linkLoss(now time.Time) int {
 
 // sendPayload seals and sends one control payload to a session (not the voice
 // path, so a pooled buffer is fine).
-func (s *Server) sendPayload(sc *sess, payload []byte) { s.sendPayloadKind(sc, payload, false) }
+func (s *Server) sendPayload(sc *sess, payload []byte) { s.sendPayloadKind(sc, payload, kindControl) }
 
-// sendPayloadKind is sendPayload; video marks relayed screen share video
-// (fragments and retransmissions), which the meter counts separately.
-func (s *Server) sendPayloadKind(sc *sess, payload []byte, video bool) {
+// trafficKind says which part of the meter a payload is counted in.
+type trafficKind uint8
+
+const (
+	kindControl trafficKind = iota // voice and everything else
+	kindVideo                      // relayed screen share video and its sound
+	kindMusic                      // relayed music bot audio, track data and repairs
+)
+
+// sendPayloadKind is sendPayload; kind says which part of the meter counts it
+// besides the total: relayed screen share video (fragments, repairs and sound)
+// or music.
+func (s *Server) sendPayloadKind(sc *sess, payload []byte, kind trafficKind) {
 	ep := sc.loc.Load()
 	if ep == nil {
 		return
@@ -398,8 +425,11 @@ func (s *Server) sendPayloadKind(sc *sess, payload []byte, video bool) {
 	if err == nil {
 		if _, err := ep.conn.WriteToUDPAddrPort(dg, ep.addr); err == nil {
 			s.meter.Sent(ep.addr.Addr(), len(dg))
-			if video {
+			switch kind {
+			case kindVideo:
 				s.meter.VideoSent(ep.addr.Addr(), len(dg))
+			case kindMusic:
+				s.meter.MusicSent(ep.addr.Addr(), len(dg))
 			}
 		}
 	}
