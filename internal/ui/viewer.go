@@ -177,9 +177,11 @@ func (v *viewerWin) run() {
 		v.app.invalidate()
 	}()
 	var ops op.Ops
+	var hwnd uintptr
 	for {
 		switch e := w.Event().(type) {
 		case app.DestroyEvent:
+			v.app.capt.forget(hwnd)
 			return
 		case app.ConfigEvent:
 			v.fullscreen = e.Config.Mode == app.Fullscreen
@@ -189,7 +191,8 @@ func (v *viewerWin) run() {
 			e.Frame(gtx.Ops)
 		default:
 			if h, ok := viewHandle(e); ok && h != 0 {
-				go excludeCapture(h)
+				hwnd = h
+				go v.app.captureWindow(h)
 			}
 		}
 	}

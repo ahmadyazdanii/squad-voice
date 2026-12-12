@@ -163,11 +163,14 @@ type Settings struct {
 	Hotkeys Hotkeys `json:"hotkeys"`
 
 	// ShareQuality is the screen-share preset, ShareCursor whether the mouse
-	// cursor is part of the picture. SharePolicy and ShareUploadLimitKbps are
+	// cursor is part of the picture and ShareHideApp whether our own windows
+	// are kept out of a share of a whole screen (and out of nothing else; they
+	// can be screenshotted normally otherwise). SharePolicy and ShareUploadLimitKbps are
 	// host settings: who may share, and the cap on the video the host relays
 	// (0 = automatic). The chosen source is never stored.
 	ShareQuality         ShareQuality `json:"shareQuality"`
 	ShareCursor          bool         `json:"shareCursor"`
+	ShareHideApp         bool         `json:"shareHideApp"`
 	SharePolicy          SharePolicy  `json:"sharePolicy"`
 	ShareUploadLimitKbps int          `json:"shareUploadLimitKbps"`
 
@@ -182,7 +185,7 @@ func Default() Settings {
 		GateMode: GateVoice, GateThresholdDB: -45, AutoSensitivity: true, VoiceQuality: QualityMedium,
 		NoiseMode: NoiseAI, AutoGain: true, Sounds: true, KeepInTray: true,
 		Port:         DefaultPort,
-		ShareQuality: ShareAuto, ShareCursor: true, SharePolicy: PolicyEveryone,
+		ShareQuality: ShareAuto, ShareCursor: true, ShareHideApp: true, SharePolicy: PolicyEveryone,
 		Hotkeys: Hotkeys{
 			PTT: hotkey.DefaultPTT, Mute: hotkey.DefaultMute, Deafen: hotkey.DefaultDeafen,
 		},

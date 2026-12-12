@@ -14,6 +14,7 @@ import (
 	"squadvoice/internal/client"
 	"squadvoice/internal/config"
 	"squadvoice/internal/hotkey"
+	"squadvoice/internal/screen"
 	"squadvoice/internal/server"
 	"squadvoice/internal/share"
 	"squadvoice/internal/vcodec"
@@ -134,6 +135,9 @@ func TestShareEndToEnd(t *testing.T) {
 		return m.Active && m.Viewers == 1 && m.Kbps > 0 && m.W == testW && m.H == testH && m.FPS > 0
 	})
 	m := bob.e.Snapshot().MyShare
+	if m.Kind != screen.KindMonitor {
+		t.Fatalf("MyShare.Kind = %v, want the monitor of the synthetic screen source", m.Kind)
+	}
 	if m.SourceName != "Test pattern" || m.Encoder == "" || m.Quality != "auto" || m.Paused || m.EndReason != "" {
 		t.Fatalf("MyShare %+v", m)
 	}

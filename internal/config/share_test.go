@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"squadvoice/internal/hotkey"
@@ -22,11 +23,55 @@ func TestShareDefaults(t *testing.T) {
 	}
 }
 
+func TestShareHideAppDefaultRoundTripAndOldFiles(t *testing.T) {
+	if !Default().ShareHideApp {
+		t.Fatal("Default(): shareHideApp must be on")
+	}
+	p := filepath.Join(t.TempDir(), "config.json")
+	if !Open(p).Get().ShareHideApp {
+		t.Fatal("new install: shareHideApp must be on")
+	}
+	// A file from before the option existed gets the default (on).
+	os.WriteFile(p, []byte(`{"name":"Old","shareCursor":false}`), 0o600)
+	if !Open(p).Get().ShareHideApp {
+		t.Fatal("old file: shareHideApp must default to on")
+	}
+	// Off survives a save and a reload, and so does on afterwards.
+	st := Open(p)
+	st.Update(func(s *Settings) { s.ShareHideApp = false })
+	if st.Get().ShareHideApp {
+		t.Fatal("update lost")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := os.ReadFile(p)
+	if !strings.Contains(string(body), `"shareHideApp": false`) && !strings.Contains(string(body), `"shareHideApp":false`) {
+		t.Fatalf("not written as shareHideApp=false: %s", body)
+	}
+	st = Open(p)
+	if st.Get().ShareHideApp {
+		t.Fatal("explicit shareHideApp=false replaced by the default")
+	}
+	st.Update(func(s *Settings) { s.ShareHideApp = true })
+	st.Close()
+	if !Open(p).Get().ShareHideApp {
+		t.Fatal("on did not round trip")
+	}
+	// A wrong type is a damaged file like for any other field, never a crash,
+	// and the defaults are used.
+	os.WriteFile(p, []byte(`{"shareHideApp":"no"}`), 0o600)
+	if st := Open(p); !st.Get().ShareHideApp {
+		t.Fatalf("damaged file: defaults expected, got off (note %q)", st.Note())
+	}
+}
+
 func TestShareRoundTrip(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
 	st := Open(p)
 	st.Update(func(s *Settings) {
 		s.ShareQuality, s.ShareCursor, s.SharePolicy, s.ShareUploadLimitKbps = ShareHigh, false, PolicyHost, 6000
+		s.ShareHideApp = false
 		s.Hotkeys.Share = hotkey.Binding{Key: 'S', Mods: hotkey.ModCtrl | hotkey.ModAlt}
 	})
 	want := st.Get()
@@ -37,7 +82,7 @@ func TestShareRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("round trip differs:\n got %+v\nwant %+v", got, want)
 	}
-	if got.ShareQuality != ShareHigh || got.ShareCursor || got.SharePolicy != PolicyHost || got.ShareUploadLimitKbps != 6000 ||
+	if got.ShareQuality != ShareHigh || got.ShareCursor || got.ShareHideApp || got.SharePolicy != PolicyHost || got.ShareUploadLimitKbps != 6000 ||
 		got.Hotkeys.Share != (hotkey.Binding{Key: 'S', Mods: hotkey.ModCtrl | hotkey.ModAlt}) {
 		t.Fatalf("share settings lost: %+v", got)
 	}

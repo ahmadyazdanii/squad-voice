@@ -49,6 +49,7 @@ const (
 	enumCurrentSet     = 0xFFFFFFFF // ENUM_CURRENT_SETTINGS (-1)
 
 	monitorDefaultToNearest = 2
+	wdaNone                 = 0x0
 	wdaExcludeFromCapture   = 0x11
 )
 
@@ -225,8 +226,20 @@ func monitorOf(src Source) uintptr {
 // ExcludeFromCapture hides the window from screen capture (including our own
 // share) with SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE). It needs
 // Windows 10 2004 or newer and a window of the calling process.
-func ExcludeFromCapture(hwnd uintptr) error {
-	r, _, err := procSetWindowAffinity.Call(hwnd, wdaExcludeFromCapture)
+func ExcludeFromCapture(hwnd uintptr) error { return SetCaptureExcluded(hwnd, true) }
+
+// IncludeInCapture undoes ExcludeFromCapture (WDA_NONE): the window can be
+// captured and screenshotted normally again.
+func IncludeInCapture(hwnd uintptr) error { return SetCaptureExcluded(hwnd, false) }
+
+// SetCaptureExcluded sets the capture affinity of a window of this process:
+// excluded=true is WDA_EXCLUDEFROMCAPTURE, false is WDA_NONE.
+func SetCaptureExcluded(hwnd uintptr, excluded bool) error {
+	aff := uintptr(wdaNone)
+	if excluded {
+		aff = wdaExcludeFromCapture
+	}
+	r, _, err := procSetWindowAffinity.Call(hwnd, aff)
 	if r == 0 {
 		return fmt.Errorf("screen: SetWindowDisplayAffinity: %w", err)
 	}

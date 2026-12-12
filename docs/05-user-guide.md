@@ -77,7 +77,7 @@ Available settings:
 - Master volume and mic volume: **Settings → Audio → Volume**
 - Join, leave, and mute sounds on or off: **Settings → General → Sounds**
 - Hotkey bindings: **Settings → Shortcuts**
-- Screen share quality and cursor: **Settings → Screen → Your screen share**
+- Screen share quality, cursor, and hiding SquadVoice from a screen share: **Settings → Screen → Your screen share**
 - Screen share hotkey: **Settings → Shortcuts** (see section 5.11)
 
 Tip for noisy rooms: keep noise suppression on **AI**. For a very noisy room, use **push-to-talk**, which sends only while you hold the key.
@@ -171,7 +171,8 @@ Requirements:
 2. In the picker, choose **Windows** to share one window, or **Screens** to share a whole monitor. Select the source in the grid. Each card shows a preview of the window or screen. A window with no preview shows its program icon. Previews are made on your PC only while the picker is open. They are never saved or sent.
 3. Choose a quality: **Auto**, **Low**, **Medium**, or **High**. See "Data use" below.
 4. Turn **Show cursor** on or off. When it is on, others see your mouse pointer.
-5. Click **Start sharing**.
+5. On the **Screens** tab, turn **Hide SquadVoice from the share** on or off. It is on by default. See "Privacy indicators" below. The option is not shown on the **Windows** tab, because a shared window never contains SquadVoice's windows.
+6. Click **Start sharing**.
 
 While you share, the icon becomes a red pill. It shows a breathing red dot, the word **LIVE**, and an eye with the number of viewers.
 
@@ -193,7 +194,8 @@ The share hotkey is not set by default. You can set it in **Settings → Shortcu
 - Nothing starts on its own. A share starts only when you click **Start sharing** or press the hotkey.
 - While you share, the header shows the red LIVE pill, and the tray tooltip ends with "Sharing screen".
 - Windows draws a yellow border around the window or monitor you share. SquadVoice leaves it on on purpose, so you always see what is being shared.
-- SquadVoice's own windows are not part of the share.
+- When you share a whole screen and **Hide SquadVoice from the share** is on (the default), SquadVoice's own windows (the main window and the viewer windows) are not part of the picture you share. Turn the option off in the picker or in **Settings → Screen** if you want them to show. Changing it in Settings takes effect at once, also during a share.
+- SquadVoice hides its windows only while you share a whole screen. At all other times, for example when you do not share or when you share a single window, SquadVoice looks like any other program, and PrintScreen, the Snipping Tool, OBS, and Discord can capture it normally.
 - SquadVoice does not save the source you chose when it closes.
 
 ### Watch a share

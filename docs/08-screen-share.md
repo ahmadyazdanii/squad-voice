@@ -476,7 +476,7 @@ The encoder is an H.264 Media Foundation transform (MFT).
   - The user picks the source explicitly, from a window list first.
   - A red indicator is shown while sharing, and a tray item is available.
   - WGC draws a yellow border around the captured source.
-  - The app's own windows are excluded from capture.
+  - While a whole screen is shared, the app's own windows are excluded from capture (unless the user turned the option off; see 8.9).
   - Nothing starts automatically.
   - The chosen source is not saved.
 - **The server never parses H.264.** It treats video as opaque bytes. It checks only the headers and bounds.
@@ -489,7 +489,7 @@ The UI is in Gio. It is designed to stay out of the way.
 | Place | Behaviour |
 |-------|-----------|
 | Share control | An icon button in the room header, just left of the settings gear. Idle, it is a muted screen icon. While sharing it becomes a pill: a breathing red dot, the word `LIVE`, and an eye with the viewer count. It turns amber and reads "Paused" when paused. Dimmed when the host does not support sharing or the user is not allowed; clicking it shows the reason in a short message. Clicking the pill opens the status panel |
-| Picker panel | Opens in the main window as an overlay sheet titled "Share your screen". Tabs for Windows and Screens. A 2-column grid of cards, each with a preview of a window or screen. A window with no preview shows its program icon. Previews are made locally only while the picker is open; they are never saved or sent. A quality choice (Auto, Low, Medium, High), a "Show cursor" option, and a "Start sharing" button |
+| Picker panel | Opens in the main window as an overlay sheet titled "Share your screen". Tabs for Windows and Screens. A 2-column grid of cards, each with a preview of a window or screen. A window with no preview shows its program icon. Previews are made locally only while the picker is open; they are never saved or sent. A quality choice (Auto, Low, Medium, High), a "Show cursor" option, and a "Start sharing" button. On the Screens tab only, there is also a "Hide SquadVoice from the share" option below "Show cursor" (sub-line: "Your SquadVoice windows stay out of the picture you share."). It is not shown on the Windows tab. Changing it is saved at once, like the other picker options. On small windows the list of sources shrinks to make room |
 | Status panel | Shown when the share pill is clicked while sharing. Titled "Sharing your screen". Shows the source, resolution, fps, kbps, viewers, and encoder, and buttons for Pause (Resume while paused) and Stop sharing |
 | Roster | A `LIVE` chip next to a sharer. It shows `PAUSED` when paused. For other users, clicking the chip starts or stops watching; a filled chip means you are watching. A small eye icon marks users who are watching a share |
 | Viewer window | A separate window for each watched sharer, titled "<name> — screen". Resizable. The picture is letterboxed. Moving the mouse or pressing a key shows a top bar with the name, picture information (resolution, fps, kbps), and buttons for fullscreen and close. The top bar hides after 2 s without activity. Double-click or F11 toggles fullscreen. Esc leaves fullscreen |
@@ -497,7 +497,7 @@ The UI is in Gio. It is designed to stay out of the way.
 | Tray | A "Stop sharing" menu item, shown while sharing. The tooltip ends with "Sharing screen" |
 | User list (host) | When you expand the row of a user who is sharing, a "Stop sharing" button ends that share |
 
-The main window and viewer windows are excluded from capture (`WDA_EXCLUDEFROMCAPTURE`).
+The main window and viewer windows are excluded from capture (`WDA_EXCLUDEFROMCAPTURE`) only while all three of these hold: this user is sharing (a paused share counts), the shared source is a whole screen, and the option `shareHideApp` is on. In every other case (not sharing, sharing a single window, or the option off) the windows use `WDA_NONE`, so PrintScreen, the Snipping Tool, OBS, and Discord can capture them normally. The state is applied at once when a share starts or stops, when the source kind becomes known, when the option changes in Settings during a share, and to every viewer window that opens while sharing. The UI remembers the state applied to each window and does not apply it twice. The calls run off the UI event goroutine. On Windows versions that cannot exclude windows from capture, the windows stay visible.
 
 ## 8.10 Settings
 
@@ -507,6 +507,7 @@ The main window and viewer windows are excluded from capture (`WDA_EXCLUDEFROMCA
 |-----|--------|---------|-------|
 | `shareQuality` | `auto`, `low`, `medium`, `high` | `auto` | Quality preset (8.3) |
 | `shareCursor` | `true`, `false` | `true` | Draw the cursor in the share |
+| `shareHideApp` | `true`, `false` | `true` | Keep SquadVoice's own windows out of a share of a whole screen. Has no effect on a share of a single window. The picker shows it on the Screens tab; Settings sets the default and applies live during a share |
 | `sharePolicy` | `everyone`, `host`, `nobody` | `everyone` | Who may share. Host only. Saved by the app when the host changes it |
 | `shareUploadLimitKbps` | `0` or a value in kbps | `0` (auto) | Host upload limit for video. Host only |
 | hotkey `share` | a key combination | unbound | Starts or stops sharing |
@@ -516,7 +517,7 @@ Unknown values are clamped to the defaults. Old config files load without change
 ### Settings screen
 
 - Settings has six tabs: General, Audio, Voice, Screen, Shortcuts, and Hosting. Ctrl+Tab and Ctrl+Shift+Tab switch tabs; Esc closes Settings.
-- The Screen tab has a "Your screen share" card with the quality choice and the cursor option.
+- The Screen tab has a "Your screen share" card with the quality choice, the cursor option, and the "Hide SquadVoice from the share" option (the default for the picker).
 - The host also sees an "As the host" card on the Screen tab, with "Who can share" (labels Everyone, Only me, and Nobody, for the values `everyone`, `host`, and `nobody`) and "Upload limit for video (Mbit/s)". The upload limit choices are Auto, 3, 6, 10, and 20 Mbit/s.
 - The share hotkey is on the Shortcuts tab.
 

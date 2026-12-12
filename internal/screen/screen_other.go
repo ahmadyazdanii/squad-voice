@@ -43,6 +43,12 @@ func IsSupported() bool { return false }
 // ExcludeFromCapture is not supported here.
 func ExcludeFromCapture(uintptr) error { return ErrUnsupported }
 
+// IncludeInCapture is not supported here.
+func IncludeInCapture(uintptr) error { return ErrUnsupported }
+
+// SetCaptureExcluded is not supported here.
+func SetCaptureExcluded(uintptr, bool) error { return ErrUnsupported }
+
 // Capturer is a placeholder.
 type Capturer struct{}
 

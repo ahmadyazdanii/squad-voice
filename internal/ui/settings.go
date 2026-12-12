@@ -82,6 +82,7 @@ type settingsState struct {
 	// Screen page.
 	shareQual   [len(shareQualities)]widget.Clickable
 	shareCursor widget.Bool
+	shareHide   widget.Bool
 	sharePolicy [len(sharePolicies)]widget.Clickable
 	shareLimit  [8]widget.Clickable // one per config.ShareUploadLimits entry
 }
@@ -504,6 +505,7 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 		st.agc.Value, st.sound.Value = s.AutoGain, s.Sounds
 		st.tray.Value = s.KeepInTray
 		st.shareCursor.Value = s.ShareCursor
+		st.shareHide.Value = s.ShareHideApp
 	}
 	for i := range st.shareQual {
 		if st.shareQual[i].Clicked(gtx) {
@@ -516,6 +518,13 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 		a.cfg.Update(func(c *config.Settings) { c.ShareCursor = v })
 	} else {
 		st.shareCursor.Value = s.ShareCursor
+	}
+	if st.shareHide.Update(gtx) {
+		v := st.shareHide.Value
+		a.cfg.Update(func(c *config.Settings) { c.ShareHideApp = v })
+		a.syncCapture(snap.MyShare.Active, snap.MyShare.Kind) // applies live during a share
+	} else {
+		st.shareHide.Value = s.ShareHideApp
 	}
 	for i := range st.sharePolicy {
 		if st.sharePolicy[i].Clicked(gtx) && snap.Host != nil {
@@ -978,6 +987,8 @@ func (a *App) screenPage(snap engine.Snapshot, s config.Settings) []W {
 				}),
 				layout.Rigid(sp(14).Layout),
 				layout.Rigid(a.toggleRow("Show cursor", "Others see your mouse pointer in the share.", &st.shareCursor)),
+				layout.Rigid(sp(12).Layout),
+				layout.Rigid(a.toggleRow(hideAppTitle, hideAppDesc, &st.shareHide)),
 			)
 		}),
 	}

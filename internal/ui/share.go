@@ -52,7 +52,7 @@ type shareUI struct {
 	rows                 []widget.Clickable
 	ops                  map[string]opCache // UI goroutine only
 	qual                 [len(shareQualities)]widget.Clickable
-	cursor               widget.Bool
+	cursor, hideApp      widget.Bool
 	cursorInit           bool
 
 	// Written by background goroutines, guarded by App.mu.
@@ -72,6 +72,7 @@ type shareUI struct {
 // forward (or created), and the next frame opens the sheet.
 func (a *App) shareHub(snap engine.Snapshot) {
 	inRoom := !roomEnded(snap.Phase)
+	a.syncCapture(snap.MyShare.Active, snap.MyShare.Kind)
 	if a.share.picker.observe(inRoom, snap.SharePickerRequests) {
 		a.share.want.Store(true)
 		if a.shown.Load() {
@@ -91,6 +92,7 @@ func (a *App) shareHub(snap engine.Snapshot) {
 func (a *App) shareInput(gtx C, snap engine.Snapshot) {
 	sh := &a.share
 	defer a.pruneThumbs()
+	a.syncCapture(snap.MyShare.Active, snap.MyShare.Kind)
 	inRoom := !roomEnded(snap.Phase)
 	if !inRoom {
 		sh.sheet = sheetNone
@@ -320,6 +322,15 @@ func (a *App) sheetHeader(gtx C, title string, right ...layout.FlexChild) D {
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx, kids...)
 }
 
+// The option that keeps our own windows out of a share of a whole screen.
+const (
+	hideAppTitle = "Hide SquadVoice from the share"
+	hideAppDesc  = "Your SquadVoice windows stay out of the picture you share."
+	// hideAppRowDp is the height the picker reserves for its toggle (the
+	// description may wrap to two lines in a narrow window) plus its gap.
+	hideAppRowDp = 64
+)
+
 // pickerSheet is the source picker. maxH is the window height in pixels; the
 // list takes what is left.
 func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH int) D {
@@ -347,6 +358,16 @@ func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH i
 		a.cfg.Update(func(c *config.Settings) { c.ShareCursor = v })
 	} else {
 		sh.cursor.Value = s.ShareCursor
+	}
+	// Hiding our windows only matters for a whole screen, so the toggle is
+	// only there (and only handled) on the Screens tab.
+	screensTab := sh.tab == 1
+	if screensTab && sh.hideApp.Update(gtx) {
+		v := sh.hideApp.Value
+		a.cfg.Update(func(c *config.Settings) { c.ShareHideApp = v })
+		a.syncCapture(snap.MyShare.Active, snap.MyShare.Kind)
+	} else {
+		sh.hideApp.Value = s.ShareHideApp
 	}
 
 	a.mu.Lock()
@@ -381,7 +402,13 @@ func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH i
 	}
 
 	// The list takes the room that is left in the window, within limits.
-	listH := min(max(maxH-gtx.Dp(372), gtx.Dp(168)), gtx.Dp(340))
+	// The extra toggle on the Screens tab takes its room from the list.
+	// Screens come in one row of cards, which needs a little less room.
+	fixed, minList := 372, 168
+	if screensTab {
+		fixed, minList = fixed+hideAppRowDp, 158
+	}
+	listH := min(max(maxH-gtx.Dp(unit.Dp(fixed)), gtx.Dp(unit.Dp(minList))), gtx.Dp(340))
 	empty := ""
 	switch {
 	case srcErr != "":
@@ -432,6 +459,12 @@ func (a *App) pickerSheet(gtx C, snap engine.Snapshot, s config.Settings, maxH i
 		layout.Rigid(func(gtx C) D { return a.segmented(gtx, qb[:], ql[:], qsel, 34) }),
 		layout.Rigid(sp(10).Layout),
 		layout.Rigid(a.toggleRow("Show cursor", "Others see your mouse pointer.", &sh.cursor)),
+		layout.Rigid(func(gtx C) D {
+			if !screensTab {
+				return D{}
+			}
+			return layout.Inset{Top: 10}.Layout(gtx, a.toggleRow(hideAppTitle, hideAppDesc, &sh.hideApp))
+		}),
 		layout.Rigid(func(gtx C) D {
 			if startErr == "" {
 				return D{}
