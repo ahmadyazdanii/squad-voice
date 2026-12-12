@@ -101,7 +101,7 @@ func TestHasDoesNotWaitForDiskWrite(t *testing.T) {
 		if !ok {
 			t.Fatal("lost member")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(slow(time.Second)):
 		t.Fatal("Has blocked during a disk write")
 	}
 	close(release)

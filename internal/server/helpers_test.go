@@ -165,9 +165,12 @@ func (p *peer) got(u uint8) int {
 	return p.voice[u]
 }
 
+// eventually polls f until it holds, for at most d (stretched under the race
+// detector). Every wait helper below (waitState, waitEnded, waitPending, the
+// share helpers) goes through it.
 func eventually(t testing.TB, d time.Duration, what string, f func() bool) {
 	t.Helper()
-	dl := time.Now().Add(d)
+	dl := time.Now().Add(slow(d))
 	for time.Now().Before(dl) {
 		if f() {
 			return

@@ -46,7 +46,7 @@ func TestSTUNQuery(t *testing.T) {
 		sent <- append([]byte(nil), b...)
 		return nil
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), slow(3*time.Second))
 	defer cancel()
 	go func() {
 		req := <-sent
@@ -193,7 +193,7 @@ func fakeSearch(d time.Duration, keys ...string) searchFn {
 // Regression: five searches that each take "2 s" must not share one
 // sequential 3 s budget; only the last finds the (IGD1) gateway.
 func TestDiscoverRunsSearchesConcurrently(t *testing.T) {
-	d := 100 * time.Millisecond
+	d := slow(100 * time.Millisecond) // the budgets below are multiples of d, so the whole scenario scales together
 	fns := []searchFn{fakeSearch(d), fakeSearch(d), fakeSearch(d), fakeSearch(d), fakeSearch(d, "igd1")}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*d)
 	defer cancel()
@@ -208,7 +208,7 @@ func TestDiscoverRunsSearchesConcurrently(t *testing.T) {
 }
 
 func TestDiscoverOrderDedupeAndGrace(t *testing.T) {
-	d := 50 * time.Millisecond
+	d := slow(50 * time.Millisecond) // the bounds below are multiples of d, so the whole scenario scales together
 	fns := []searchFn{
 		fakeSearch(3*d, "a", "b"), // preferred but slower
 		fakeSearch(d, "b", "c"),   // duplicate of b

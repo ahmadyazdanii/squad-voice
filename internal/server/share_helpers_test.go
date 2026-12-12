@@ -264,5 +264,7 @@ func (h *host) user(t testing.TB, uid uint8) User {
 
 func (h *host) streams() int { return int(h.srv.sh.streams.Load()) }
 
-// settle waits a short while for traffic that should not happen.
-func settle() { time.Sleep(250 * time.Millisecond) }
+// settle waits a short while for traffic that should not happen (or to arrive
+// before a count is checked); stretched under the race detector so slow
+// delivery cannot slip past the window.
+func settle() { time.Sleep(slow(250 * time.Millisecond)) }

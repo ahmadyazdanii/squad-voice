@@ -237,7 +237,7 @@ func TestSharerAbortReleasesEverythingAndSaysInactive(t *testing.T) {
 		if reason != EndStoppedByHost {
 			t.Fatalf("reason %v", reason)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(slow(2 * time.Second)):
 		t.Fatal("OnEnd not called")
 	}
 	if !r.encs.last().closed {
@@ -305,7 +305,7 @@ func TestSharerEndsWhenSourceCloses(t *testing.T) {
 		if reason != EndSourceClosed {
 			t.Fatalf("reason %v", reason)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(slow(2 * time.Second)):
 		t.Fatal("OnEnd not called")
 	}
 }
@@ -330,7 +330,7 @@ func TestSharerEndsAfterRepeatedEncoderFailures(t *testing.T) {
 		if reason != EndError {
 			t.Fatalf("reason %v", reason)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(slow(2 * time.Second)):
 		t.Fatal("OnEnd not called")
 	}
 }
@@ -456,7 +456,7 @@ func TestSharerGoroutinesEnd(t *testing.T) {
 	for _, r := range rigs {
 		r.sh.Stop()
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(slow(2 * time.Second))
 	for runtime.NumGoroutine() > base && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

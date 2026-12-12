@@ -14,7 +14,7 @@ func TestCapsFollowEveryRoster(t *testing.T) {
 	a := h.shareMember(t)
 	a.waitCaps(t, proto.ShareOK)
 	a.clear()
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(slow(500 * time.Millisecond)) // a lower bound on rosters seen, so a longer wait is safe
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	rosters, caps := 0, 0
@@ -365,6 +365,11 @@ func TestNackBudgetLimit(t *testing.T) {
 	time.Sleep(1500 * time.Millisecond)
 	n := len(b.videoSeqs(true))
 	budget := int(nackBurst) + 30 // the burst plus slack
+	if raceEnabled {
+		// The 10 feedbacks are served over a longer real time under -race, and
+		// the budget refills at nackRate meanwhile: allow half a second of it.
+		budget += int(nackRate / 2)
+	}
 	if n < 250 || n > budget {
 		t.Fatalf("%d retransmissions served, want about %d", n, int(nackBurst))
 	}
@@ -431,7 +436,7 @@ func TestUplinkLossAndFeedbackFields(t *testing.T) {
 	c.watch(t, h, a)
 	// Periodic feedback twice a second carries viewers and the per-viewer budget.
 	a.clear()
-	time.Sleep(1300 * time.Millisecond)
+	time.Sleep(slow(1300 * time.Millisecond)) // lower bound on feedbacks seen
 	fbs := a.feedbacks()
 	if len(fbs) < 2 {
 		t.Fatalf("%d feedbacks in 1.3 s", len(fbs))

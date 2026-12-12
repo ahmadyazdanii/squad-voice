@@ -284,7 +284,7 @@ func TestViewerHandoffDropsOldestWhenFull(t *testing.T) {
 	for i := 0; i < QueueSize+100; i++ {
 		f.send(64, 48, 100, false, 100)
 	}
-	if time.Since(start) > 500*time.Millisecond {
+	if time.Since(start) > slow(500*time.Millisecond) { // a measured bound, stretched under -race only
 		t.Fatalf("Push blocked behind the decoder: %v", time.Since(start))
 	}
 	if d := v.Dropped(); d != 100 {
@@ -351,7 +351,7 @@ func TestViewerResyncAndStop(t *testing.T) {
 	if !closed {
 		t.Fatal("decoder not closed")
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(slow(time.Second))
 	for runtime.NumGoroutine() > base && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}

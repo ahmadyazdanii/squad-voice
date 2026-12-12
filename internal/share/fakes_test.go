@@ -234,7 +234,7 @@ func (s *fakeSource) frame(w, h int, repeat bool) {
 
 func waitUntil(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(slow(3 * time.Second))
 	for time.Now().Before(deadline) {
 		if f() {
 			return
