@@ -205,6 +205,36 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		if f := s.cfg.OnShareAudio; f != nil {
 			f(sharer, h, opus)
 		}
+	case proto.MsgMusicAudioS2C:
+		player, h, opus, err := proto.ParseMusicAudioS2C(pl)
+		if err != nil {
+			return
+		}
+		s.countMusicIn(from.Addr(), len(d))
+		if f := s.cfg.OnMusicAudio; f != nil {
+			f(player, h, opus)
+		}
+	case proto.MsgMusicInfo:
+		if m, err := proto.ParseMusicInfo(pl); err == nil {
+			if f := s.cfg.OnMusicInfo; f != nil {
+				f(m)
+			}
+		}
+	case proto.MsgMusicMetaS2C:
+		if m, err := proto.ParseMusicMetaS2C(pl); err == nil {
+			s.countMusicIn(from.Addr(), len(d))
+			if f := s.cfg.OnMusicMeta; f != nil {
+				f(m)
+			}
+		}
+	case proto.MsgMusicNack:
+		var sq [proto.MaxMusicNacks]uint16
+		if n, err := proto.ParseMusicNack(pl, sq[:0]); err == nil {
+			s.countMusicIn(from.Addr(), len(d))
+			if f := s.cfg.OnMusicNack; f != nil {
+				f(n)
+			}
+		}
 	case proto.MsgSharerFeedback:
 		var nk [proto.MaxNacks]uint16
 		if fb, err := proto.ParseSharerFeedback(pl, nk[:0]); err == nil {
@@ -477,6 +507,9 @@ func (l *link) sendPing() {
 	if s.deaf.Load() {
 		st |= proto.PingDeafened
 	}
+	if s.musicListen.Load() {
+		st |= proto.PingMusic
+	}
 	// The loss byte is this client's own downlink loss, measured from the
 	// packet counters; the server knows that by the PingLinkLoss bit. While
 	// there is too little traffic to say, send it as "not reported" (v1.0.0
@@ -654,4 +687,27 @@ wait:
 			return resCancelled, 0, true
 		}
 	}
+}
+
+// sendMusic sends one music payload (audio, track data or a NACK), counted as
+// music traffic like sendVideo counts video.
+func (l *link) sendMusic(pl []byte) error {
+	ps := l.ps.Load()
+	ep := l.server.Load()
+	if ps == nil || ep == nil {
+		return ErrNotConnected
+	}
+	l.sendMu.Lock()
+	defer l.sendMu.Unlock()
+	dg, err := ps.AppendData(l.dbuf[:0], pl)
+	if err != nil {
+		return err
+	}
+	_, err = ep.sock.conn.WriteToUDPAddrPort(dg, ep.addr)
+	if err == nil {
+		l.s.cfg.Meter.Sent(ep.addr.Addr(), len(dg))
+		l.s.musicUp.Add(uint64(len(dg) + udpsock.Overhead(ep.addr.Addr())))
+		l.s.cfg.Meter.MusicSent(ep.addr.Addr(), len(dg))
+	}
+	return err
 }

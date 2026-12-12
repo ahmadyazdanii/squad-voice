@@ -41,23 +41,27 @@ func TestFormatters(t *testing.T) {
 	}
 }
 
-// The table shows voice, screen share and total; the screen share row is
-// dimmed until video moved.
+// The table shows voice, screen share, music and total; the screen share and
+// music rows are dimmed until something moved.
 func TestDataRows(t *testing.T) {
 	d := engine.DataView{UpKbps: 3000, DownKbps: 250, UpBytes: 40_000_000, DownBytes: 2_000_000,
 		VideoUpKbps: 2900, VideoUpBytes: 38_000_000, VoiceUpKbps: 100, VoiceDownKbps: 250, VoiceUpBytes: 2_000_000, VoiceDownBytes: 2_000_000}
 	rows := dataRows(d)
-	if len(rows) != 3 || rows[0].name != "Voice" || rows[1].name != "Screen share" || rows[2].name != "Total" {
+	if len(rows) != 4 || rows[0].name != "Voice" || rows[1].name != "Screen share" || rows[2].name != "Music" || rows[3].name != "Total" {
 		t.Fatalf("rows %+v", rows)
 	}
-	if rows[0].upKbps != 100 || rows[1].upKbps != 2900 || rows[2].upKbps != 3000 || rows[1].upB != 38_000_000 {
+	if rows[0].upKbps != 100 || rows[1].upKbps != 2900 || rows[3].upKbps != 3000 || rows[1].upB != 38_000_000 {
 		t.Errorf("figures %+v", rows)
 	}
-	if rows[1].dimmed || !rows[2].emphasis {
+	if rows[1].dimmed || !rows[2].dimmed || !rows[3].emphasis {
 		t.Errorf("flags %+v", rows)
 	}
 	if !dataRows(engine.DataView{UpBytes: 5})[1].dimmed {
 		t.Error("screen share row not dimmed without video")
+	}
+	d.MusicDownBytes, d.MusicDownKbps = 4_000_000, 96
+	if r := dataRows(d)[2]; r.dimmed || r.downKbps != 96 || r.downB != 4_000_000 {
+		t.Errorf("music row %+v", r)
 	}
 }
 
@@ -81,7 +85,7 @@ func TestMeterDetailOnlyWhileSettingsOpen(t *testing.T) {
 		t.Fatal("detail not requested with settings open")
 	}
 	// Only the pages with live numbers ask: General (data), Audio (mic test)
-	// and Voice (level meter), not Screen, Shortcuts or Hosting.
+	// and Voice (level meter), not Screen, Music, Shortcuts or Hosting.
 	for tab := settingsTab(0); tab < numSettingsTabs; tab++ {
 		a.settings.tab = tab
 		layoutOnce()
@@ -89,7 +93,7 @@ func TestMeterDetailOnlyWhileSettingsOpen(t *testing.T) {
 			t.Errorf("tab %v: detail = %v", settingsTabInfo[tab].name, fb.detail)
 		}
 	}
-	if tabScreen.meterPage() || tabShortcuts.meterPage() || tabHosting.meterPage() || !tabGeneral.meterPage() || !tabVoice.meterPage() {
+	if tabScreen.meterPage() || tabMusic.meterPage() || tabShortcuts.meterPage() || tabHosting.meterPage() || !tabGeneral.meterPage() || !tabVoice.meterPage() {
 		t.Error("meterPage")
 	}
 	a.settings.open = false

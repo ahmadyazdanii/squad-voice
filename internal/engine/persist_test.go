@@ -92,7 +92,7 @@ func TestPrefSetBeforeRemoteExistsIsKept(t *testing.T) {
 	h := newNode(t, "Hosty", nil)
 	g := newNode(t, "Guesty", nil)
 	room(t, h, g)
-	u, _ := g.userByName("Hosty")
+	u := UserView{ID: g.uid("Hosty")}
 	// Put g back into the state "roster known, remote not created yet".
 	g.e.rmu.Lock()
 	if g.e.remotes[u.ID].Swap(nil) != nil {

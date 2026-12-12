@@ -586,7 +586,7 @@ A share can carry sound. It is an option the sharer chooses before sharing (`sha
 
 Capture is **process loopback**: `ActivateAudioInterfaceAsync` on the virtual device `VAD\Process_Loopback` with an `AUDIOCLIENT_ACTIVATION_PARAMS` of type `PROCESS_LOOPBACK` and mode `INCLUDE_TARGET_PROCESS_TREE` (window) or `EXCLUDE_TARGET_PROCESS_TREE` with our own PID (screen). It needs Windows 10 version 2004 (build 19041) or newer. Below that the option is disabled in the UI with the reason "Needs Windows 10 version 2004 or newer.", and a share that was started anyway runs without sound and the status panel says why. A sound that cannot be started never stops the video.
 
-The code is the standalone package `internal/appaudio` (no dependency on the rest of the app; a music bot is meant to reuse it):
+The code is the standalone package `internal/appaudio` (no dependency on the rest of the app; a music player is meant to reuse it):
 
 - `Supported()` checks the Windows build and that the API exists.
 - `Start(Config{PID, Mode, OnFrame, OnState})` opens the capture on a dedicated, OS-thread-locked goroutine in the COM MTA with MMCSS "Pro Audio" priority, like the voice audio threads. It returns once Windows accepted the activation.

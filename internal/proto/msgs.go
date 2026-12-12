@@ -41,6 +41,11 @@ const (
 	// from the transport counters. Without it (v1.0.0 clients) the value is
 	// the old per-sender estimate and the server ignores it.
 	PingLinkLoss = 1 << 2
+
+	// PingMusic says the client listens to the music player (it understands the music
+	// messages and has not muted the Music player). The server sends no music to a client
+	// without it.
+	PingMusic = 1 << 3
 )
 
 // Ping is the client keepalive and state report.

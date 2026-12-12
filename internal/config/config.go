@@ -178,6 +178,13 @@ type Settings struct {
 	SharePolicy          SharePolicy `json:"sharePolicy"`
 	ShareUploadLimitKbps int         `json:"shareUploadLimitKbps"`
 
+	// MusicQuality is the rate of the music you play, MusicPolicy (a host
+	// setting) says who may play music, and MusicDucking lowers the music while
+	// people talk. The volume and mute of the Music player are kept per host in Users.
+	MusicQuality MusicQuality `json:"musicQuality"`
+	MusicPolicy  SharePolicy  `json:"musicPolicy"`
+	MusicDucking bool         `json:"musicDucking"`
+
 	// Users holds per-user playback preferences keyed by UserKey.
 	Users map[string]UserPref `json:"users,omitempty"`
 	// ShareAudioUsers holds the playback volume and mute of the sound of each
@@ -194,6 +201,7 @@ func Default() Settings {
 		NoiseMode: NoiseAI, AutoGain: true, Sounds: true, KeepInTray: true,
 		Port:         DefaultPort,
 		ShareQuality: ShareAuto, ShareCursor: true, ShareHideApp: true, SharePolicy: PolicyEveryone,
+		MusicQuality: MusicNormal, MusicPolicy: PolicyEveryone, MusicDucking: true,
 		Hotkeys: Hotkeys{
 			PTT: hotkey.DefaultPTT, Mute: hotkey.DefaultMute, Deafen: hotkey.DefaultDeafen,
 		},
@@ -248,6 +256,12 @@ func (s *Settings) clamp() {
 	}
 	if !s.SharePolicy.valid() {
 		s.SharePolicy = PolicyEveryone
+	}
+	if !s.MusicQuality.valid() {
+		s.MusicQuality = MusicNormal
+	}
+	if !s.MusicPolicy.valid() {
+		s.MusicPolicy = PolicyEveryone
 	}
 	if !slices.Contains(ShareUploadLimits, s.ShareUploadLimitKbps) {
 		s.ShareUploadLimitKbps = 0

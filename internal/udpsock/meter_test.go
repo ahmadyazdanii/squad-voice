@@ -159,3 +159,51 @@ func TestVideoPart(t *testing.T) {
 		t.Fatalf("video down %v", got.VideoDown)
 	}
 }
+
+// Music player bytes are a part of the totals like video, counted on their own,
+// and never on loopback.
+func TestMusicPart(t *testing.T) {
+	var m Meter
+	a := netip.MustParseAddr("198.51.100.4")
+	m.Sent(a, 100)
+	m.Sent(a, 300)
+	m.MusicSent(a, 300)
+	m.Received(a, 200)
+	m.MusicReceived(a, 200)
+	m.Sent(a, 1000)
+	m.VideoSent(a, 1000)
+	if u, d := m.MusicTotals(); u != 328 || d != 228 {
+		t.Fatalf("music totals %d/%d", u, d)
+	}
+	if u, _ := m.VideoTotals(); u != 1028 {
+		t.Fatalf("video totals changed: %d", u)
+	}
+	lo := netip.MustParseAddr("::1")
+	m.Sent(lo, 500)
+	m.MusicSent(lo, 500)
+	m.MusicReceived(lo, 500)
+	if u, d := m.MusicTotals(); u != 328 || d != 228 {
+		t.Fatalf("loopback music counted: %d/%d", u, d)
+	}
+	var nilm *Meter
+	nilm.MusicSent(a, 1)
+	nilm.MusicReceived(a, 1)
+	if u, d := nilm.MusicTotals(); u != 0 || d != 0 {
+		t.Fatal("nil meter counted music")
+	}
+	// 50 music packets of 120 bytes per second give about 50 kbit/s.
+	var r Meter
+	t0 := time.Unix(1000, 0)
+	r.AllRates(t0)
+	var got Rates
+	for i := 1; i <= 12; i++ {
+		for j := 0; j < 12; j++ {
+			r.Sent(a, 120)
+			r.MusicSent(a, 120)
+		}
+		got = r.AllRates(t0.Add(time.Duration(i) * 250 * time.Millisecond))
+	}
+	if got.MusicUp < 40 || got.MusicUp > got.Up || got.MusicDown != 0 {
+		t.Fatalf("rates %+v", got)
+	}
+}

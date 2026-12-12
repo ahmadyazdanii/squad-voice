@@ -62,10 +62,13 @@ func (n *node) sharerOf() *share.Sharer { return n.e.sh.cur.Load() }
 
 func (n *node) uid(name string) uint8 {
 	n.t.Helper()
-	u, ok := n.userByName(name)
-	if !ok {
-		n.t.Fatalf("no user %s", name)
-	}
+	// The roster arrives asynchronously after join; wait for it.
+	var u UserView
+	waitFor(n.t, "user "+name, func() bool {
+		var ok bool
+		u, ok = n.userByName(name)
+		return ok
+	})
 	return u.ID
 }
 
@@ -127,9 +130,7 @@ func TestShareEndToEnd(t *testing.T) {
 
 	// Roster flags and snapshot fields on both sides.
 	waitFor(t, "Bob sees Alice watching", func() bool { u, _ := bob.userByName("Alice"); return u.Watching })
-	if u, _ := alice.userByName("Bob"); !u.Viewing || !u.Sharing {
-		t.Fatalf("Alice's view of Bob: %+v", u)
-	}
+	waitFor(t, "Alice sees Bob viewing and sharing", func() bool { u, _ := alice.userByName("Bob"); return u.Viewing && u.Sharing })
 	waitFor(t, "MyShare filled", func() bool {
 		m := bob.e.Snapshot().MyShare
 		return m.Active && m.Viewers == 1 && m.Kbps > 0 && m.W == testW && m.H == testH && m.FPS > 0

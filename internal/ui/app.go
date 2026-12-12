@@ -19,6 +19,7 @@ import (
 	"squadvoice/internal/client"
 	"squadvoice/internal/config"
 	"squadvoice/internal/engine"
+	"squadvoice/internal/media"
 	"squadvoice/internal/server"
 	"squadvoice/internal/share"
 )
@@ -75,6 +76,20 @@ type Backend interface {
 	ShareAudio(uid uint8) engine.ShareAudioView
 	SetShareVolume(uid uint8, percent int)
 	SetShareMuted(uid uint8, muted bool)
+
+	// Music player (see engine/music.go).
+	MusicApps() ([]engine.MusicApp, error)
+	MusicIcon(app engine.MusicApp, size int) (*image.RGBA, error)
+	StartMusic(pid uint32) error
+	StopMusic()
+	DismissMusicEnd()
+	MusicControl(cmd media.Command)
+	SetMusicVolume(percent int)
+	SetMusicMuted(muted bool)
+	SetMusicDucking(on bool)
+	SetMusicQuality(q config.MusicQuality)
+	StopUserMusic(userID uint8) error
+	SetMusicPolicy(p config.SharePolicy)
 }
 
 // Options configure the UI.
@@ -123,6 +138,7 @@ type App struct {
 	shown     atomic.Bool
 	pulseMov  atomic.Bool
 	liveAnim  atomic.Bool // the LIVE dot is on screen
+	eqAnim    atomic.Bool // the Music player card's equalizer moves
 	pulse     pulse
 	lastRect  winRect
 	onChange  func()
@@ -138,6 +154,7 @@ type App struct {
 
 	onOpenReq func()
 	share     shareUI
+	music     musicUI
 	viewers   viewerSet
 
 	home     homeState
@@ -245,6 +262,7 @@ func (a *App) Layout(gtx C) D {
 	meterOn := a.settings.open && a.settings.tab.meterPage()
 	a.be.SetMeterDetail(meterOn)
 	a.shareInput(gtx, snap)
+	a.musicInput(snap)
 	inRoom := snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting
 	if !inRoom || a.settings.open {
 		a.pulseMov.Store(false)
@@ -253,7 +271,9 @@ func (a *App) Layout(gtx C) D {
 	// header breathes while a share runs (see liveDot).
 	live := inRoom && !a.settings.open && a.share.sheet == sheetNone && snap.MyShare.Active && !snap.MyShare.Paused
 	a.liveAnim.Store(live && !a.minimized.Load())
-	a.setAnimating(!a.minimized.Load() && (live ||
+	eq := inRoom && !a.settings.open && a.share.sheet == sheetNone && a.room.tab == 0 && snap.Music.Active && snap.Music.Playing
+	a.eqAnim.Store(eq && !a.minimized.Load())
+	a.setAnimating(!a.minimized.Load() && (live || eq ||
 		snap.AudioRunning && (meterOn || (!a.settings.open && inRoom))))
 
 	fill(gtx, colBg)

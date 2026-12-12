@@ -70,6 +70,8 @@ type HostView struct {
 	// the video the host relays (0 = automatic).
 	SharePolicy          config.SharePolicy
 	ShareUploadLimitKbps int
+	// MusicPolicy says who may play music.
+	MusicPolicy config.SharePolicy
 }
 
 // DataView is the network use of the session since it began: UDP payload plus
@@ -90,21 +92,28 @@ type DataView struct {
 	VideoUpBytes, VideoDownBytes uint64
 	VoiceUpKbps, VoiceDownKbps   float64
 	VoiceUpBytes, VoiceDownBytes uint64
+	// The music player part: what this client sent as the player, received as a
+	// listener and, for a host, relays.
+	MusicUpKbps, MusicDownKbps   float64
+	MusicUpBytes, MusicDownBytes uint64
 }
 
 // newDataView splits the totals of a meter into voice and video. The video
 // part is clamped to the total, so a sample taken between the two counters
 // never shows a negative voice figure.
-func newDataView(r udpsock.Rates, tu, td, vu, vd uint64) DataView {
+func newDataView(r udpsock.Rates, tu, td, vu, vd, mu, md uint64) DataView {
 	vu, vd = min(vu, tu), min(vd, td)
+	mu, md = min(mu, tu-vu), min(md, td-vd)
 	vk := func(video, total float64) float64 { return math.Min(video, total) }
 	d := DataView{
 		UpKbps: r.Up, DownKbps: r.Down, UpBytes: tu, DownBytes: td,
 		VideoUpKbps: vk(r.VideoUp, r.Up), VideoDownKbps: vk(r.VideoDown, r.Down),
 		VideoUpBytes: vu, VideoDownBytes: vd,
-		VoiceUpBytes: tu - vu, VoiceDownBytes: td - vd,
+		MusicUpKbps: math.Min(r.MusicUp, math.Max(r.Up-vk(r.VideoUp, r.Up), 0)), MusicDownKbps: math.Min(r.MusicDown, math.Max(r.Down-vk(r.VideoDown, r.Down), 0)),
+		MusicUpBytes: mu, MusicDownBytes: md,
+		VoiceUpBytes: tu - vu - mu, VoiceDownBytes: td - vd - md,
 	}
-	d.VoiceUpKbps, d.VoiceDownKbps = d.UpKbps-d.VideoUpKbps, d.DownKbps-d.VideoDownKbps
+	d.VoiceUpKbps, d.VoiceDownKbps = d.UpKbps-d.VideoUpKbps-d.MusicUpKbps, d.DownKbps-d.VideoDownKbps-d.MusicDownKbps
 	return d
 }
 
@@ -146,6 +155,8 @@ type Snapshot struct {
 	// SharePickerRequests grows each time the share hotkey wants the source
 	// picker (see Engine.SharePickerRequests).
 	SharePickerRequests uint64
+	// Music is the state of the music player (see MusicView).
+	Music MusicView
 }
 
 // ReasonText turns an end reason into a message for the user.
@@ -201,7 +212,8 @@ func (e *Engine) Snapshot() Snapshot {
 	if meter := e.meter.Load(); meter != nil {
 		tu, td := meter.Totals()
 		vu, vd := meter.VideoTotals()
-		s.Data = newDataView(meter.AllRates(time.Now()), tu, td, vu, vd)
+		mu, md := meter.MusicTotals()
+		s.Data = newDataView(meter.AllRates(time.Now()), tu, td, vu, vd, mu, md)
 	}
 	s.SharePickerRequests = e.sh.picker.Load()
 	s.MyShare = e.myShareView()
@@ -257,11 +269,13 @@ func (e *Engine) Snapshot() Snapshot {
 			return s.Users[i].ID < s.Users[j].ID
 		})
 	}
+	s.Music = e.musicView(sess, s.Users, int(st.UserID))
 	if srv != nil {
 		s.Host = &HostView{
 			Pending: srv.Pending(), Invites: srv.Invites(), Members: srv.Members(),
 			Locked: srv.Locked(), Network: srv.Status(),
 			SharePolicy: policyName(srv.SharePolicy()), ShareUploadLimitKbps: srv.ShareUploadLimit(),
+			MusicPolicy: musicHostPolicy(srv),
 		}
 	}
 	return s
@@ -316,6 +330,7 @@ func (e *Engine) Activity() uint64 {
 			d := uint64(math.Round(r.Up))&0xfff | (uint64(math.Round(r.Down))&0xfff)<<12 | ((tu+td)/100_000)<<24
 			sig = sig*1000003 + d
 			sig = sig*1000003 + uint64(math.Round(r.VideoUp))&0xfff | (uint64(math.Round(r.VideoDown))&0xfff)<<12
+			sig = sig*1000003 + uint64(math.Round(r.MusicUp))&0xfff | (uint64(math.Round(r.MusicDown))&0xfff)<<12
 		}
 	} else {
 		sig += uint64(math.Min(1, math.Max(0, (level+60)/50))*48) << 1

@@ -6,6 +6,8 @@
 
 **Private, lightweight voice chat for your gaming squad. One friend hosts, everyone else joins. No accounts, no central server.**
 
+🎙️ Voice · 🖥️ Screen sharing · 🎵 Music player · 🔒 Encrypted
+
 [![Latest release](https://img.shields.io/github/v/release/ahmadyazdanii/squad-voice)](https://github.com/ahmadyazdanii/squad-voice/releases/latest)
 [![CI](https://github.com/ahmadyazdanii/squad-voice/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmadyazdanii/squad-voice/actions/workflows/ci.yml)
 ![Platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)
@@ -19,34 +21,87 @@
 > [!IMPORTANT]
 > **Windows only** (Windows 10/11, 64-bit). There is no macOS, Linux or mobile version, so everyone in the room needs Windows. SquadVoice uses Windows audio (WASAPI) and other Windows features directly.
 
-## Screenshots
+## 📸 Screenshots
 
 <div align="center">
 
-| Room | Home | Host |
-|:---:|:---:|:---:|
-| <img src="docs/images/room.png" alt="Room view with the user list and voice controls" width="260"> | <img src="docs/images/home.png" alt="Home screen with Host and Join options" width="260"> | <img src="docs/images/host.png" alt="Host view with the invite manager" width="260"> |
+<table>
+<tr>
+<td align="center" width="240"><img src="docs/images/home.png" alt="Home screen with Host and Join options" width="240"><br><sub><b>Home</b><br>Host a room or join one</sub></td>
+<td align="center" width="240"><img src="docs/images/host.png" alt="Host view with the invite manager" width="240"><br><sub><b>Host</b><br>Create and manage invites</sub></td>
+<td align="center" width="240"><img src="docs/images/room.png" alt="Room view with the user list and voice controls" width="240"><br><sub><b>Room</b><br>Users and voice controls</sub></td>
+</tr>
+<tr>
+<td align="center" width="240"><img src="docs/images/music.png" alt="Music player card showing the current track and cover" width="240"><br><sub><b>Music player</b><br>Track, cover and volume</sub></td>
+<td align="center" width="240"><img src="docs/images/music-picker.png" alt="Picker listing the applications that are playing sound" width="240"><br><sub><b>Music picker</b><br>Choose the app to play</sub></td>
+<td align="center" width="240"><img src="docs/images/share-picker.png" alt="Screen share picker with window and screen previews" width="240"><br><sub><b>Share picker</b><br>Choose a window or screen</sub></td>
+</tr>
+<tr>
+<td colspan="3" align="center"><img src="docs/images/viewer.png" alt="Viewer window showing a shared screen" width="480"><br><sub><b>Viewer</b><br>Watching a screen share</sub></td>
+</tr>
+<tr>
+<td align="center" width="240"><img src="docs/images/settings.png" alt="Settings window" width="240"><br><sub><b>Settings</b><br>Voice, audio and screen options</sub></td>
+<td align="center" width="240"><img src="docs/images/settings-tabs.png" alt="Settings window showing its tabs" width="240"><br><sub><b>Settings tabs</b><br>General, Audio, Voice, Screen, Music, Shortcuts, Hosting</sub></td>
+<td></td>
+</tr>
+</table>
 
 </div>
 
-## Features
+## ✨ Features
 
-- One portable `.exe`. No installation and no administrator rights needed.
-- Host from your own PC, for up to 16 people.
-- Low overhead for games: pure Go, native UI, and the screen redraws only when something changes.
+Host from your own PC, for up to 16 people.
+
+### 🎙️ Voice
+
 - Opus CBR at 20, 28 (default) or 40 kbps, selectable in **Settings → Voice**, with a jitter buffer and loss recovery.
 - Voice activation or push-to-talk.
-- Global hotkeys. Defaults: `Ctrl+Shift+M` mute, `Ctrl+Shift+D` deafen, `Mouse4` push-to-talk.
+- Noise suppression: AI (default, also removes keyboard clicks and other sudden noise, runs locally), Standard, or Off.
+- Automatic gain control.
 - Per-user volume and local mute.
-- Noise suppression: AI (default, also removes keyboard clicks and other sudden noise, runs locally), Standard, or Off. Automatic gain control.
 - Mic test.
-- Host controls: mute, kick, and lock the room.
-- Runs in the system tray. Closing the window keeps SquadVoice running; right-click the tray icon and choose **Quit** to exit.
-- Automatic reconnect.
-- Screen sharing, as a secondary feature: share one window or monitor with the room. Viewers opt in. Up to two shares at once. The sound of the shared window, or of the computer without SquadVoice for a screen, can be shared as an option (off by default; Windows 10 version 2004 or newer). The host needs SquadVoice 1.2 or newer. Windows only.
-- There is no text chat.
 
-## Quick start
+### 🖥️ Screen sharing
+
+A secondary feature. Share one window or monitor with the room.
+
+- Viewers opt in. Up to two shares at once.
+- Quality presets: Auto, Low, Medium and High. Auto adapts to your connection.
+- Optional sound, off by default. For a window, only that app's sound is shared. For a screen, the computer's sound is shared without SquadVoice.
+- Sound needs Windows 10 version 2004 or newer.
+- The host needs SquadVoice 1.2 or newer. Windows only.
+
+### 🎵 Music player
+
+- Plays the sound of one app (Spotify, a browser tab, a player) to the whole room, as a member named Music player.
+- Shows the track and cover.
+- Volume and mute for each listener.
+- The music is lowered while people talk.
+- The host decides who can play.
+- Players need Windows 10 version 2004 or newer. The host needs SquadVoice 1.3 or newer. Windows only.
+
+### 🎮 Made for gaming
+
+- Low overhead: pure Go, native UI, and the screen redraws only when something changes.
+- Voice has priority over video and music.
+- Global hotkeys. Defaults: `Ctrl+Shift+M` mute, `Ctrl+Shift+D` deafen, `Mouse4` push-to-talk.
+- Runs in the system tray. Closing the window keeps SquadVoice running; right-click the tray icon and choose **Quit** to exit.
+- The tray icon shows your state: muted, deafened or talking.
+- Automatic reconnect.
+- One portable `.exe`. No installation and no administrator rights needed.
+
+### 🛡️ Host controls
+
+- Mute, kick, and lock the room.
+- Choose who can share or play music.
+
+### 📊 Data usage
+
+- The **Data usage** card in **Settings → General** shows your upload and download rates.
+
+*There is no text chat.*
+
+## 🚀 Quick start
 
 ### Host
 
@@ -63,7 +118,7 @@
 3. Compare the **safety code** on your screen with the host's over another channel.
 4. Wait for the host to allow you.
 
-## Connection problems
+## 🔧 Connection problems
 
 | Problem | What to do |
 |---------|------------|
@@ -72,7 +127,7 @@
 | Behind CGNAT, so port forwarding is impossible | Use an overlay VPN such as Radmin VPN, Tailscale, or ZeroTier. Its address is included in the invite automatically. |
 | Invite rejected, or "Host unreachable" | Invites are single-use and expire after 1 hour by default. They are revoked when the host restarts. Ask the host for a new invite. |
 
-## Windows SmartScreen
+## 🪟 Windows SmartScreen
 
 The executable is not code-signed, so Windows SmartScreen may warn you on first run.
 
@@ -85,7 +140,7 @@ The executable is not code-signed, so Windows SmartScreen may warn you on first 
 
 - Do not turn off Windows security features to run SquadVoice.
 
-## Security
+## 🔒 Security
 
 - Noise `IKpsk2` handshake (`Noise_IKpsk2_25519_AESGCM_SHA256`) with mutual authentication and forward secrecy.
 - AES-256-GCM for all voice traffic.
@@ -102,7 +157,7 @@ Known limits:
 
 For the full threat model and design, see [docs/07-security.md](docs/07-security.md).
 
-## Build from source
+## 🛠️ Build from source
 
 Requirements: Windows, Go 1.27.5 or later. No C compiler is needed.
 
@@ -118,11 +173,11 @@ The result is `bin\SquadVoice.exe`. To run the tests:
 go test ./...
 ```
 
-## Releases and versioning
+## 📦 Releases and versioning
 
 SquadVoice uses [Semantic Versioning](https://semver.org/) with git tags. Pushing a tag such as `vX.Y.Z` builds the Windows executable and publishes it to [GitHub Releases](https://github.com/ahmadyazdanii/squad-voice/releases) automatically. See [docs/06-development.md](docs/06-development.md#69-releasing) for the release steps.
 
-## Documentation
+## 📚 Documentation
 
 All documentation is in [docs/](docs/):
 
@@ -134,12 +189,13 @@ All documentation is in [docs/](docs/):
 - [06-development.md](docs/06-development.md): build, test, conventions, releasing
 - [07-security.md](docs/07-security.md): threat model, cryptography, known limits
 - [08-screen-share.md](docs/08-screen-share.md): screen sharing design, quality control, relay, and UI
+- [09-music-player.md](docs/09-music-player.md): music player design, capture, relay, repair, ducking, and UI
 
-## Contributing
+## 🤝 Contributing
 
 Bug reports and feature requests go through the [issue chooser](https://github.com/ahmadyazdanii/squad-voice/issues/new/choose). To contribute code, read [CONTRIBUTING.md](CONTRIBUTING.md). Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Everyone taking part must follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## License and disclaimer
+## 📄 License and disclaimer
 
 SquadVoice is free for **personal and other noncommercial use** under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). You may use, modify, and share it for any noncommercial purpose.
 

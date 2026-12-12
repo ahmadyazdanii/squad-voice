@@ -55,7 +55,7 @@ func roundTrip(t *testing.T, in []float32, set MusicSettings) (out []float32, by
 	if err != nil {
 		t.Fatal(err)
 	}
-	var pkt [MaxPacketBytes]byte
+	var pkt [MaxMusicPacketBytes]byte
 	out = make([]float32, len(in))
 	for f := 0; f < len(in)/MusicFrameValues; f++ {
 		n, err := enc.Encode(in[f*MusicFrameValues:(f+1)*MusicFrameValues], pkt[:])
@@ -280,5 +280,49 @@ func BenchmarkMusicEncode(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		enc.Encode(in, buf[:])
+	}
+}
+
+// The music player levels (96, 128 and 320 kbit/s, without FEC as the player
+// runs it): the measured rate is near the setting, and no packet goes beyond
+// MaxMusicPacketBytes, also for dense signals. Only the 96 kbit/s level has to
+// fit the smaller voice limit.
+func TestMusicPlayerLevels(t *testing.T) {
+	rng := rand.New(rand.NewSource(3))
+	const frames = 200
+	mix := func(noise float64) []float32 {
+		in := make([]float32, frames*MusicFrameValues)
+		for i := 0; i < frames*FrameSamples; i++ {
+			v := 0.15*math.Sin(2*math.Pi*220*float64(i)/SampleRate) +
+				0.1*math.Sin(2*math.Pi*3300*float64(i)/SampleRate) +
+				noise*(rng.Float64()*2-1)
+			if i%7200 < 40 {
+				v += 0.6 * (rng.Float64()*2 - 1)
+			}
+			in[2*i], in[2*i+1] = float32(v), float32(0.8*v+noise*(rng.Float64()*2-1))
+		}
+		return in
+	}
+	signals := map[string][]float32{"busy": mix(0.1), "noisy": mix(0.5)}
+	for _, lv := range []struct {
+		kbps     int
+		lo, hi   float64 // accepted measured rate on the busy signal
+		maxBytes int     // limit of one packet
+	}{
+		{96, 70, 112, MaxPacketBytes},
+		{128, 90, 150, MaxMusicPacketBytes},
+		{320, 200, 370, MaxMusicPacketBytes},
+	} {
+		for name, in := range signals {
+			_, n, maxPkt := roundTrip(t, in, MusicSettings{Bitrate: lv.kbps * 1000})
+			got := float64(n) * 8 / (frames * 0.02) / 1000
+			t.Logf("%d kbit/s %s: measured %.1f kbit/s, max packet %d bytes", lv.kbps, name, got, maxPkt)
+			if name == "busy" && (got < lv.lo || got > lv.hi) {
+				t.Errorf("%d kbit/s %s: measured %.1f kbit/s, want %.0f..%.0f", lv.kbps, name, got, lv.lo, lv.hi)
+			}
+			if maxPkt > lv.maxBytes {
+				t.Errorf("%d kbit/s %s: packet of %d bytes exceeds %d", lv.kbps, name, maxPkt, lv.maxBytes)
+			}
+		}
 	}
 }

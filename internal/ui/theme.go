@@ -191,6 +191,10 @@ const (
 	icTune
 	icKeyboard
 	icRouter
+	icMusic
+	icSkipNext
+	icSkipPrev
+	icStop
 )
 
 var iconData = map[iconID][]byte{
@@ -208,6 +212,7 @@ var iconData = map[iconID][]byte{
 	icFullscreen: icons.NavigationFullscreen, icFullscreenExit: icons.NavigationFullscreenExit,
 	icPause: icons.AVPause, icPlay: icons.AVPlayArrow, icRefresh: icons.NavigationRefresh,
 	icTune: icons.ImageTune, icKeyboard: icons.HardwareKeyboard, icRouter: icons.HardwareRouter,
+	icMusic: icons.ImageMusicNote, icSkipNext: icons.AVSkipNext, icSkipPrev: icons.AVSkipPrevious, icStop: icons.AVStop,
 }
 
 type iconKey struct {

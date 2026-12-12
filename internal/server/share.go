@@ -186,7 +186,7 @@ func (s *Server) capsFor(sc *sess, now int64) proto.Caps {
 	if reason == proto.ShareOK {
 		c.Bits |= proto.CapMayShare
 	}
-	return c
+	return s.withMusicCaps(c, sc, now)
 }
 
 func capsKey(c proto.Caps) uint64 { return 1<<63 | uint64(c.Bits)<<8 | uint64(c.Reason) }
@@ -284,6 +284,7 @@ func (s *Server) stopShareLocked(sc *sess) bool {
 // dropSession removes everything a leaving session owns or subscribed to.
 // Called with Server.mu held.
 func (s *Server) dropSession(sc *sess) {
+	s.stopMusicOf(sc)
 	s.sh.mu.Lock()
 	s.stopShareLocked(sc)
 	for _, o := range *s.room.Load() {

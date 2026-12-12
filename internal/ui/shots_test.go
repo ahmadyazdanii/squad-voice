@@ -1,10 +1,14 @@
 package ui
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	"image/jpeg"
 	"image/png"
+	"math"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -45,6 +49,8 @@ type fakeBackend struct {
 
 	// Picker previews by source id; a missing one fails.
 	thumbs, icons map[string]*image.RGBA
+
+	music musicFake
 
 	// Share sound of the watched sharers.
 	audio   engine.ShareAudioView
@@ -228,7 +234,8 @@ func shotCrop(t *testing.T, dir, name string, w, h, cropH int, a layouter) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if err := png.Encode(f, out); err != nil {
+	enc := png.Encoder{CompressionLevel: png.BestCompression}
+	if err := enc.Encode(f, out); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -329,7 +336,8 @@ func scenarios() []scenario {
 	circle("16-circle-quiet-below-gate", false, func(s *engine.Snapshot) { s.MicLevelDB = -48 }, 0.2, 0.12)
 	add("10-connecting", 340, 480, newShotApp(&fakeBackend{snap: engine.Snapshot{Phase: engine.PhaseConnecting}}))
 	out = append(out, settingsScenarios()...)
-	return append(out, shareScenarios()...)
+	out = append(out, shareScenarios()...)
+	return append(out, musicScenarios()...)
 }
 
 // TestLayoutAllScreens lays out every screen without a GPU, to catch panics
@@ -371,6 +379,179 @@ func quiet0() *fakeBackend {
 	return b
 }
 
+// The documentation pictures use made-up people, apps and pictures only.
+
+// docScene is a pleasant synthetic picture: a sky gradient, a sun and layered
+// hills; hue shifts the palette.
+func docScene(w, h int, hue float64) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	mix := func(a, b color.RGBA, t float64) color.RGBA {
+		t = math.Max(0, math.Min(1, t))
+		f := func(x, y uint8) uint8 { return uint8(float64(x)*(1-t) + float64(y)*t) }
+		return color.RGBA{f(a.R, b.R), f(a.G, b.G), f(a.B, b.B), 255}
+	}
+	pal := [][2]color.RGBA{
+		{{250, 170, 110, 255}, {70, 60, 150, 255}},
+		{{140, 220, 230, 255}, {40, 80, 160, 255}},
+		{{250, 200, 120, 255}, {190, 70, 110, 255}},
+		{{170, 230, 180, 255}, {30, 110, 120, 255}},
+	}
+	p := pal[int(hue)%len(pal)]
+	sx, sy, sr := float64(w)*(0.3+0.1*hue), float64(h)*0.42, float64(h)*0.13
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			fx, fy := float64(x)/float64(w), float64(y)/float64(h)
+			c := mix(p[0], p[1], fy*1.1)
+			if d := math.Hypot(float64(x)-sx, float64(y)-sy); d < sr {
+				c = mix(c, color.RGBA{255, 244, 214, 255}, 0.95)
+			} else if d < sr*1.6 {
+				c = mix(c, color.RGBA{255, 244, 214, 255}, 0.25*(1-(d-sr)/(sr*0.6)))
+			}
+			for i, base := range []float64{0.62, 0.74, 0.86} {
+				ridge := base + 0.05*math.Sin(fx*(5+float64(i)*2)+hue+float64(i)*1.7) + 0.02*math.Sin(fx*17+float64(i))
+				if fy > ridge {
+					c = mix(p[1], color.RGBA{14, 20, 40, 255}, 0.25+0.25*float64(i))
+				}
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	return img
+}
+
+// docThumb is a preview picture with a rounded "window" feel.
+func docThumb(hue float64) *image.RGBA { return docScene(320, 180, hue) }
+
+// docCoverImage is a synthetic album cover: gradient, a big disc and stripes.
+func docCoverImage() *image.RGBA {
+	const n = 96
+	img := image.NewRGBA(image.Rect(0, 0, n, n))
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			t := float64(x+y) / (2 * n)
+			c := color.RGBA{R: uint8(250 - 150*t), G: uint8(110 + 20*t), B: uint8(90 + 150*t), A: 255}
+			dx, dy := float64(x)-60, float64(y)-38
+			d := math.Hypot(dx, dy)
+			switch {
+			case d < 7:
+				c = color.RGBA{255, 247, 222, 255}
+			case d < 22:
+				c = color.RGBA{255, 214, 120, 255}
+			}
+			if y > 62 && (y/6)%2 == 0 {
+				c = color.RGBA{R: c.R / 2, G: c.G / 2, B: uint8(int(c.B)/2 + 40), A: 255}
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	return img
+}
+
+func docCover() []byte {
+	var b bytes.Buffer
+	_ = jpeg.Encode(&b, docCoverImage(), &jpeg.Options{Quality: 88})
+	return b.Bytes()
+}
+
+// docRoom is a friendly room: five people besides you, one of them sharing.
+func docRoom(host bool) engine.Snapshot {
+	sn := shareRoom(host)
+	names := []string{"Alex", "Sara", "Nima", "Mehdi", "Parisa", "Dara"}
+	for i := range sn.Users {
+		sn.Users[i].Name = names[i]
+		sn.Users[i].LossPct = 0
+		sn.Users[i].PingMs = 22 + 9*i
+		if sn.Users[i].Self {
+			sn.Users[i].PingMs = 0
+		}
+	}
+	sn.Users[0].Speaking = false
+	sn.Users[4].Muted, sn.Users[4].Deafened = true, false
+	sn.Users[5].Muted, sn.Users[5].Deafened = false, false
+	sn.Users[5].ServerMuted, sn.Users[5].LocalMuted = false, false
+	sn.Users[3].Muted = false
+	sn.Users[3].Speaking = false
+	sn.Users[2].Sharing = true
+	sn.MicLevelDB, sn.Talking = -35, true
+	return sn
+}
+
+func docHostView() *engine.HostView {
+	h := hostView()
+	h.Members = []server.MemberInfo{{Key: [32]byte{9}, Name: "Mehdi", Fingerprint: "11AA-22BB", Online: true},
+		{Key: [32]byte{3}, Name: "Nima", Fingerprint: "33CC-44DD"}}
+	h.Pending = []server.PendingInfo{{ID: 7, Name: "Dara", SafetyCode: "K3QD-8M2V", Fingerprint: "A1B2-C3D4-E5F6"}}
+	return h
+}
+
+func docMusic(m *engine.MusicView) {
+	m.Title, m.Artist, m.Art, m.ArtVersion = "Golden Hour Drive", "Neon Harbor", docCover(), 7
+}
+
+func docApps() []engine.MusicApp {
+	return []engine.MusicApp{
+		{PID: 4242, Exe: "Spotify.exe", Name: "Spotify", Active: true},
+		{PID: 5150, Exe: "chrome.exe", Name: "Google Chrome", Active: true},
+		{PID: 6001, Exe: "vlc.exe", Name: "VLC media player"},
+		{PID: 6002, Exe: "foobar2000.exe", Name: "foobar2000"},
+	}
+}
+
+func docIcons() map[uint32]*image.RGBA {
+	m := fakeAppIcons()
+	m[6002] = synthIcon(color.RGBA{R: 0x4a, G: 0x6c, B: 0xe8, A: 255})
+	return m
+}
+
+func docSources() []engine.ShareSource {
+	return []engine.ShareSource{
+		{ID: "win:1", Window: true, Name: "Rocket League (64-bit, DX11)", Exe: "RocketLeague.exe", W: 1920, H: 1080},
+		{ID: "win:2", Window: true, Name: "Trip plan - Notepad", Exe: "notepad.exe", W: 1280, H: 720},
+		{ID: "win:3", Window: true, Name: "game-voice-chat - Visual Studio Code", Exe: "Code.exe", W: 1600, H: 900},
+		{ID: "win:4", Window: true, Name: "Telegram", Exe: "Telegram.exe", W: 1280, H: 720},
+		{ID: "win:5", Window: true, Name: "Discord", Exe: "Discord.exe", W: 1280, H: 720},
+		{ID: "mon:1", Name: "Screen 1 (main), 1920x1080", Primary: true, W: 1920, H: 1080},
+	}
+}
+
+func docThumbs() map[string]*thumb {
+	t := map[string]*thumb{}
+	for i, s := range docSources() {
+		t[s.ID] = &thumb{img: docThumb(float64(i))}
+	}
+	return t
+}
+
+// docApp builds a room app over a fake backend with the documentation sources
+// and music apps.
+func docApp(sn engine.Snapshot) *App {
+	fb := &fakeBackend{snap: sn, sources: docSources()}
+	fb.music.apps, fb.music.icons = docApps(), docIcons()
+	return newShotApp(fb)
+}
+
+// docSettings is the settings screen in a room with some of everything used.
+func docSettings(tab settingsTab, host bool) *App {
+	sn := docRoom(host)
+	sn.Music = engine.MusicView{Supported: true, MayPlay: true, CaptureOK: true, Percent: 100}
+	d := dataFor(host, true)
+	d.MusicUpKbps, d.MusicDownKbps, d.MusicUpBytes, d.MusicDownBytes = 97, 96, 11_800_000, 11_500_000
+	d.UpKbps += d.MusicUpKbps
+	d.DownKbps += d.MusicDownKbps
+	d.UpBytes += d.MusicUpBytes
+	d.DownBytes += d.MusicDownBytes
+	d.VoiceUpKbps, d.VoiceDownKbps = 51.2, 102.4
+	sn.Data = d
+	if host {
+		sn.Host.MusicPolicy, sn.Host.SharePolicy, sn.Host.ShareUploadLimitKbps = config.PolicyHost, config.PolicyEveryone, 6000
+	}
+	a := newShotApp(&fakeBackend{snap: sn})
+	a.devCap = []audio.DeviceInfo{{ID: "a", Name: "Microphone (Realtek Audio)", IsDefault: true}, {ID: "b", Name: "Headset Mic (USB)"}}
+	a.devRen = a.devCap
+	a.settings.open, a.settings.tab = true, tab
+	return a
+}
+
 // TestDocScreenshots renders the pictures used in the documentation. Run with
 // SQUADVOICE_DOC_IMAGES=docs/images (an absolute path is safest).
 func TestDocScreenshots(t *testing.T) {
@@ -381,22 +562,66 @@ func TestDocScreenshots(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	by := map[string]scenario{}
-	for _, sc := range scenarios() {
-		by[sc.name] = sc
-	}
-	pick := func(src, dst string, crop int) {
-		sc, ok := by[src]
-		if !ok {
-			t.Fatalf("no scenario %q", src)
-		}
-		shotCrop(t, dir, dst, sc.w, sc.h, crop, sc.app)
-	}
-	home := newShotApp(&fakeBackend{rooms: by["01-home"].app.be.(*fakeBackend).rooms})
-	shotCrop(t, dir, "home", 420, 640, 0, home)
-	pick("12-circle-mid-guest", "room", 0)
-	pick("05-host-panel", "host", 0)
-	pick("03-waiting", "waiting", 0)
 
-	shotCrop(t, dir, "settings", 420, 640, 0, settingsApp(tabGeneral, func(s *engine.Snapshot) { *s = roomSnap() }, nil))
+	// Home: two saved rooms.
+	home := newShotApp(&fakeBackend{rooms: []client.Room{
+		{HostKey: [32]byte{1}, Label: "Mehdi's room", LastJoined: time.Now().Add(-3 * time.Hour)},
+		{HostKey: [32]byte{2}, Label: "Friday squad", LastJoined: time.Now().Add(-5 * 24 * time.Hour)},
+	}})
+	home.home.join.SetText("SQ1-ABCDEFGHJKMNPQRSTVWXYZ0123456789")
+	shotCrop(t, dir, "home", 420, 640, 0, home)
+
+	// Room: speakers, one sharing, music playing.
+	sn := docRoom(false)
+	sn.Music = engine.MusicView{Supported: true, MayPlay: true, CaptureOK: true, Percent: 100}
+	listening(&sn.Music)
+	docMusic(&sn.Music)
+	sn.Users[1].Host, sn.Users[0].Host = true, false
+	shotCrop(t, dir, "room", 420, 760, 0, docApp(sn))
+
+	// Host panel.
+	hs := docRoom(true)
+	hs.Host = docHostView()
+	hs.Host.Pending = nil
+	ha := newShotApp(&fakeBackend{snap: hs})
+	ha.room.tab = 1
+	shotCrop(t, dir, "host", 420, 900, 0, ha)
+
+	shotCrop(t, dir, "waiting", 420, 640, 0, newShotApp(&fakeBackend{snap: engine.Snapshot{Phase: engine.PhaseWaiting, SafetyCode: "K3QD-8M2V"}}))
+
+	shotCrop(t, dir, "settings", 420, 700, 0, docSettings(tabGeneral, false))
+
+	// Share picker: Windows tab with a card selected.
+	pa := docApp(docRoom(false))
+	pa.share.sheet, pa.share.tab = sheetPicker, 0
+	pa.share.sources, pa.share.loaded, pa.share.sel = docSources(), true, "win:1"
+	pa.share.thumbs = docThumbs()
+	shotCrop(t, dir, "share-picker", 420, 700, 0, pa)
+
+	// Viewer: live, bar visible, sound on.
+	fb := &fakeBackend{snap: docRoom(false), frame: docScene(1280, 720, 0), vgen: 1,
+		vstats: share.ViewerStats{State: share.ViewerLive, W: 1280, H: 720, FPS: 30, Kbps: 2480},
+		audio:  engine.ShareAudioView{Present: true, Percent: 100, Playing: true}}
+	v := newViewerWin(newShotApp(fb), 4, "Mehdi")
+	v.hide = autoHide{}
+	v.hide.touch(time.Now().Add(time.Hour))
+	v.vol.Value = 0.5
+	shotCrop(t, dir, "viewer", 800, 450, 0, v)
+
+	// Music: the room header and the player card.
+	ms := docRoom(false)
+	ms.Music = engine.MusicView{Supported: true, MayPlay: true, CaptureOK: true, Percent: 100}
+	playing(&ms.Music)
+	docMusic(&ms.Music)
+	shotCrop(t, dir, "music", 420, 640, 256, docApp(ms))
+
+	// Music picker.
+	mn := docRoom(false)
+	mn.Music = engine.MusicView{Supported: true, MayPlay: true, CaptureOK: true, Percent: 100}
+	mp := docApp(mn)
+	mp.share.sheet = sheetMusic
+	mp.music.apps, mp.music.loaded, mp.music.sel, mp.music.icons = docApps(), true, 4242, docIcons()
+	shotCrop(t, dir, "music-picker", 420, 640, 0, mp)
+
+	shotCrop(t, dir, "settings-tabs", 420, 900, 515, docSettings(tabMusic, true))
 }

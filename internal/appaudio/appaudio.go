@@ -5,7 +5,7 @@
 // cgo: the COM interfaces are driven through vtables from pure Go.
 //
 // It is a standalone, reusable package. Screen share sound uses it first; a
-// music bot can use it the same way:
+// music player can use it the same way:
 //
 //	if !appaudio.Supported() { ... }
 //	list, _ := appaudio.ListSessions()            // who produces sound now

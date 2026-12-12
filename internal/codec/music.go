@@ -19,8 +19,15 @@ const (
 	MusicFrameValues = FrameSamples * MusicChannels
 	// MusicBitrate is the normal target rate, MusicBitrateLow the one used
 	// while the video rate control is in a low state.
+	// They are the rates of the sound of a screen share; the music player
+	// chooses its own (see internal/music).
 	MusicBitrate    = 96000
 	MusicBitrateLow = 64000
+	// MaxMusicPacketBytes is the dst size for Encode of the music player, whose
+	// rate goes up to 320 kbit/s (about 800 bytes per frame on average). The
+	// encoder never writes more than len(dst), so it also bounds the packets.
+	// It equals proto.MaxMusicAudio.
+	MaxMusicPacketBytes = 1000
 	// DigitalSilenceLevel is the peak below which a frame counts as digital
 	// silence (half a 16-bit step).
 	DigitalSilenceLevel = 1.0 / 65536
@@ -108,8 +115,9 @@ func (m *MusicEncoder) Apply(s MusicSettings) error {
 func (m *MusicEncoder) Current() MusicSettings { return m.cur }
 
 // Encode encodes one 20 ms frame of interleaved stereo (MusicFrameValues
-// samples) into dst, which should be MaxPacketBytes long, and returns the
-// packet length.
+// samples) into dst, and returns the packet length. dst should be
+// MaxPacketBytes long (MaxMusicPacketBytes above 128 kbit/s); the packet never
+// exceeds len(dst).
 func (m *MusicEncoder) Encode(pcm []float32, dst []byte) (n int, err error) {
 	if len(pcm) != MusicFrameValues {
 		return 0, ErrFrameSize

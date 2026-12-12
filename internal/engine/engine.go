@@ -5,6 +5,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"image"
 	"log/slog"
 	"math"
 	"net/netip"
@@ -24,6 +25,7 @@ import (
 	"squadvoice/internal/invite"
 	"squadvoice/internal/jitter"
 	"squadvoice/internal/members"
+	"squadvoice/internal/music"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/server"
 	"squadvoice/internal/share"
@@ -80,6 +82,17 @@ type Options struct {
 	// source); it also makes sound sharing count as supported. VideoDropOut and
 	// VideoDropIn drop share sound packets as well.
 	ShareAudio share.StartAudio
+
+	// Music player. MusicSource replaces the capture of the played app (tests inject
+	// a synthetic one; it also makes playing music count as supported),
+	// MusicMedia the system media controls, MusicApps the list of apps that make
+	// sound, MusicIcon their icons and MusicWindowTitle the title of an app's
+	// window. VideoDropOut and VideoDropIn drop music packets as well.
+	MusicSource      music.StartCapture
+	MusicMedia       music.Media
+	MusicApps        func() ([]MusicApp, error)
+	MusicIcon        func(app MusicApp, size int) (*image.RGBA, error)
+	MusicWindowTitle func(exe string) string
 }
 
 // Errors returned to the UI.
@@ -159,7 +172,8 @@ type Engine struct {
 	cap         captureState
 	ren         renderState
 
-	sh shareState
+	sh  shareState
+	mus musicState
 
 	rmu     sync.Mutex
 	remotes [256]atomic.Pointer[remote]
@@ -183,6 +197,12 @@ func New(opt Options) (*Engine, error) {
 	e := &Engine{opt: opt, cfg: opt.Config, log: opt.Logger, fac: opt.Audio,
 		changed: make(chan struct{}, 1)}
 	e.sh.co.init()
+	lis, err := music.NewListener(nil)
+	if err != nil {
+		return nil, err
+	}
+	e.mus.lis, e.mus.duck = lis, music.NewDucker()
+	e.mus.applyPref(config.UserPref{Percent: 100})
 	if e.fac == nil {
 		e.fac = wasapiFactory{}
 	}
@@ -277,6 +297,7 @@ func (e *Engine) ApplyConfig() {
 	}
 	e.master.Store(math.Float32bits(float32(s.MasterVolume)))
 	e.sounds.Store(s.Sounds)
+	e.mus.ducking.Store(s.MusicDucking)
 	if e.hk != nil {
 		e.hk.SetBindings(e.bindings())
 	}
@@ -359,6 +380,7 @@ func (e *Engine) newSession(key proto.Keypair, rooms *client.RoomStore, m *udpso
 		Bind4: e.opt.ClientBind4, Logger: e.log,
 		OnVoice: e.onVoice, Meter: m,
 		OnVideo: e.onVideo, OnSharerFeedback: e.onSharerFeedback, OnShareAudio: e.onShareAudio,
+		OnMusicInfo: e.onMusicInfo, OnMusicMeta: e.onMusicMeta, OnMusicAudio: e.onMusicAudio, OnMusicNack: e.onMusicNack,
 	}
 	cc.OnCaps = func(c proto.Caps) { e.onCaps(s, c) }
 	cc.OnChange = func() { e.onClientChange(s) }
@@ -402,6 +424,7 @@ func (e *Engine) Host() error {
 		NAT:      server.NATConfig{ManualAddr: st.PublicAddr},
 		OnChange: e.onServerChange, Logger: e.log, Meter: m,
 		SharePolicy: policyOf(st.SharePolicy), ShareUploadLimitKbps: st.ShareUploadLimitKbps,
+		MusicPolicy: policyOf(st.MusicPolicy),
 	}
 	if e.opt.ServerHook != nil {
 		e.opt.ServerHook(&sc)
@@ -508,6 +531,7 @@ func (e *Engine) beginLocked(sess *client.Session, srv *server.Server, hostKey [
 	m, d := e.muted.Load() || e.deaf.Load(), e.deaf.Load()
 	sess.SetState(m, d)
 	e.cur.Store(sess)
+	e.loadMusicPref(sess, hostKey)
 	e.notify()
 }
 
@@ -572,6 +596,7 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 
 	// Stop sharing and watching first, while the session can still say so.
 	e.shutdownShare()
+	e.shutdownMusic()
 	// Close sends Bye; the server stops last so it can tell the others.
 	sess.Close()
 	if srv != nil {

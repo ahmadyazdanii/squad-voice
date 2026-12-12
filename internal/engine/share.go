@@ -395,6 +395,7 @@ func (e *Engine) onCaps(sess *client.Session, c proto.Caps) {
 	if e.cur.Load() != sess {
 		return
 	}
+	e.musicCapsChanged(sess, c)
 	if sh := e.sh.cur.Load(); sh != nil {
 		switch {
 		case c.Bits&proto.CapScreenShare == 0:
@@ -681,6 +682,9 @@ func (e *Engine) applyShareHost() {
 	}
 	if srv.ShareUploadLimit() != s.ShareUploadLimitKbps {
 		srv.SetShareUploadLimit(s.ShareUploadLimitKbps)
+	}
+	if want := policyOf(s.MusicPolicy); srv.MusicPolicy() != want {
+		srv.SetMusicPolicy(want)
 	}
 }
 

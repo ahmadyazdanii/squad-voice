@@ -34,13 +34,15 @@ type sample struct {
 	t        time.Time
 	up, down uint64
 	vup, vdn uint64
+	mup, mdn uint64
 }
 
 // Rates are the smoothed send and receive rates in kbit/s: of all traffic,
-// and of the screen share video part of it.
+// and of its screen share video and music player parts.
 type Rates struct {
 	Up, Down           float64
 	VideoUp, VideoDown float64
+	MusicUp, MusicDown float64
 }
 
 // Meter counts the bytes a process sends and receives on the network: the UDP
@@ -55,6 +57,8 @@ type Meter struct {
 	// only ever raised for bytes that Sent or Received counted already, so
 	// they never exceed the totals.
 	vup, vdn atomic.Uint64
+	// mup and mdn are the music player part, counted the same way.
+	mup, mdn atomic.Uint64
 
 	mu      sync.Mutex
 	samples [maxSamples]sample
@@ -103,6 +107,32 @@ func (m *Meter) VideoReceived(from netip.Addr, payload int) {
 	m.vdn.Add(uint64(payload + Overhead(from)))
 }
 
+// MusicSent marks a datagram of payload bytes sent to to, already counted by
+// Sent, as music player traffic (audio, track info and repairs).
+func (m *Meter) MusicSent(to netip.Addr, payload int) {
+	if m == nil || payload < 0 || to.Unmap().IsLoopback() {
+		return
+	}
+	m.mup.Add(uint64(payload + Overhead(to)))
+}
+
+// MusicReceived marks a datagram received from from, already counted by
+// Received, as music player traffic.
+func (m *Meter) MusicReceived(from netip.Addr, payload int) {
+	if m == nil || payload < 0 || from.Unmap().IsLoopback() {
+		return
+	}
+	m.mdn.Add(uint64(payload + Overhead(from)))
+}
+
+// MusicTotals returns the music player part of Totals.
+func (m *Meter) MusicTotals() (up, down uint64) {
+	if m == nil {
+		return 0, 0
+	}
+	return m.mup.Load(), m.mdn.Load()
+}
+
 // VideoTotals returns the screen share video part of Totals.
 func (m *Meter) VideoTotals() (up, down uint64) {
 	if m == nil {
@@ -134,7 +164,7 @@ func (m *Meter) AllRates(now time.Time) Rates {
 	if m == nil {
 		return Rates{}
 	}
-	cur := sample{t: now, up: m.up.Load(), down: m.down.Load(), vup: m.vup.Load(), vdn: m.vdn.Load()}
+	cur := sample{t: now, up: m.up.Load(), down: m.down.Load(), vup: m.vup.Load(), vdn: m.vdn.Load(), mup: m.mup.Load(), mdn: m.mdn.Load()}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.n > 0 && now.Sub(m.samples[m.n-1].t) > 2*rateWindow {
@@ -162,6 +192,7 @@ func (m *Meter) AllRates(now time.Time) Rates {
 			m.rates = Rates{
 				Up: float64(cur.up-s0.up) * f, Down: float64(cur.down-s0.down) * f,
 				VideoUp: float64(cur.vup-s0.vup) * f, VideoDown: float64(cur.vdn-s0.vdn) * f,
+				MusicUp: float64(cur.mup-s0.mup) * f, MusicDown: float64(cur.mdn-s0.mdn) * f,
 			}
 		}
 	}

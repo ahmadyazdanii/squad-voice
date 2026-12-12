@@ -37,6 +37,7 @@ const (
 	tabAudio
 	tabVoice
 	tabScreen
+	tabMusic
 	tabShortcuts
 	tabHosting
 	numSettingsTabs
@@ -47,7 +48,7 @@ var settingsTabInfo = [numSettingsTabs]struct {
 	icon iconID
 }{
 	{"General", icTune}, {"Audio", icVolumeUp}, {"Voice", icMic},
-	{"Screen", icScreen}, {"Shortcuts", icKeyboard}, {"Hosting", icRouter},
+	{"Screen", icScreen}, {"Music", icMusic}, {"Shortcuts", icKeyboard}, {"Hosting", icRouter},
 }
 
 type settingsState struct {
@@ -86,6 +87,11 @@ type settingsState struct {
 	shareSound  widget.Bool
 	sharePolicy [len(sharePolicies)]widget.Clickable
 	shareLimit  [8]widget.Clickable // one per config.ShareUploadLimits entry
+
+	// Music page.
+	musicDuck   widget.Bool
+	musicQual   [len(musicQualities)]widget.Clickable
+	musicPolicy [len(sharePolicies)]widget.Clickable
 }
 
 func (a *App) openSettings() {
@@ -207,12 +213,14 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 		items = append(items, a.voicePage(snap, s, capturing)...)
 	case tabScreen:
 		items = append(items, a.screenPage(snap, s)...)
+	case tabMusic:
+		items = append(items, a.musicPage(snap, s)...)
 	case tabShortcuts:
 		items = append(items, a.shortcutsPage(s, capturing)...)
 	case tabHosting:
 		items = append(items, a.hostingPage()...)
 	default:
-		items = append(items, a.generalPage(snap)...)
+		items = append(items, a.generalPage(snap, s)...)
 	}
 	items = append(items, func(gtx C) D { return layout.Spacer{Height: 12}.Layout(gtx) })
 
@@ -282,7 +290,7 @@ func (t settingsTab) meterPage() bool {
 }
 
 // settingsTabs is the row of page tabs. The selected page shows its name; the
-// others are icons only, which is what lets six fit at the narrowest window.
+// others are icons only, which is what lets seven fit at the narrowest window.
 func (a *App) settingsTabs(gtx C) D {
 	st := &a.settings
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -357,7 +365,7 @@ func (a *App) card(title, desc string, body W) W {
 	}
 }
 
-func (a *App) generalPage(snap engine.Snapshot) []W {
+func (a *App) generalPage(snap engine.Snapshot, s config.Settings) []W {
 	st := &a.settings
 	return []W{
 		a.card("Data usage", "", func(gtx C) D { return a.dataUsage(gtx, snap) }),
@@ -368,6 +376,18 @@ func (a *App) generalPage(snap engine.Snapshot) []W {
 				return a.label(gtx, "SquadVoice "+a.version, 12, colDim, center)
 			})
 		},
+	}
+}
+
+// musicPage is the Music tab: the settings of the Music player.
+func (a *App) musicPage(snap engine.Snapshot, s config.Settings) []W {
+	return []W{
+		func(gtx C) D {
+			return layout.Inset{Bottom: 12, Left: 2, Right: 2}.Layout(gtx, func(gtx C) D {
+				return a.sub(gtx, "Play an app's sound to the room from the music button at the top of the room.")
+			})
+		},
+		a.card("Music player", "", func(gtx C) D { return a.musicSettings(gtx, snap, s) }),
 	}
 }
 
@@ -508,6 +528,7 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 		st.shareCursor.Value = s.ShareCursor
 		st.shareHide.Value = s.ShareHideApp
 		st.shareSound.Value = s.ShareAudio
+		st.musicDuck.Value = s.MusicDucking
 	}
 	for i := range st.shareQual {
 		if st.shareQual[i].Clicked(gtx) {
@@ -537,6 +558,21 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 	for i := range st.sharePolicy {
 		if st.sharePolicy[i].Clicked(gtx) && snap.Host != nil {
 			a.be.SetSharePolicy(sharePolicies[i].value)
+		}
+	}
+	if st.musicDuck.Update(gtx) {
+		a.be.SetMusicDucking(st.musicDuck.Value)
+	} else {
+		st.musicDuck.Value = s.MusicDucking
+	}
+	for i := range st.musicQual {
+		if st.musicQual[i].Clicked(gtx) {
+			a.be.SetMusicQuality(musicQualities[i].value)
+		}
+	}
+	for i := range st.musicPolicy {
+		if st.musicPolicy[i].Clicked(gtx) && snap.Host != nil {
+			a.be.SetMusicPolicy(sharePolicies[i].value)
 		}
 	}
 	for i := range config.ShareUploadLimits {

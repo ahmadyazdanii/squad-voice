@@ -115,6 +115,14 @@ type Config struct {
 	// share sound of a sharer. opus is only valid during the call and must be
 	// copied if kept. The callback must not block.
 	OnShareAudio func(sharer uint8, h proto.ShareAudioHeader, opus []byte)
+	// OnMusicInfo, OnMusicMeta, OnMusicAudio and OnMusicNack are called on the
+	// receive goroutine for the music player messages (see docs/09-music-player.md).
+	// What they get aliases the datagram buffer and is only valid during the
+	// call. They must not block.
+	OnMusicInfo  func(proto.MusicInfo)
+	OnMusicMeta  func(proto.MusicMeta)
+	OnMusicAudio func(player uint8, h proto.MusicAudioHeader, opus []byte)
+	OnMusicNack  func(proto.MusicNack)
 	Logger       *slog.Logger
 	// Meter, if set, counts the bytes the session sends and receives on the
 	// network (loopback excluded).
@@ -191,9 +199,12 @@ type Session struct {
 	upLoss    atomic.Int32 // server's uplink loss report, plus one; 0 = unknown
 	upJitter  atomic.Int32
 
-	caps      atomic.Pointer[proto.Caps] // nil until the server sent Caps
-	videoUp   atomic.Uint64              // video datagram bytes sent, with IP and UDP headers
-	videoDown atomic.Uint64              // video datagram bytes received, likewise
+	caps        atomic.Pointer[proto.Caps] // nil until the server sent Caps
+	videoUp     atomic.Uint64              // video datagram bytes sent, with IP and UDP headers
+	videoDown   atomic.Uint64              // video datagram bytes received, likewise
+	musicUp     atomic.Uint64              // music datagram bytes sent, likewise
+	musicDown   atomic.Uint64              // music datagram bytes received, likewise
+	musicListen atomic.Bool                // the PingMusic bit
 }
 
 // New creates an idle Session.

@@ -178,8 +178,17 @@ The first byte of the decrypted payload is the message type.
 | `0x0F` | SharerFeedback | server to client |
 | `0x10` | ShareAudioC2S | client to server |
 | `0x11` | ShareAudioS2C | server to client |
+| `0x12` | MusicState | client to server |
+| `0x13` | MusicInfo | server to client |
+| `0x14` | MusicMeta | client to server |
+| `0x15` | MusicMetaS2C | server to client |
+| `0x16` | MusicAudioC2S | client to server |
+| `0x17` | MusicAudioS2C | server to client |
+| `0x18` | MusicNack | both |
 
 Types `0x09` to `0x0F` are screen sharing. They were added after v1.1.0, and older peers ignore them. Types `0x10` and `0x11` carry the sound of a share and were added after v1.2.0; older peers ignore them too (the payload type is a different namespace from the datagram type `0x10` of section 2.3). The design is in [08-screen-share.md](08-screen-share.md).
+
+Types `0x12` to `0x18` are the music player, added after share sound; older peers ignore them. The design is in [09-music-player.md](09-music-player.md).
 
 #### Voice c2s (0x01)
 
@@ -212,7 +221,7 @@ Sent every **1 s**, and immediately when state changes.
 |-------|------|-------|
 | message type | 1 | `0x03` |
 | client timestamp | 8 (u64) | milliseconds |
-| state flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = the received-loss byte is downlink loss measured from the packet counters |
+| state flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = the received-loss byte is downlink loss measured from the packet counters, bit 3 = this client listens to the music player (it understands the music messages and has not muted the Music player) |
 | last RTT | 2 (u16) | milliseconds |
 | received loss | 1 (u8) | percent. Downlink loss when state flags bit 2 is set |
 
@@ -295,6 +304,8 @@ Sent after every roster send to that user, and at once when that user's permissi
 | reason | 1 (u8) | Why bit 1 is clear: `0` ok, `1` not allowed by host policy, `2` room busy (two sharers already), `3` stopped by host (until the user sends an inactive ShareState), `4` server-muted |
 
 Payload size: 6 bytes. A client that never receives Caps treats screen sharing as unsupported. This is the case for an old server.
+
+The music player uses the upper bits of `caps`, so the message keeps its 6 bytes and old clients read only the lower bits: bit 8 the server supports the music player, bit 9 this user may start music now, bits 10 to 12 the reason bit 9 is clear (`0` ok, `1` not allowed by host policy, `2` somebody else already plays, `3` stopped by host until the user sends an inactive MusicState, `4` server-muted). A host from before the music player never sets bit 8, and the client then disables the music action.
 
 #### ShareState c2s (0x0A)
 
@@ -415,6 +426,77 @@ Sent every **500 ms** to an active sharer. Also sent at once for keyframe reques
 
 Payload size: 8 + 2n bytes.
 
+#### MusicState c2s (0x12)
+
+Sent by the player every second while music plays, and three times when it stops.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x12` |
+| flags | 1 | bit 0 = active (a stop is a state without it) |
+| epoch | 1 (u8) | stream epoch of this run; audio and track data of any other epoch are dropped |
+| quality | 1 (u8) | `0` low (96 kbit/s), `1` normal (128), `2` high (320). Informative |
+| app name length | 1 | at most 32 |
+| app name | N | UTF-8, sanitized like user names |
+
+The server creates the stream from an accepted active state and ends it when no state arrives for 3 s. A refused state (policy, busy, muted, stopped by host) is answered with Caps.
+
+#### MusicInfo s2c (0x13)
+
+Sent to every admitted user when something changes, every 2 s while music plays, and three times when it ends. A client treats 6 s without one as the end.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x13` |
+| flags | 1 | bit 0 = music plays; otherwise the rest is ignored |
+| player | 1 (u8) | user ID, set by the server |
+| epoch | 1 | |
+| quality | 1 | as MusicState |
+| app name length, app name | 1 + N | as MusicState |
+
+#### MusicMeta c2s (0x14) and MusicMetaS2C (0x15)
+
+The track text and the album art. The S2C form is the same layout with type `0x15`; the server relays it to everyone but the player, after checking the epoch.
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x14` or `0x15` |
+| epoch | 1 | |
+| version | 1 (u8) | counts the tracks of a run; art chunks belong to the text of the same version |
+| kind | 1 | `0` text, `1` art chunk |
+
+Kind `0`: title length (1) and title (at most 96 bytes), artist length (1) and artist (at most 64), art chunk count (1), art length (u16, at most 12288; both `0` for no art). Texts are sanitized on parse. Kind `1`: chunk index (1), chunk count (1), data (1 to 1000 bytes). The art is a JPEG of at most 12 KB, 96 x 96; the receiver checks its length and header before showing it.
+
+Limits: 2 text messages per second (burst 4) and 30 art chunks per second per player.
+
+#### MusicAudioC2S (0x16)
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x16` |
+| epoch | 1 (u8) | |
+| seq | 2 (u16) | frames actually sent; does not advance during DTX |
+| timestamp | 4 (u32) | ms since the player started the stream |
+| flags | 1 | bit 0 = DTX: the last frame before a pause of the sound |
+| Opus bytes | N | 1 to 1000, stereo, 20 ms |
+
+Payload size: 9 + N bytes, at most 1009. The music limit is larger than the 400 bytes of voice and share sound because a frame at 320 kbit/s is about 800 bytes (constrained VBR; the encoder is given a 1000-byte buffer, so a packet never exceeds it). The largest sealed datagram (S2C) is 1010 + 9 + 16 = 1035 bytes, inside the 1200-byte limit.
+
+#### MusicAudioS2C (0x17)
+
+As MusicAudioC2S with the player's user ID after the message type (set by the server). Payload size: 10 + N bytes, at most 1010.
+
+#### MusicNack (0x18)
+
+| Field | Size | Notes |
+|-------|------|-------|
+| message type | 1 | `0x18` |
+| epoch | 1 | |
+| count | 1 | 1 to 32 (0 is accepted and means nothing) |
+| sequence numbers | 2 each | u16 |
+
+From a listener to the server: the server answers each number it still has (the last 128 frames of the stream) as a MusicAudioS2C to that listener only. From the server to the player: frames the uplink did not deliver; the player sends them again as MusicAudioC2S with the same sequence number and the server relays them to everyone.
+
 ### 2.9.3 Relay rules
 
 - Voice is forwarded to every admitted user except the sender and except deafened users.
@@ -437,6 +519,14 @@ Payload size: 8 + 2n bytes.
 - Voice never waits behind video queues.
 - Share sound (types `0x10` and `0x11`) is relayed like video, to the watchers of the sharer only and never back to the sharer, but through a priority lane of each viewer queue: it leaves before any queued video and is not held back by the video rate or the upload limit, so it never waits behind a keyframe. It is accepted only while the sharer shares, is not paused, announced sound in its ShareState, and uses the current stream epoch. The limit is **100 packets/s** per sharer with bursts of up to **50**. The lane holds 64 packets; when it is full the oldest go. The server counts sound with the video bytes (the screen share category) in its meter.
 - The design and the reasons are in [08-screen-share.md](08-screen-share.md), sections 8.4 and 8.5.
+
+#### Music relay
+
+- Music audio is accepted only from the user who owns the stream now, with the current epoch, and is never sent back to the player. It goes to every admitted user who listens (PingMusic) and is not deafened. One stream per room: another user who tries gets Caps with reason `2`.
+- It uses the priority lane of the pacer like share sound. The limit is **100 packets/s** per player with bursts of **50**. Track data has its own limits (2 text messages/s, 30 art chunks/s) and MusicNack from one listener **20/s**; repairs are limited to **150 frames/s** per listener.
+- The server keeps the last **128** frames, the current track data and the stream state, and nothing after the music ends. The server counts music in its own meter category.
+- The server NACKs the player for uplink gaps, at most twice per sequence number and 32 numbers per message.
+- The design is in [09-music-player.md](09-music-player.md).
 
 ### 2.9.4 Waiting room and safety code
 

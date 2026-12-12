@@ -102,6 +102,10 @@ type Config struct {
 	SharePolicy          SharePolicy
 	ShareUploadLimitKbps int
 
+	// MusicPolicy says who may play music (default: everyone); it can be changed
+	// while running with SetMusicPolicy.
+	MusicPolicy MusicPolicy
+
 	Timings Timings
 	// Clock is used for invite expiry and display times (default time.Now).
 	Clock func() time.Time

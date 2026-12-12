@@ -397,6 +397,7 @@ func (s *Server) SetServerMuted(userID uint8, muted bool) error {
 					o.srvMuted.Store(muted)
 					if muted {
 						s.stopShareOf(o)
+						s.stopMusicOf(o)
 					}
 				}
 			}

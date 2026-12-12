@@ -19,6 +19,12 @@ func TestStepTab(t *testing.T) {
 	if stepTab(tabGeneral, true) != tabHosting || stepTab(tabVoice, true) != tabAudio {
 		t.Error("backward")
 	}
+	if stepTab(tabScreen, false) != tabMusic || stepTab(tabMusic, false) != tabShortcuts || stepTab(tabShortcuts, true) != tabMusic {
+		t.Error("the Music tab sits between Screen and Shortcuts")
+	}
+	if tabMusic.meterPage() {
+		t.Error("Music has no live numbers")
+	}
 }
 
 // settingsFrames runs layouts of the settings screen with a real input router,
