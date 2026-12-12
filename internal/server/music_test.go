@@ -626,3 +626,26 @@ func TestMusicCountsAsMusicTrafficInTheMeter(t *testing.T) {
 		t.Fatalf("listener counted %d bytes", down)
 	}
 }
+
+// A player's MusicState (the refresh that keeps its stream alive, and the stop)
+// has its own bucket. A client that pings as fast as the control bucket refills
+// keeps that bucket empty, and the state used to be dropped for as long as that
+// went on: the music never started, or never stopped.
+func TestMusicStateHasItsOwnBucket(t *testing.T) {
+	t.Parallel()
+	h, a, _ := musicRoom(t, 1)
+	sc := h.sessOf(t, a.uid)
+	// The control bucket as a steady stream of pings leaves it: empty, and
+	// refilled only as fast as the next ping takes the token.
+	sc.cl.mu.Lock()
+	sc.cl.tokens, sc.cl.last = 0, time.Now().Add(time.Hour).UnixNano()
+	sc.cl.mu.Unlock()
+	a.keepSending(musicOn(1))
+	eventually(t, 10*time.Second, "music starts while the control bucket is empty", func() bool {
+		st := h.srv.MusicStatus()
+		return st.Active && st.Player == a.uid
+	})
+	a.dropKeep()
+	a.send(musicOff(1))
+	eventually(t, 10*time.Second, "music stops while the control bucket is empty", func() bool { return !h.srv.MusicStatus().Active })
+}

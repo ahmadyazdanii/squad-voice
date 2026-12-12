@@ -44,7 +44,7 @@ func (m *musicMeta) payloads(dst [][]byte) [][]byte {
 // musicState parses and applies a MusicState datagram.
 func (r *reader) musicState(sc *sess, pl []byte, now int64) {
 	m, err := proto.ParseMusicState(pl)
-	if err != nil || sc.state.Load() != stAdmitted {
+	if err != nil || sc.state.Load() != stAdmitted || !sc.msl.allowAt(now, musicStateRate, musicStateBurst) {
 		return
 	}
 	r.s.musicState(sc, m, now)

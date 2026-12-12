@@ -84,6 +84,7 @@ type sess struct {
 	musl     voiceLimiter // music frames from the player
 	mml      voiceLimiter // track text from the player
 	mal      voiceLimiter // album art chunks from the player
+	msl      voiceLimiter // MusicState messages (stop and refresh of the stream)
 	mnl      voiceLimiter // MusicNack messages from a listener
 	mrl      voiceLimiter // music frames repaired for a listener
 	nackl    voiceLimiter // video retransmissions served to this viewer

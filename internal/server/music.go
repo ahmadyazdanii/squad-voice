@@ -42,14 +42,16 @@ const (
 	musicHot = time.Second
 
 	// Rate limits of the player (authenticated flood protection).
-	musicMetaRate  = 2.0 // track text messages per second
-	musicMetaBurst = 4.0
-	musicArtRate   = 30.0 // art chunks per second
-	musicArtBurst  = 30.0
-	musicNackRate  = 20.0 // NACK messages per second from one listener
-	musicNackBurst = 20.0
-	musicRepRate   = 150.0 // repaired frames per second to one listener
-	musicRepBurst  = 100.0
+	musicMetaRate   = 2.0 // track text messages per second
+	musicMetaBurst  = 4.0
+	musicArtRate    = 30.0 // art chunks per second
+	musicArtBurst   = 30.0
+	musicStateRate  = 10.0 // MusicState messages per second
+	musicStateBurst = 10.0
+	musicNackRate   = 20.0 // NACK messages per second from one listener
+	musicNackBurst  = 20.0
+	musicRepRate    = 150.0 // repaired frames per second to one listener
+	musicRepBurst   = 100.0
 )
 
 // musicStream is the stream of the player. The embedded stream carries the

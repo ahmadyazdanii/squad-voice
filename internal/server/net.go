@@ -212,7 +212,7 @@ func (r *reader) ping(sc *sess, pl []byte) {
 func ownBucket(t byte) bool {
 	switch t {
 	case proto.MsgVoiceC2S, proto.MsgVideoC2S, proto.MsgShareAudioC2S, proto.MsgViewerFeedback,
-		proto.MsgMusicAudioC2S, proto.MsgMusicMeta, proto.MsgMusicNack:
+		proto.MsgMusicAudioC2S, proto.MsgMusicMeta, proto.MsgMusicNack, proto.MsgMusicState:
 		return true
 	}
 	return false
