@@ -91,7 +91,7 @@ type slot struct {
 	valid bool
 	flags byte
 	n     int
-	data  [maxPkt]byte
+	data  []byte
 }
 
 type state int
@@ -114,6 +114,7 @@ const (
 // Buffer is a jitter buffer for one remote user.
 type Buffer struct {
 	dec FrameDecoder
+	cfg Config
 
 	mu    sync.Mutex
 	slots [ringSize]slot
@@ -129,6 +130,7 @@ type Buffer struct {
 	highCnt    int
 	target     int
 
+	extra     int   // frames added by SetExtra (lip-sync), on top of the estimate
 	bump      int   // extra target frames earned by late packets and underruns
 	ticks     int64 // Pop calls so far (one per 20 ms of playout)
 	lastBump  int64 // tick of the last raise
@@ -145,13 +147,56 @@ type Buffer struct {
 	decErrors atomic.Uint64
 
 	// Pop-private (only the audio goroutine touches these).
-	cur, nxt, drp [maxPkt]byte
-	scratch       [FrameSamples]float32
+	cur, nxt, drp []byte
+	scratch       []float32
 }
 
 // New returns a buffer decoding with dec.
-func New(dec FrameDecoder) *Buffer {
-	return &Buffer{dec: dec, target: minTargetFrames, lastBump: -bumpCooldown}
+func New(dec FrameDecoder) *Buffer { return NewWith(dec, Config{}) }
+
+// Config tunes a Buffer for a stream other than voice (for example stereo
+// music). The zero value is the voice configuration.
+type Config struct {
+	// FrameLen is the number of float32 values Pop fills per 20 ms frame
+	// (default FrameSamples; 2*FrameSamples for interleaved stereo).
+	FrameLen int
+	// MaxPacket is the largest packet accepted in bytes (default 256).
+	MaxPacket int
+	// MinTarget and MaxTarget bound the target depth in frames (default 2, 8).
+	MinTarget, MaxTarget int
+	// BaseMs is the fixed part of the target depth in ms (default 40); the
+	// measured jitter adds to it (3 x the RFC 3550 estimate).
+	BaseMs int
+}
+
+// NewWith returns a buffer decoding with dec and tuned by cfg.
+func NewWith(dec FrameDecoder, cfg Config) *Buffer {
+	if cfg.FrameLen <= 0 {
+		cfg.FrameLen = FrameSamples
+	}
+	if cfg.MaxPacket <= 0 {
+		cfg.MaxPacket = maxPkt
+	}
+	if cfg.MinTarget <= 0 {
+		cfg.MinTarget = minTargetFrames
+	}
+	if cfg.MaxTarget < cfg.MinTarget {
+		cfg.MaxTarget = max(maxTargetFrames, cfg.MinTarget)
+	}
+	if cfg.BaseMs <= 0 {
+		cfg.BaseMs = 40
+	}
+	b := &Buffer{dec: dec, cfg: cfg, target: cfg.MinTarget, lastBump: -bumpCooldown}
+	slab := make([]byte, (ringSize+3)*cfg.MaxPacket)
+	for i := range b.slots {
+		b.slots[i].data = slab[i*cfg.MaxPacket : (i+1)*cfg.MaxPacket : (i+1)*cfg.MaxPacket]
+	}
+	o := ringSize * cfg.MaxPacket
+	b.cur = slab[o : o+cfg.MaxPacket]
+	b.nxt = slab[o+cfg.MaxPacket : o+2*cfg.MaxPacket]
+	b.drp = slab[o+2*cfg.MaxPacket : o+3*cfg.MaxPacket]
+	b.scratch = make([]float32, cfg.FrameLen)
+	return b
 }
 
 // Reset drops all state (e.g. when the user leaves). Statistics are kept.
@@ -194,8 +239,10 @@ func (b *Buffer) depth() int {
 }
 
 func (b *Buffer) computeTarget() int {
-	t := int(math.Round((40+3*b.jit)/frameMs)) + b.bump
-	return min(max(t, minTargetFrames), maxTargetFrames)
+	t := int(math.Round((float64(b.cfg.BaseMs)+3*b.jit)/frameMs)) + b.bump
+	// The extra frames (lip-sync) come on top of the bounds: they exist to hold
+	// a stream back, however deep that is.
+	return min(max(t, b.cfg.MinTarget), b.cfg.MaxTarget) + b.extra
 }
 
 // hurt notes that a packet arrived too late or the buffer ran dry in the
@@ -204,7 +251,7 @@ func (b *Buffer) hurt() {
 	if b.noAdapt {
 		return
 	}
-	if b.bump < maxTargetFrames-minTargetFrames && b.ticks-b.lastBump >= bumpCooldown {
+	if b.bump < b.cfg.MaxTarget-b.cfg.MinTarget && b.ticks-b.lastBump >= bumpCooldown {
 		b.bump++
 		b.lastBump = b.ticks
 	}
@@ -234,7 +281,7 @@ func (b *Buffer) anchor(seq uint16) {
 func (b *Buffer) Push(seq uint16, flags byte, opus []byte, arrival time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(opus) == 0 || len(opus) > maxPkt {
+	if len(opus) == 0 || len(opus) > b.cfg.MaxPacket {
 		b.stats.Rejected++
 		return
 	}
@@ -353,8 +400,8 @@ func (b *Buffer) skipTo(newNext uint16) {
 	b.plcRun = 0
 }
 
-func (b *Buffer) take(s *slot, dst *[maxPkt]byte) int {
-	n := copy(dst[:], s.data[:s.n])
+func (b *Buffer) take(s *slot, dst []byte) int {
+	n := copy(dst, s.data[:s.n])
 	s.valid = false
 	return n
 }
@@ -390,7 +437,7 @@ func (b *Buffer) plan() (act action, curN, nxtN, drpN, plcIdx int) {
 		b.highCnt = 0
 		if !(b.haveEnd && b.endSeq == b.nextSeq) {
 			if s := b.slotFor(b.nextSeq); s != nil {
-				drpN = b.take(s, &b.drp)
+				drpN = b.take(s, b.drp)
 			}
 			b.nextSeq++
 			b.stats.Dropped++
@@ -399,7 +446,7 @@ func (b *Buffer) plan() (act action, curN, nxtN, drpN, plcIdx int) {
 
 	if s := b.slotFor(b.nextSeq); s != nil {
 		last := s.flags&FlagLast != 0
-		curN = b.take(s, &b.cur)
+		curN = b.take(s, b.cur)
 		b.nextSeq++
 		b.plcRun = 0
 		b.stats.Played++
@@ -412,7 +459,7 @@ func (b *Buffer) plan() (act action, curN, nxtN, drpN, plcIdx int) {
 	if b.hasLater() {
 		// The frame is lost for good: its successor (or a later one) is here.
 		if nx := b.slotFor(b.nextSeq + 1); nx != nil && b.dec.HasFEC(nx.data[:nx.n]) {
-			nxtN = copy(b.nxt[:], nx.data[:nx.n]) // stays in the ring for the next Pop
+			nxtN = copy(b.nxt, nx.data[:nx.n]) // stays in the ring for the next Pop
 			b.nextSeq++
 			b.plcRun = 0
 			b.stats.Recovered++
@@ -447,8 +494,8 @@ func (b *Buffer) plan() (act action, curN, nxtN, drpN, plcIdx int) {
 // Pop fills pcm (960 samples) with the next 20 ms of this user's audio and
 // reports what it is. pcm is zeroed when the status is Silence.
 func (b *Buffer) Pop(pcm []float32) Status {
-	if len(pcm) != FrameSamples {
-		panic("jitter: Pop needs a 960-sample buffer")
+	if len(pcm) != b.cfg.FrameLen {
+		panic("jitter: Pop needs a buffer of one frame")
 	}
 	b.mu.Lock()
 	act, curN, nxtN, drpN, plcIdx := b.plan()
@@ -456,7 +503,7 @@ func (b *Buffer) Pop(pcm []float32) Status {
 
 	if drpN > 0 {
 		// Keep decoder state continuous across the dropped frame.
-		if b.dec.Decode(b.drp[:drpN], b.scratch[:]) != nil {
+		if b.dec.Decode(b.drp[:drpN], b.scratch) != nil {
 			b.decErrors.Add(1)
 		}
 	}
@@ -498,4 +545,48 @@ func fade(pcm []float32, idx int) {
 		pcm[i] *= g
 		g += step
 	}
+}
+
+// SetExtra adds n frames (0 or more) to the target depth, for example to hold
+// a stream back so it stays in step with another one. It takes effect at the
+// start of the next run of packets.
+func (b *Buffer) SetExtra(n int) {
+	b.mu.Lock()
+	b.extra = max(n, 0)
+	b.mu.Unlock()
+}
+
+// Trim discards up to n of the oldest queued frames (not the last one of a
+// run) and reports how many it dropped, to catch up with a stream that is
+// ahead. It keeps at least the target depth minus one frame queued.
+func (b *Buffer) Trim(n int) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.st != playing {
+		return 0
+	}
+	keep := max(b.target-1, 1)
+	n = min(n, b.depth()-keep)
+	if n <= 0 {
+		return 0
+	}
+	b.skipTo(b.nextSeq + uint16(n))
+	return n
+}
+
+// Depth returns the number of frames waiting (0 while idle).
+func (b *Buffer) Depth() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.st == idle {
+		return 0
+	}
+	return b.depth()
+}
+
+// Target returns the current target depth in frames.
+func (b *Buffer) Target() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.target
 }

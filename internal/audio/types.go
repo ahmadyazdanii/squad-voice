@@ -91,6 +91,16 @@ type RenderStream interface {
 	State() State
 }
 
+// StereoRenderStream is a RenderStream that can play two different channels (the
+// WASAPI Render does). After SetStereoFill, which must come before Start, the
+// fill callback of the constructor is no longer called: fill is, with the left
+// and the right channel of the next 20 ms (960 zeroed samples each). Streams
+// without it get the mono signal duplicated to both channels.
+type StereoRenderStream interface {
+	RenderStream
+	SetStereoFill(fill func(l, r []float32))
+}
+
 var (
 	ErrNoDevice     = errors.New("no audio device available")
 	ErrAccessDenied = errors.New("access to the audio device was denied (check the Windows microphone privacy settings)")
