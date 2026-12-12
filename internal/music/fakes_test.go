@@ -18,6 +18,8 @@ type fakeLink struct {
 	metas   []proto.MusicMeta
 	audio   [][]byte
 	dropAll bool
+	// hook sees every meta message before it is recorded; false drops it.
+	hook func(proto.MusicMeta) bool
 }
 
 func newLink() *fakeLink { return &fakeLink{up: true} }
@@ -33,6 +35,10 @@ func (l *fakeLink) SendMusicState(s proto.MusicState) error {
 func (l *fakeLink) SendMusicMeta(m proto.MusicMeta) error {
 	l.mu.Lock()
 	m.Data = append([]byte(nil), m.Data...)
+	if l.hook != nil && !l.hook(m) {
+		l.mu.Unlock()
+		return nil
+	}
 	l.metas = append(l.metas, m)
 	l.mu.Unlock()
 	return nil

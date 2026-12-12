@@ -2,6 +2,7 @@ package music
 
 import (
 	"errors"
+	"hash/fnv"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -25,8 +26,19 @@ const (
 	maxResend = proto.MaxMusicNacks
 	// artPace is the pause between art chunks (the server allows 30 a second).
 	artPace = 40 * time.Millisecond
-	// artRetries: how often the cover is looked for again while it is missing.
-	artRetries = 3
+	// artWatch: after a change of title or artist the cover is read on every
+	// poll for this long (apps often publish it after the title, and for a
+	// moment the old one is still there). artRecheck: later it is read again
+	// this often, in case the app updates it late.
+	artWatch   = 8 * time.Second
+	artRecheck = 15 * time.Second
+	// The track data is soft state like the rest of the protocol: after a
+	// change all of it is sent again at repeatFirst and repeatSecond, then the
+	// text every textEvery and the cover every artEvery.
+	repeatFirst  = 2 * time.Second
+	repeatSecond = 6 * time.Second
+	textEvery    = 10 * time.Second
+	artEvery     = 30 * time.Second
 )
 
 // ErrNoCapture is returned when no capture could be opened.
@@ -51,7 +63,9 @@ type PlayerConfig struct {
 	WindowTitle func() string
 	// Tick is the period of the state refresh and the track poll (default 1 s).
 	Tick time.Duration
-	Now  func() time.Time
+	// ArtPace is the pause between cover chunks (default 40 ms).
+	ArtPace time.Duration
+	Now     func() time.Time
 	// OnEnd is called once, off the capture thread, if the capture ended by
 	// itself. OnChange is called when the track or the state changed.
 	OnEnd    func(error)
@@ -109,6 +123,9 @@ func StartPlayer(cfg PlayerConfig) (*Player, error) {
 	}
 	if cfg.Tick <= 0 {
 		cfg.Tick = time.Second
+	}
+	if cfg.ArtPace <= 0 {
+		cfg.ArtPace = artPace
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -272,45 +289,55 @@ func (p *Player) run() {
 	defer close(p.done)
 	t := time.NewTicker(p.cfg.Tick)
 	defer t.Stop()
-	var key string
-	retries := 0
-	p.poll(&key, &retries)
+	var ps pollState
+	p.poll(&ps)
 	for {
 		select {
 		case <-p.stop:
 			return
 		case <-t.C:
 			p.sendState(true)
-			p.poll(&key, &retries)
+			p.poll(&ps)
 		}
 	}
 }
 
-// poll reads the track and, when it changed, sends it. The cover is read when
-// the track changes, and a few more times while it is missing (some players
-// publish it a moment late).
-func (p *Player) poll(key *string, retries *int) {
+// pollState is what poll remembers between two polls (run's goroutine only).
+type pollState struct {
+	key       string
+	changedAt time.Time // the title or artist last changed
+	artReadAt time.Time // the cover was last read
+	sentAt    time.Time // the track data last went out in full
+	textAt    time.Time // its text last went out
+	artAt     time.Time // its cover last went out
+	repeats   int       // full repeats since the last change (0 to 2)
+}
+
+// poll reads the track and, when it changed, sends it. Track data goes over
+// UDP and is sent once per change, so it is sent again later (see repeat). The
+// cover is read on every poll for a few seconds after the title changed, as
+// apps often still show the old cover then, and now and then afterwards.
+func (p *Player) poll(ps *pollState) {
+	now := p.now()
 	tr := p.readTrack(false)
 	k := tr.Title + "\x00" + tr.Artist
-	if k != *key {
-		*key, *retries = k, artRetries
+	if k != ps.key {
+		ps.key, ps.changedAt, ps.artReadAt = k, now, time.Time{}
+		p.log.Debug("music: track changed", "title", tr.Title, "artist", tr.Artist, "known", tr.Known)
 	}
 	old := p.current()
-	if tr.Known && p.cfg.Media != nil && *retries > 0 {
-		if full := p.readTrack(true); full.Known {
+	sameTitle := tr.Title == old.Title && tr.Artist == old.Artist
+	if tr.Known && p.cfg.Media != nil && (ps.artReadAt.IsZero() || now.Sub(ps.changedAt) < artWatch || now.Sub(ps.artReadAt) >= artRecheck) {
+		ps.artReadAt = now
+		if full := p.readTrack(true); full.Known && len(full.Art) > 0 {
 			tr = full
 		}
-		if len(tr.Art) > 0 {
-			*retries = 0
-		} else {
-			*retries--
-		}
 	}
-	if tr.Known && len(tr.Art) == 0 && tr.Title == old.Title && tr.Artist == old.Artist {
-		tr.Art = old.Art
+	if tr.Known && len(tr.Art) == 0 && sameTitle {
+		tr.Art, tr.sum = old.Art, old.sum // the cover could not be read this time
 	}
 	p.mu.Lock()
-	newTrack := tr.Title != p.track.Title || tr.Artist != p.track.Artist || len(tr.Art) != len(p.track.Art) || tr.Known != p.track.Known
+	newTrack := tr.Title != p.track.Title || tr.Artist != p.track.Artist || tr.sum != p.track.sum || tr.Known != p.track.Known
 	playingChanged := tr.Playing != p.track.Playing
 	if newTrack {
 		p.ver++
@@ -321,14 +348,42 @@ func (p *Player) poll(key *string, retries *int) {
 	}
 	cur := p.track
 	p.mu.Unlock()
-	if !newTrack && !playingChanged {
+	if newTrack {
+		if sameTitle && tr.Known {
+			p.log.Debug("music: cover changed", "title", tr.Title, "artBytes", len(tr.Art), "version", cur.Version)
+		}
+		*ps = pollState{key: ps.key, changedAt: ps.changedAt, artReadAt: ps.artReadAt, sentAt: now, textAt: now, artAt: now}
+	}
+	if newTrack || playingChanged {
+		if f := p.cfg.OnChange; f != nil {
+			f()
+		}
+	}
+	if !cur.Known {
 		return
 	}
-	if f := p.cfg.OnChange; f != nil {
-		f()
+	if newTrack {
+		p.sendTrack(cur, true)
+	} else {
+		p.repeat(ps, cur, now)
 	}
-	if newTrack && cur.Known {
-		p.sendTrack(cur)
+}
+
+// repeat sends the track data again when it is due: all of it at +2 s and +6 s
+// after a change, then the text every 10 s and the cover every 30 s. The
+// version stays, so the server and the listeners ignore what they have.
+func (p *Player) repeat(ps *pollState, cur Track, now time.Time) {
+	switch {
+	case ps.repeats == 0 && now.Sub(ps.sentAt) >= repeatFirst, ps.repeats == 1 && now.Sub(ps.sentAt) >= repeatSecond:
+		ps.repeats++
+		ps.textAt, ps.artAt = now, now
+		p.sendTrack(cur, true)
+	case ps.repeats >= 2 && now.Sub(ps.artAt) >= artEvery && len(cur.Art) > 0:
+		ps.textAt, ps.artAt = now, now
+		p.sendTrack(cur, true)
+	case ps.repeats >= 2 && now.Sub(ps.textAt) >= textEvery:
+		ps.textAt = now
+		p.sendTrack(cur, false)
 	}
 }
 
@@ -340,6 +395,11 @@ func (p *Player) readTrack(art bool) Track {
 			t = Track{Title: mt.Title, Artist: mt.Artist, Art: mt.Art, Known: true, Playing: mt.Playing}
 			if len(t.Art) > proto.MaxMusicArt {
 				t.Art = nil
+			}
+			if len(t.Art) > 0 {
+				h := fnv.New64a()
+				h.Write(t.Art)
+				t.sum = h.Sum64()
 			}
 			return t
 		}
@@ -365,13 +425,16 @@ func (p *Player) Track() Track { return p.current() }
 // App is the name shown to the room.
 func (p *Player) App() string { return p.cfg.App }
 
-// sendTrack sends the text of a track and then its cover, paced.
-func (p *Player) sendTrack(t Track) {
-	chunks := SplitArt(t.Art)
+// sendTrack sends the text of a track and, with art set, then its cover, paced.
+func (p *Player) sendTrack(t Track, art bool) {
+	var chunks [][]byte
+	if art {
+		chunks = SplitArt(t.Art)
+	}
 	txt := proto.MusicMeta{Epoch: p.cfg.Epoch, Version: t.Version, Kind: proto.MetaText,
 		Title: proto.SanitizeText(t.Title, proto.MaxMusicTitle), Artist: proto.SanitizeText(t.Artist, proto.MaxMusicArtist)}
-	if len(chunks) > 0 {
-		txt.ArtChunks, txt.ArtLen = uint8(len(chunks)), uint16(len(t.Art))
+	if n := len(SplitArt(t.Art)); n > 0 {
+		txt.ArtChunks, txt.ArtLen = uint8(n), uint16(len(t.Art))
 	}
 	if !p.cfg.Link.Connected() || p.cfg.Link.SendMusicMeta(txt) != nil {
 		return
@@ -380,7 +443,7 @@ func (p *Player) sendTrack(t Track) {
 		select {
 		case <-p.stop:
 			return
-		case <-time.After(artPace):
+		case <-time.After(p.cfg.ArtPace):
 		}
 		_ = p.cfg.Link.SendMusicMeta(proto.MusicMeta{Epoch: p.cfg.Epoch, Version: t.Version, Kind: proto.MetaArt,
 			ArtIdx: uint8(i), ArtChunks: uint8(len(chunks)), Data: c})

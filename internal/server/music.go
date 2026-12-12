@@ -37,6 +37,9 @@ const (
 	musicRepairWindow = 128
 	// musicMetaRepeat is when the cached track data is sent once more to all.
 	musicMetaRepeat = 3 * time.Second
+	// musicMetaRearm is the least time between two sends of the same cached
+	// track data that the player's own repeats cause.
+	musicMetaRearm = 5 * time.Second
 	// musicHot is how long after its last packet a stream keeps the pacer loop
 	// awake (for the uplink NACKs).
 	musicHot = time.Second

@@ -123,4 +123,7 @@ type Track struct {
 	// Playing: the program says it plays (not paused). Only meaningful with a
 	// media session; false otherwise.
 	Playing bool
+
+	// sum is a hash of Art (0 for none): covers are compared by content.
+	sum uint64
 }

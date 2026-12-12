@@ -17,6 +17,9 @@ type musicMeta struct {
 	text   []byte
 	art    [proto.MaxMusicArtChunks][]byte
 	repeat int64 // when to send it once more to everyone (0: not planned)
+	// sentText and sentAll are when the text, or all of it, last went to
+	// everyone; they rate-limit the repeats a player's own repeats bring.
+	sentText, sentAll int64
 }
 
 // key identifies the version of the track data (0: none).
@@ -171,21 +174,51 @@ func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMeta, now int64) {
 	}
 	c := &cur.meta
 	p := proto.AppendMusicMetaS2C(make([]byte, 0, 4+2+proto.MaxMusicTitle+proto.MaxMusicArtist+8+len(m.Data)), m)
+	var again [][]byte // what goes to everyone
+	fresh := false     // new data (not a repeat): the server repeats it once itself
 	switch m.Kind {
 	case proto.MetaText:
-		if c.have && c.epoch == m.Epoch && c.ver == m.Version {
+		if c.have && c.epoch == m.Epoch && int8(m.Version-c.ver) < 0 {
 			s.mh.mu.Unlock()
-			return // a duplicate
+			return // a late datagram of an older track
 		}
-		*c = musicMeta{have: true, epoch: m.Epoch, ver: m.Version, chunks: m.ArtChunks, text: p}
+		if c.have && c.epoch == m.Epoch && c.ver == m.Version {
+			// The player repeats the track data as soft state. A repeat
+			// tells nothing new to the server, but listeners may have lost
+			// the text on the way here: send it on, rarely.
+			if now-c.sentText < int64(musicMetaRearm) {
+				s.mh.mu.Unlock()
+				return
+			}
+			c.sentText = now
+			again = append(again, c.text)
+			break
+		}
+		*c = musicMeta{have: true, epoch: m.Epoch, ver: m.Version, chunks: m.ArtChunks, text: p, sentText: now, sentAll: now}
+		again, fresh = append(again, p), true
 	default:
-		if !c.have || c.epoch != m.Epoch || c.ver != m.Version || c.chunks != m.ArtChunks || c.art[m.ArtIdx] != nil {
+		if !c.have || c.epoch != m.Epoch || c.ver != m.Version || c.chunks != m.ArtChunks || int(m.ArtIdx) >= len(c.art) {
 			s.mh.mu.Unlock()
-			return // not of the current track, or a duplicate
+			return // not of the current track
+		}
+		if c.art[m.ArtIdx] != nil {
+			// A repeat of a chunk we have: a listener may lack one. Send all
+			// that is cached, rarely.
+			if now-c.sentAll < int64(musicMetaRearm) {
+				s.mh.mu.Unlock()
+				return
+			}
+			c.sentAll, c.sentText = now, now
+			again = c.payloads(again)
+			break
 		}
 		c.art[m.ArtIdx] = p
+		c.sentAll = now
+		again, fresh = append(again, p), true
 	}
-	c.repeat = now + int64(musicMetaRepeat)
+	if fresh {
+		c.repeat = now + int64(musicMetaRepeat)
+	}
 	key := c.key()
 	owner := cur.owner
 	s.mh.mu.Unlock()
@@ -194,7 +227,9 @@ func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMeta, now int64) {
 			continue
 		}
 		v.metaKey.Store(key)
-		s.sendPayloadKind(v, p, kindMusic)
+		for _, q := range again {
+			s.sendPayloadKind(v, q, kindMusic)
+		}
 	}
 }
 

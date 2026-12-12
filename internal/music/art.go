@@ -52,6 +52,9 @@ func (a *Assembler) Add(m proto.MusicMeta) (changed bool) {
 		if a.have && a.epoch == m.Epoch && a.ver == m.Version {
 			return false // a repeat
 		}
+		if a.have && a.epoch == m.Epoch && int8(m.Version-a.ver) < 0 {
+			return false // a late datagram of an older track
+		}
 		*a = Assembler{epoch: m.Epoch, ver: m.Version, have: true, chunks: m.ArtChunks, artLen: int(m.ArtLen),
 			Title: m.Title, Artist: m.Artist, Version: a.Version + 1}
 		return true

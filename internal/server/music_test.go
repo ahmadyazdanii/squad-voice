@@ -649,3 +649,75 @@ func TestMusicStateHasItsOwnBucket(t *testing.T) {
 	a.send(musicOff(1))
 	eventually(t, 10*time.Second, "music stops while the control bucket is empty", func() bool { return !h.srv.MusicStatus().Active })
 }
+
+func TestMusicMetaRepeatFillsAMissingChunk(t *testing.T) {
+	t.Parallel()
+	h, a, ls := musicRoom(t, 1)
+	w := ls[0]
+	a.startMusic(t, h, 2)
+	art := opusOf(1, 1500)
+	// The first send lost chunk 1 on the way to the server.
+	a.send(metaText(2, 1, "Song", "Band", 2, 1500))
+	a.send(metaArt(2, 1, 0, 2, art[:1000]))
+	eventually(t, 10*time.Second, "text and chunk 0", func() bool { return len(w.metas()) >= 2 })
+	// The player's repeat: text and chunks again, all of the same version.
+	a.send(metaText(2, 1, "Song", "Band", 2, 1500))
+	a.send(metaArt(2, 1, 0, 2, art[:1000]))
+	a.send(metaArt(2, 1, 1, 2, art[1000:]))
+	eventually(t, 10*time.Second, "chunk 1 relayed", func() bool {
+		for _, m := range w.metas() {
+			if m.Kind == proto.MetaArt && m.ArtIdx == 1 {
+				return true
+			}
+		}
+		return false
+	})
+	// A late repeat of an older track does not replace the current one.
+	a.send(metaText(2, 2, "Next", "Other", 0, 0))
+	eventually(t, 10*time.Second, "next track", func() bool {
+		ms := w.metas()
+		return ms[len(ms)-1].Title == "Next"
+	})
+	a.send(metaText(2, 1, "Song", "Band", 2, 1500))
+	settle()
+	if ms := w.metas(); ms[len(ms)-1].Title != "Next" {
+		t.Fatalf("an older repeat replaced the track: %+v", ms[len(ms)-1])
+	}
+	if late := h.shareMember(t); true {
+		eventually(t, 10*time.Second, "late joiner", func() bool { return len(late.metas()) >= 1 })
+		if late.metas()[0].Title != "Next" {
+			t.Fatal("the cache went back to an older track")
+		}
+	}
+}
+
+func TestMusicMetaRepeatScheduleStaysWithinTheLimits(t *testing.T) {
+	t.Parallel()
+	h, a, ls := musicRoom(t, 1)
+	w := ls[0]
+	a.startMusic(t, h, 2)
+	art := opusOf(1, 12000)
+	n := 12
+	send := func() {
+		a.send(metaText(2, 1, "Song", "Band", uint8(n), 12000))
+		for i := 0; i < n; i++ {
+			a.send(metaArt(2, 1, uint8(i), uint8(n), art[i*1000:(i+1)*1000]))
+			time.Sleep(40 * time.Millisecond) // the player's pace
+		}
+	}
+	send()
+	send() // a full repeat right after: nothing may be lost or flood
+	eventually(t, 10*time.Second, "all chunks", func() bool {
+		got := map[uint8]bool{}
+		for _, m := range w.metas() {
+			if m.Kind == proto.MetaArt {
+				got[m.ArtIdx] = true
+			}
+		}
+		return len(got) == n
+	})
+	settle()
+	if c := len(w.metas()); c > 2*(n+1) {
+		t.Fatalf("%d meta messages for 2 sends of %d chunks", c, n)
+	}
+}
