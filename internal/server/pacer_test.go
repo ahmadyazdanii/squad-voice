@@ -256,9 +256,7 @@ func TestVideoBurstIsSpreadAndVoiceIsNotDelayed(t *testing.T) {
 	if voices < sentVoice-3 {
 		t.Fatalf("%d of %d voice frames arrived", voices, sentVoice)
 	}
-	// A measured delay, not a deadline: under -race (and on a busy runner) every
-	// relay hop takes several times longer, so the bound is stretched there only.
-	if worst > slow(40*time.Millisecond) {
+	if worst > 40*time.Millisecond {
 		t.Fatalf("voice was delayed up to %v while video was queued", worst)
 	}
 	t.Logf("burst spread over %v, worst voice delay %v", last.Sub(first), worst)
@@ -272,11 +270,9 @@ func TestVideoRateLimits(t *testing.T) {
 	w.watch(t, h, a)
 
 	// A sharer is limited to a burst of 600 video packets.
-	burstStart := time.Now()
 	for seq := uint16(1); seq <= 900; seq++ {
 		a.sendVideo(1, seq, 20, 0)
 	}
-	burstTook := time.Since(burstStart)
 	settle()
 	sc := h.sessOf(t, a.uid)
 	h.srv.sh.mu.Lock()
@@ -287,13 +283,7 @@ func TestVideoRateLimits(t *testing.T) {
 		}
 	}
 	h.srv.sh.mu.Unlock()
-	maxCached := int(videoBurst) + 150
-	if raceEnabled {
-		// The bucket refills at videoRate while the send loop runs, which takes
-		// much longer under -race: allow the tokens earned meanwhile.
-		maxCached += int(videoRate * burstTook.Seconds())
-	}
-	if cached > maxCached || cached < 200 {
+	if cached > int(videoBurst)+150 || cached < 200 {
 		t.Fatalf("%d of 900 packets accepted, want about %d", cached, int(videoBurst))
 	}
 
@@ -425,8 +415,7 @@ func TestPacedKeyframeAfterIdleIsNotQueuedOrDropped(t *testing.T) {
 	}
 	w.mu.Unlock()
 	t.Logf("worst relay delay of a paced 150 kB keyframe: %v", worst)
-	// Measured delay: stretched under -race only (see the voice bound above).
-	if worst > slow(120*time.Millisecond) {
+	if worst > 120*time.Millisecond {
 		t.Fatalf("paced keyframe delayed by up to %v in the relay", worst)
 	}
 }

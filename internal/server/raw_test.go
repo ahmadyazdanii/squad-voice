@@ -54,15 +54,8 @@ func (r *rawClient) read(d time.Duration) []byte {
 	return buf[:n]
 }
 
-// handshake sends the Init (retransmitting) and finishes on the Response,
-// waiting at most wait (stretched under the race detector).
+// handshake sends the Init (retransmitting) and finishes on the Response.
 func (r *rawClient) handshake(wait time.Duration) bool {
-	return r.handshakeExact(slow(wait))
-}
-
-// handshakeExact is handshake with an unstretched wait, for tests that expect
-// the handshake to fail within a short, fixed window.
-func (r *rawClient) handshakeExact(wait time.Duration) bool {
 	dl := time.Now().Add(wait)
 	for time.Now().Before(dl) {
 		r.conn.WriteToUDPAddrPort(r.in.Datagram(), r.srv)
@@ -189,7 +182,7 @@ func TestWaitingRoomIsolation(t *testing.T) {
 		rc.send(proto.AppendVoiceC2S(nil, uint16(i), 0, opus))
 		sendFrames(t, h.cli, 1, uint16(i))
 	}
-	got := rc.drain(500 * time.Millisecond) // not stretched: the waiting client sends nothing more and is dropped after SilenceTimeout
+	got := rc.drain(500 * time.Millisecond)
 	for ty := range got {
 		if ty != proto.MsgPong && ty != proto.MsgStatus {
 			t.Fatalf("waiting client received message type %#x", ty)
@@ -224,14 +217,7 @@ func TestReplayedInitCannotDisplaceLiveSession(t *testing.T) {
 		for i := 0; i < 5; i++ {
 			c.send(proto.AppendVoiceC2S(nil, seq+uint16(i), 0, opus))
 		}
-		// Poll rather than sleep a stretched time: the call returns as soon as
-		// the voice arrives, so the unconfirmed session in the test is not
-		// kept waiting past its TTL. Only the final negative check waits it out.
-		for dl := time.Now().Add(slow(150 * time.Millisecond)); time.Now().Before(dl); time.Sleep(5 * time.Millisecond) {
-			if h.voiceFrom(c.uid) >= before+5 { // all five, so none is still in flight
-				return true
-			}
-		}
+		time.Sleep(150 * time.Millisecond)
 		return h.voiceFrom(c.uid) > before
 	}
 	if !voiceOK(live, 1) {
@@ -280,14 +266,7 @@ func TestUnconfirmedSessionLimit(t *testing.T) {
 	var last *rawClient
 	for i := 0; i < MaxUnconfirmed+1; i++ {
 		c := h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
-		// The first MaxUnconfirmed handshakes must complete (a deadline, so
-		// stretched); the one over the cap must be refused within the fixed
-		// window, before the unconfirmed sessions expire and free a slot.
-		wait := c.handshake
-		if i >= MaxUnconfirmed {
-			wait = c.handshakeExact
-		}
-		if wait(250 * time.Millisecond) {
+		if c.handshake(250 * time.Millisecond) {
 			ok++
 		} else {
 			last = c
@@ -473,7 +452,7 @@ func TestVoiceThroughLossyReorderingNetwork(t *testing.T) {
 	h.srv.Allow(pend[0].ID, false)
 	waitState(t, a, client.StateConnected)
 	var hostID uint8
-	for dl := time.Now().Add(slow(5 * time.Second)); time.Now().Before(dl); time.Sleep(10 * time.Millisecond) {
+	for dl := time.Now().Add(5 * time.Second); time.Now().Before(dl); time.Sleep(10 * time.Millisecond) {
 		found := false
 		for _, e := range h.cli.Roster() {
 			if e.Flags&proto.FlagHost != 0 {
@@ -488,11 +467,11 @@ func TestVoiceThroughLossyReorderingNetwork(t *testing.T) {
 	// reordering alone must not look like loss
 	px.impair(0, 0.3)
 	sendFrames(t, h.cli, 80, 1000)
-	time.Sleep(slow(100 * time.Millisecond)) // let the last frames arrive
+	time.Sleep(100 * time.Millisecond)
 	if got := a.got(hostID); got != 80 {
 		t.Fatalf("reorder-only: received %d/80", got)
 	}
-	time.Sleep(slow(60 * time.Millisecond)) // let the last held packet arrive
+	time.Sleep(60 * time.Millisecond) // let the last held packet arrive
 	if lp, _ := a.DownLoss(); lp != 0 {
 		t.Fatalf("reordering counted as %d%% loss", lp)
 	}
@@ -505,7 +484,7 @@ func TestVoiceThroughLossyReorderingNetwork(t *testing.T) {
 	go func() { sendFrames(t, a.Session, n, 1); close(done) }()
 	sendFrames(t, h.cli, n, 5000)
 	<-done
-	time.Sleep(slow(150 * time.Millisecond)) // let the last frames arrive
+	time.Sleep(150 * time.Millisecond)
 	got := a.got(hostID) - base
 	if got < n*85/100 || got > n {
 		t.Fatalf("received %d/%d under 5%% loss", got, n)

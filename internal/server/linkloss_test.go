@@ -87,7 +87,7 @@ func TestUplinkLossShowsOnlyOnTheAffectedPerson(t *testing.T) {
 	wa := bgFrames(t, a.Session, 150, 1)
 	sendFrames(t, b.Session, 150, 1)
 	wa()
-	time.Sleep(slow(300 * time.Millisecond)) // let the link figures reach everyone
+	time.Sleep(300 * time.Millisecond)
 
 	for _, obs := range []*client.Session{h.cli, a.Session, b.Session} {
 		if la := lossOf(t, obs, aid); la < 12 || la > 40 {
@@ -155,7 +155,7 @@ func TestDeliberatelyDroppedVoiceIsNotLoss(t *testing.T) {
 	waitRosters(t, 3, h.cli, a.Session, b.Session)
 	allZero := func(what string) {
 		t.Helper()
-		time.Sleep(slow(250 * time.Millisecond)) // let the figures settle
+		time.Sleep(250 * time.Millisecond)
 		for _, id := range []uint8{aid, bid, h.cli.Status().UserID} {
 			for _, obs := range []*client.Session{h.cli, a.Session, b.Session} {
 				if l := lossOf(t, obs, id); l != 0 {
@@ -195,13 +195,13 @@ func TestDeliberatelyDroppedVoiceIsNotLoss(t *testing.T) {
 	if err := h.srv.SetServerMuted(aid, true); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(slow(150 * time.Millisecond)) // let the mute reach the server
+	time.Sleep(150 * time.Millisecond)
 	sendFrames(t, a.Session, 60, 300)
 	allZero("server muted")
 	// Al muted himself: the client sends no voice at all.
 	h.srv.SetServerMuted(aid, false)
 	a.SetState(true, false)
-	time.Sleep(slow(300 * time.Millisecond)) // let the state reach the server
+	time.Sleep(300 * time.Millisecond)
 	allZero("self muted")
 }
 
@@ -220,7 +220,7 @@ func TestQuietSessionAndReorderingAreNotLoss(t *testing.T) {
 	})
 	px.impair(0, 0.3) // reorder both ways, ping and roster traffic only
 	sendFrames(t, h.cli, 100, 1)
-	time.Sleep(slow(200 * time.Millisecond)) // let the reordered traffic arrive
+	time.Sleep(200 * time.Millisecond)
 	px.impair(0, 0)
 	time.Sleep(100 * time.Millisecond)
 	for i := 0; i < 5; i++ {
@@ -260,7 +260,7 @@ func TestV100ClientLossFieldIsIgnored(t *testing.T) {
 	}
 	ping(proto.PingLinkLoss, 33)
 	eventually(t, 2*time.Second, "new-style downlink figure", func() bool { return lossOf(t, h.cli, r.uid) == 33 })
-	types := r.drain(slow(400 * time.Millisecond)) // must see both types: a lower bound
+	types := r.drain(400 * time.Millisecond)
 	if types[proto.MsgLinkStats] == 0 || types[proto.MsgRoster] == 0 {
 		t.Fatalf("raw client got %v", types)
 	}

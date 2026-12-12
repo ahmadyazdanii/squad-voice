@@ -23,12 +23,12 @@ func TestReadSurvivesICMPUnreachable(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		s.WriteToUDPAddrPort([]byte("x"), deadAddr)
 	}
-	time.Sleep(slow(100 * time.Millisecond)) // let the ICMP error arrive
+	time.Sleep(100 * time.Millisecond)
 
 	peer, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	defer peer.Close()
 	peer.WriteToUDPAddrPort([]byte("hello"), s.LocalAddr().(*net.UDPAddr).AddrPort())
-	s.SetReadDeadline(time.Now().Add(slow(2 * time.Second)))
+	s.SetReadDeadline(time.Now().Add(2 * time.Second))
 	buf := make([]byte, 100)
 	n, _, err := s.ReadFromUDPAddrPort(buf)
 	if err != nil || string(buf[:n]) != "hello" {

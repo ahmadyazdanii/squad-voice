@@ -60,7 +60,7 @@ func TestDebouncedSave(t *testing.T) {
 	if _, err := os.Stat(p); err == nil {
 		t.Fatal("must not save immediately")
 	}
-	deadline := time.Now().Add(slow(3 * time.Second))
+	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(p); err == nil {
 			break
@@ -179,7 +179,7 @@ func TestFailedSaveIsRetriedAndReported(t *testing.T) {
 	st := Open(p)
 	st.retryBase = 20 * time.Millisecond
 	st.Update(func(s *Settings) { s.Name = "Q" })
-	deadline := time.Now().Add(slow(5 * time.Second))
+	deadline := time.Now().Add(5 * time.Second)
 	for st.SaveError() == "" && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -188,7 +188,7 @@ func TestFailedSaveIsRetriedAndReported(t *testing.T) {
 	}
 	// Fix the problem: the retry must now succeed and clear the error.
 	os.Remove(blocker)
-	for st.SaveError() != "" && time.Now().Before(deadline.Add(slow(5*time.Second))) {
+	for st.SaveError() != "" && time.Now().Before(deadline.Add(5*time.Second)) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if st.SaveError() != "" || Open(p).Get().Name != "Q" {

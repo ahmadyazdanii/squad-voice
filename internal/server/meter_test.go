@@ -49,8 +49,8 @@ func echoWorks(ip netip.Addr) bool {
 	}
 	defer cli.Close()
 	dst := srv.LocalAddr().(*net.UDPAddr).AddrPort()
-	cli.SetDeadline(time.Now().Add(slow(500 * time.Millisecond)))
-	srv.SetDeadline(time.Now().Add(slow(500 * time.Millisecond)))
+	cli.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	srv.SetDeadline(time.Now().Add(500 * time.Millisecond))
 	if _, err := cli.WriteToUDPAddrPort([]byte("x"), dst); err != nil {
 		return false
 	}
@@ -95,7 +95,7 @@ func TestMeterCountsWireBytesExactly(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitState(t, guest, client.StateConnected)
-	time.Sleep(slow(400 * time.Millisecond)) // handshake, first ping and rosters are done
+	time.Sleep(400 * time.Millisecond) // handshake, first ping and rosters are done
 
 	upBefore, _ := cm.Totals()
 	_, srvDownBefore := sm.Totals()

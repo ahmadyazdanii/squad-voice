@@ -34,7 +34,7 @@ func timings() client.Timings {
 
 func eventually(t testing.TB, what string, f func() bool) {
 	t.Helper()
-	dl := time.Now().Add(slow(5 * time.Second))
+	dl := time.Now().Add(5 * time.Second)
 	for time.Now().Before(dl) {
 		if f() {
 			return
