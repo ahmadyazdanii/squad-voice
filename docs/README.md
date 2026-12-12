@@ -12,5 +12,6 @@ SquadVoice is a voice chat application for friends who play games, with screen s
 | [04-implementation-plan.md](04-implementation-plan.md) | Implementation phases with checkboxes |
 | [05-user-guide.md](05-user-guide.md) | Hosting, joining, approval, hotkeys, connectivity, troubleshooting |
 | [06-development.md](06-development.md) | Build, test, and coding conventions |
-| [07-security.md](07-security.md) | Threat model, identity, join flow, cryptography, hardening checklist, known limits, screen sharing security |
+| [07-security.md](07-security.md) | Threat model, identity, join flow, cryptography, hardening checklist, known limits, screen sharing and music bot security |
 | [08-screen-share.md](08-screen-share.md) | Screen sharing design: quality control, video messages, relay, loss repair, capture and codec, UI, settings |
+| [09-music-bot.md](09-music-bot.md) | Music bot design: one app's sound to the room, track data, relay and repair, ducking, UI, tests |

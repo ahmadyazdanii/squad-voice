@@ -240,7 +240,49 @@ These settings appear under **Settings → Screen → As the host**, when you ho
 - **Upload limit for video (Mbit/s)**: **Auto** (default, no fixed limit), 3, 6, 10, or 20. This limits the total video your PC sends for all viewers together. With a 10 Mbit/s limit and four viewers, each viewer gets at most 2.5 Mbit/s.
 - **Stop someone's share**: expand the row of the user in the user list. When that user is sharing, a **Stop sharing** button appears. The sharer sees "The host stopped your screen share."
 
-## 5.12 Tray icon
+## 5.12 Music bot
+
+Play the sound of one app (Spotify, a browser tab with YouTube or SoundCloud, a desktop player) to everyone in the room, like putting music on in the room. The room shows it as a member named **Bot**. It needs Windows 10 version 2004 or newer on the PC that plays, and a host with SquadVoice 1.3 or newer. Anyone can listen.
+
+### Play music
+
+1. Start the music in your app first.
+2. Click the music note button at the top of the room, next to the share button. (With the host tabs in a narrow window the button is a row, **Play music for the room**, at the top of the list.)
+3. Pick the app. Apps that are playing sound now are marked "Playing now". The button with the circular arrow refreshes the list.
+4. Choose the quality: **Low** (64 kbit/s), **Normal** (96, the default) or **High** (128). All are stereo.
+5. Click **Start music**.
+
+Only the sound of the app you picked is sent. Nothing else on your PC is captured, and neither is your microphone. You do not hear the Bot yourself (you hear the app directly, so there is no echo). When you pause the app, nothing is sent until it plays again.
+
+One person plays at a time. While somebody does, the music button is dimmed and says who plays.
+
+### The Bot card
+
+The Bot card is at the top of the room list while music plays. It shows who plays what, the track title and artist, and the album cover when the app gives them. The bars move while sound flows and rest when it is paused. If the app does not report a track, you see only its name.
+
+- **Listeners**: the speaker button mutes the Bot for you only, and the slider sets its volume from 0 to 200 %. Both are remembered for each host. A muted Bot also stops using your download.
+- **The player**: the buttons below the track go to the previous track, pause or play, and the next track in the app. They need an app that shows up in the Windows media controls. **Stop music** ends it. The tray menu has **Stop music** too, and the tray tooltip says "Playing music".
+- **The host** can press **Stop music** for anyone's music.
+
+Deafening yourself silences the Bot like everyone else.
+
+### Lower music while people talk
+
+Under **Settings → General → Music**, **Lower music while people talk** (on by default) makes the music quieter within a moment whenever somebody speaks, and brings it back about 0.6 s after they stop.
+
+### Host settings
+
+Under **Settings → General → Music**, **Who can play music**: **Everyone** (default), **Only me** or **Nobody**. Changing it stops the music of a person who is no longer allowed. A person you muted for everyone cannot play.
+
+### Data use
+
+Music has its own row in **Settings → General → Data usage**. About 100 kbit/s up for the player at Normal quality and the same down for each listener while music plays; a host relays the music to every listener. Quality **Low** uses the least.
+
+### Responsibility
+
+You are responsible for what you play to the room. Respect the terms of the service you play from and the copyright of the music.
+
+## 5.13 Tray icon
 
 The SquadVoice icon in the notification area shows your state at a glance. The badge sits in the bottom-right corner of the icon. If the icon is hidden, drag it out of the overflow (^) menu of the taskbar. The tooltip names the same state in words. The first item below that applies is the one shown.
 
@@ -258,4 +300,4 @@ While you share your screen, a small red dot appears in the top-left corner. It 
 
 The talking frame appears after you have talked for about 0.15 s and goes away after about 0.4 s of silence, so the icon does not flicker.
 
-Right-click the icon for the menu. **Mute** and **Deafen** show a checkmark while they are on. **Stop sharing** appears while you share.
+Right-click the icon for the menu. **Mute** and **Deafen** show a checkmark while they are on. **Stop sharing** appears while you share, and **Stop music** while you play music. While you play music the tooltip ends with "Playing music".

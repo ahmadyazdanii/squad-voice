@@ -44,6 +44,7 @@
 - Runs in the system tray. Closing the window keeps SquadVoice running; right-click the tray icon and choose **Quit** to exit.
 - Automatic reconnect.
 - Screen sharing, as a secondary feature: share one window or monitor with the room. Viewers opt in. Up to two shares at once. The sound of the shared window, or of the computer without SquadVoice for a screen, can be shared as an option (off by default; Windows 10 version 2004 or newer). The host needs SquadVoice 1.2 or newer. Windows only.
+- Music bot: play the sound of one app (Spotify, a browser tab, a player) to the whole room as a member named Bot, with the track and cover, volume and mute for each listener, and the music lowered while people talk. Players need Windows 10 version 2004 or newer and a host with SquadVoice 1.3 or newer. Windows only.
 - There is no text chat.
 
 ## Quick start
@@ -134,6 +135,7 @@ All documentation is in [docs/](docs/):
 - [06-development.md](docs/06-development.md): build, test, conventions, releasing
 - [07-security.md](docs/07-security.md): threat model, cryptography, known limits
 - [08-screen-share.md](docs/08-screen-share.md): screen sharing design, quality control, relay, and UI
+- [09-music-bot.md](docs/09-music-bot.md): music bot design, capture, relay, repair, ducking, and UI
 
 ## Contributing
 
