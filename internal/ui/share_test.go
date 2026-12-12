@@ -203,6 +203,15 @@ func shareScenarios() []scenario {
 	pick("60-picker-windows", 0, "win:2", "", 420, 700)
 	pick("60b-picker-windows-scrolled-selected", 0, "win:5", "", 420, 700)
 	pick("61-picker-screens", 1, "mon:1", "", 420, 700)
+	pick("61b-picker-screens-small-window", 1, "mon:1", "", 420, 520)
+	pick("61c-picker-screens-narrow", 1, "mon:2", "", 340, 600)
+	pick("61d-picker-screens-error", 1, "mon:1", "Could not start the video encoder. Try a lower quality.", 420, 700)
+	a, _ = room(shareRoom(false))
+	a.share.sheet, a.share.tab = sheetPicker, 1
+	a.share.sources, a.share.loaded, a.share.sel = fakeSources(), true, "mon:1"
+	a.share.thumbs = fakeThumbs()
+	a.cfg.Update(func(s *config.Settings) { s.ShareHideApp = false })
+	add("61e-picker-screens-hide-off", 420, 700, a)
 	pick("62-picker-error", 0, "win:1", "Could not start the video encoder. Try a lower quality.", 420, 700)
 	pick("63-picker-small-window", 0, "win:3", "", 420, 520)
 	pick("64-picker-narrow", 0, "win:1", "", 340, 600)

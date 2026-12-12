@@ -10,6 +10,7 @@ import (
 	"squadvoice/internal/client"
 	"squadvoice/internal/config"
 	"squadvoice/internal/proto"
+	"squadvoice/internal/screen"
 	"squadvoice/internal/server"
 	"squadvoice/internal/share"
 )
@@ -65,6 +66,9 @@ type ShareCapsView struct {
 type MyShareView struct {
 	Active, Paused bool
 	SourceName     string
+	// Kind is what is shared: screen.KindMonitor for a whole display,
+	// screen.KindWindow for one window. Only meaningful while Active.
+	Kind screen.Kind
 	// W and H are the encoded size, FPS the target frame rate, Kbps the
 	// measured rate and Viewers the number of people watching.
 	W, H, FPS, Kbps int
@@ -703,6 +707,10 @@ func (e *Engine) myShareView() MyShareView {
 	}
 	v.Active, v.Paused = true, st.Paused
 	v.SourceName = st.Source.Name
+	v.Kind = screen.KindWindow
+	if st.Source.Kind == share.KindScreen {
+		v.Kind = screen.KindMonitor
+	}
 	v.W, v.H, v.FPS, v.Kbps, v.Viewers = st.W, st.H, st.FPS, st.Kbps, st.Viewers
 	v.Quality = qualityName(st.Quality)
 	v.Encoder = st.Encoder.Name

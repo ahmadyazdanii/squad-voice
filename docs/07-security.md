@@ -142,7 +142,7 @@ Privacy indicators:
 
 - While sharing, the share button is red with a LIVE dot. The tray has a "Stop sharing" item, and its tooltip says "Sharing screen".
 - Windows draws a yellow border around the window or monitor being shared. SquadVoice leaves it on.
-- SquadVoice's own windows are excluded from capture.
+- While you share a whole screen, SquadVoice's own windows are excluded from capture by default (the option "Hide SquadVoice from the share" can turn this off). At other times they are not excluded, so screenshots and recordings of SquadVoice work normally.
 - Nothing starts automatically. The chosen source is not saved.
 
 Metadata and host access:

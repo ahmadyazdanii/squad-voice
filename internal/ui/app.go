@@ -138,6 +138,7 @@ type App struct {
 	home     homeState
 	room     roomState
 	settings settingsState
+	capt     captureTracker // capture state of our windows (capture.go)
 	inviteUI inviteState
 	pasteTag struct{ _ int }
 }

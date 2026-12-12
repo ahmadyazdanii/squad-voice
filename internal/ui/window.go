@@ -66,6 +66,7 @@ func (a *App) RunWindow() Result {
 	for {
 		switch e := w.Event().(type) {
 		case app.DestroyEvent:
+			a.capt.forget(uintptr(a.hwnd.Load()))
 			a.shown.Store(false)
 			a.win.Store(nil)
 			a.hwnd.Store(0)
@@ -90,7 +91,7 @@ func (a *App) RunWindow() Result {
 		default:
 			if h, ok := viewHandle(e); ok && h != 0 {
 				a.hwnd.Store(uint64(h))
-				go excludeCapture(h)
+				go a.captureWindow(h)
 				// SetWindowPos sends messages to the window thread, which may be waiting
 				// for this loop to take an event, so it must not run on this goroutine.
 				go a.restoreRect()
