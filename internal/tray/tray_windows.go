@@ -22,6 +22,10 @@ const (
 	wmClose        = 0x0010
 	wmDestroy      = 0x0002
 	wmQueryEnd     = 0x0011
+	wmSettingChg   = 0x001A
+	wmDisplayChg   = 0x007E
+	wmDpiChanged   = 0x02E0
+	mfChecked      = 0x8
 	wmEndSession   = 0x0016
 	wmLButtonUp    = 0x0202
 	wmLButtonDbl   = 0x0203
@@ -160,6 +164,14 @@ type Tray struct {
 	balText  string
 	lastOpen time.Time
 
+	// Icon state, used on the tray thread only (shown is also read under mu).
+	shown      State // state with the debounced Talking, what icon and tooltip show
+	deb        Debounce
+	cache      *iconCache
+	applied    appliedIcon
+	lastModify time.Time
+	timer      *time.Timer
+
 	wmTaskbarCreated uint32
 	wmCommand        uint32
 	proc             uintptr
@@ -252,6 +264,25 @@ func (t *Tray) loop(ready chan<- error) {
 	}
 }
 
+// appliedIcon is what the shell currently shows.
+type appliedIcon struct {
+	ok  bool
+	ic  Icon
+	tip string
+}
+
+// iconHandle returns the HICON for ic at the current size, or the executable's
+// own icon if the picture cannot be built.
+func (t *Tray) iconHandle(ic Icon) uintptr {
+	if t.cache == nil {
+		t.cache = newIconCache(systemIconSize(t.hwnd.Load()))
+	}
+	if h := t.cache.get(ic); h != 0 {
+		return h
+	}
+	return t.icon()
+}
+
 func (t *Tray) icon() uintptr {
 	inst, _, _ := pGetModuleHandle.Call(0)
 	// The executable's icon is resource 1; fall back to the stock icon.
@@ -282,21 +313,93 @@ func copyUTF16(dst []uint16, s string) {
 
 func (t *Tray) addIcon() {
 	t.mu.Lock()
-	tip := Tooltip(t.state)
+	shown := t.shown
 	t.mu.Unlock()
+	ic, tip := IconFor(shown), Tooltip(shown)
 	d := t.data(nifMessage | nifIcon | nifTip)
 	d.CallbackMessage = wmTrayIcon
-	d.Icon = t.icon()
+	d.Icon = t.iconHandle(ic)
 	copyUTF16(d.Tip[:], tip)
 	// The shell can reject the first add while Explorer starts; retry briefly.
 	for i := 0; i < 5; i++ {
 		if r, _, _ := pShellNotifyIcon.Call(nimAdd, uintptr(unsafe.Pointer(&d))); r != 0 {
 			t.added.Store(true)
+			t.applied = appliedIcon{ok: true, ic: ic, tip: tip}
+			t.lastModify = time.Now()
 			return
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	t.added.Store(false)
+	t.applied = appliedIcon{}
+}
+
+// applyUpdate brings the shell in line with the state: it debounces the
+// talking flag, changes icon and tooltip only when they differ from what is
+// shown, and sends at most one NIM_MODIFY per IconRateLimit. Tray thread only.
+func (t *Tray) applyUpdate() {
+	now := time.Now()
+	t.mu.Lock()
+	raw := t.state
+	if !raw.InRoom {
+		t.deb.Reset()
+	}
+	talking, wait := t.deb.Update(now, raw.Talking && raw.InRoom)
+	shown := raw
+	shown.Talking = talking && raw.InRoom
+	t.shown = shown
+	t.mu.Unlock()
+
+	ic, tip := IconFor(shown), Tooltip(shown)
+	if t.added.Load() && (!t.applied.ok || t.applied.ic != ic || t.applied.tip != tip) {
+		if since := now.Sub(t.lastModify); since < IconRateLimit {
+			if w := IconRateLimit - since; wait == 0 || w < wait {
+				wait = w
+			}
+		} else {
+			var flags uint32
+			if !t.applied.ok || t.applied.ic != ic {
+				flags |= nifIcon
+			}
+			if !t.applied.ok || t.applied.tip != tip {
+				flags |= nifTip
+			}
+			h := uintptr(0)
+			if flags&nifIcon != 0 {
+				h = t.iconHandle(ic)
+			}
+			t.modify(flags, func(d *notifyIconData) {
+				d.Icon = h
+				copyUTF16(d.Tip[:], tip)
+			})
+			t.applied = appliedIcon{ok: true, ic: ic, tip: tip}
+			t.lastModify = now
+		}
+	}
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
+	if wait > 0 {
+		hwnd := t.hwnd.Load()
+		t.timer = time.AfterFunc(wait, func() { pPostMessage.Call(hwnd, wmUpdate, 0, 0) })
+	}
+}
+
+// checkDPI rebuilds the icons when the system icon size changed.
+func (t *Tray) checkDPI() {
+	size := systemIconSize(t.hwnd.Load())
+	if t.cache != nil && t.cache.size == size {
+		return
+	}
+	old := t.cache
+	t.cache = newIconCache(size)
+	t.applied.ok = false // force the new picture out
+	t.lastModify = time.Time{}
+	t.applyUpdate()
+	if old != nil {
+		old.destroy()
+	}
 }
 
 func (t *Tray) modify(flags uint32, f func(*notifyIconData)) {
@@ -380,6 +483,9 @@ func (t *Tray) showMenu() {
 			if it.Disabled {
 				fl |= mfGrayed
 			}
+			if it.Checked {
+				fl |= mfChecked
+			}
 			pAppendMenu.Call(menu, fl, uintptr(it.ID), uintptr(unsafe.Pointer(txt)))
 		}
 	}
@@ -418,10 +524,13 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		}
 		return 0
 	case wmUpdate:
-		t.mu.Lock()
-		tip := Tooltip(t.state)
-		t.mu.Unlock()
-		t.modify(nifTip, func(d *notifyIconData) { copyUTF16(d.Tip[:], tip) })
+		t.applyUpdate()
+		return 0
+	case wmDpiChanged, wmDisplayChg, wmSettingChg:
+		t.checkDPI()
+		if uint32(m) == wmSettingChg {
+			break
+		}
 		return 0
 	case wmBalloon:
 		t.mu.Lock()
@@ -440,6 +549,12 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 		if t.added.Swap(false) {
 			d := t.data(0)
 			pShellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
+		}
+		if t.timer != nil {
+			t.timer.Stop()
+		}
+		if t.cache != nil {
+			t.cache.destroy()
 		}
 		pPostQuitMessage.Call(0)
 		return 0

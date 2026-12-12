@@ -239,8 +239,14 @@ func (a *application) onChange() {
 		sched.Restore()
 	}
 	a.tr.SetState(tray.State{
-		InRoom: inRoom, Reconnecting: s.Phase == engine.PhaseReconnecting,
-		Waiting: s.Phase == engine.PhaseWaiting, Muted: s.Muted, Deafened: s.Deafened, People: len(s.Users), Sharing: inRoom && s.MyShare.Active,
+		InRoom: inRoom, Connecting: s.Phase == engine.PhaseConnecting,
+		Reconnecting: s.Phase == engine.PhaseReconnecting,
+		Waiting:      s.Phase == engine.PhaseWaiting, Muted: s.Muted, Deafened: s.Deafened,
+		ServerMuted: inRoom && s.Self.ServerMuted,
+		// Talking changes arrive as engine notifications (coalesced); the tray
+		// debounces them before it touches the icon.
+		Talking: inRoom && s.Talking,
+		People:  len(s.Users), Sharing: inRoom && s.MyShare.Active,
 	})
 
 	hidden := !a.gui.WindowOpen()

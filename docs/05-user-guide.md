@@ -235,3 +235,23 @@ These settings appear under **Settings → Screen → As the host**, when you ho
 - **Who can share**: **Everyone** (default), **Only me**, or **Nobody**. Changing it to **Only me** or **Nobody** ends the shares of other people at once.
 - **Upload limit for video (Mbit/s)**: **Auto** (default, no fixed limit), 3, 6, 10, or 20. This limits the total video your PC sends for all viewers together. With a 10 Mbit/s limit and four viewers, each viewer gets at most 2.5 Mbit/s.
 - **Stop someone's share**: expand the row of the user in the user list. When that user is sharing, a **Stop sharing** button appears. The sharer sees "The host stopped your screen share."
+
+## 5.12 Tray icon
+
+The SquadVoice icon in the notification area shows your state at a glance. The badge sits in the bottom-right corner of the icon. If the icon is hidden, drag it out of the overflow (^) menu of the taskbar. The tooltip names the same state in words. The first item below that applies is the one shown.
+
+| Icon | Meaning |
+| --- | --- |
+| Plain icon | You are not in a room. |
+| Amber ring | Connecting, waiting for the host, or reconnecting. |
+| Red octagon with a crossed microphone | The host muted you for everyone. You cannot unmute yourself. |
+| Red circle with crossed headphones | You are deafened. |
+| Red circle with a crossed microphone | You are muted. |
+| Green frame and green dot | You are talking. Your voice is being sent (voice activation above the threshold, or the push-to-talk key held). |
+| Green dot | You are in a room and not talking. In push-to-talk mode with the key up, this is the normal state, not "muted". |
+
+While you share your screen, a small red dot appears in the top-left corner. It is shown together with the green dot or the green frame. When a mute or deafen badge, or the amber ring, is shown, the red dot is left out, but the tooltip still ends with "Sharing screen".
+
+The talking frame appears after you have talked for about 0.15 s and goes away after about 0.4 s of silence, so the icon does not flicker.
+
+Right-click the icon for the menu. **Mute** and **Deafen** show a checkmark while they are on. **Stop sharing** appears while you share.
