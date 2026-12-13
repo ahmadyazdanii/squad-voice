@@ -14,11 +14,11 @@ import (
 // add the new key in one release, sign with it from the next, and drop the old
 // one later (docs/06-development.md).
 //
-// PLACEHOLDER: no real key is embedded yet. While this list is empty the
-// updater is disabled and the app says so. Insert the public key here, one
-// quoted string per key.
+// The matching private seed lives only in the repository secret
+// SQUADVOICE_UPDATE_KEY and the owner's offline backup. If this list is ever
+// empty the updater is disabled and the app says so.
 var trustedKeysB64 = []string{
-	// "REPLACE-WITH-BASE64-PUBLIC-KEY",
+	"UwmQsyfqpx1hDMRYFg3Er0vPZSZOMlp8KaBRR5EaBSU=", // first release key, 2026-12
 }
 
 // trustedKeys is trustedKeysB64 decoded. Malformed entries are skipped (and
