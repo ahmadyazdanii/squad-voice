@@ -21,7 +21,11 @@ func blob(b []byte) *windows.DataBlob {
 	return &windows.DataBlob{Size: uint32(len(b)), Data: &b[0]}
 }
 
-func protect(plain []byte) ([]byte, error) {
+func protect(plain []byte) ([]byte, error) { return protectWith(entropy, plain) }
+
+func unprotect(data []byte) ([]byte, error) { return unprotectWith(entropy, data) }
+
+func protectWith(entropy, plain []byte) ([]byte, error) {
 	var out windows.DataBlob
 	err := windows.CryptProtectData(blob(plain), nil, blob(entropy), 0, nil, cryptProtectUIForbidden, &out)
 	if err != nil {
@@ -31,7 +35,7 @@ func protect(plain []byte) ([]byte, error) {
 	return append([]byte(nil), unsafe.Slice(out.Data, out.Size)...), nil
 }
 
-func unprotect(data []byte) ([]byte, error) {
+func unprotectWith(entropy, data []byte) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, errors.New("empty file")
 	}
