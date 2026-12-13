@@ -7,7 +7,7 @@ SquadVoice is a voice chat application for friends who play games, with screen s
 | File | Contents |
 |------|----------|
 | [01-architecture.md](01-architecture.md) | Components, packages, dependencies, relay model, threading |
-| [02-protocol.md](02-protocol.md) | Byte-exact wire format of protocol v1, invite code format |
+| [02-protocol.md](02-protocol.md) | Byte-exact wire format of protocol v2 (transport, sealed content, pairwise channels), invite code format |
 | [03-audio-pipeline.md](03-audio-pipeline.md) | Capture and playback chains, gate, jitter buffer, WASAPI behavior |
 | [04-implementation-plan.md](04-implementation-plan.md) | Implementation phases with checkboxes |
 | [05-user-guide.md](05-user-guide.md) | Hosting, joining, approval, hotkeys, connectivity, troubleshooting |

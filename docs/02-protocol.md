@@ -1,4 +1,12 @@
-# 2. Protocol v1 and Invite Code
+# 2. Protocol v2 and Invite Code
+
+This is protocol **version 2**: the transport of version 1 (Noise per hop) with a new layer on top, in which everything a member sends is **sealed end to end** and the forwarder (the host's server part) holds no content key. The design and its reasons are in [11-e2e-and-relay.md](11-e2e-and-relay.md); this chapter is the wire format as implemented in local mode (the host's own PC is the forwarder). Version 1 is **legacy**: a v2 host never talks to a v1 app, and a v2 app never talks to a v1 host (see 2.5.2). Where this chapter says "v1" it names what changed.
+
+Layers:
+
+1. **Transport** (this chapter, 2.2 to 2.9): one Noise session per member to the forwarder. It authenticates the member to the forwarder, hides everything from the network and lets the forwarder do admission, rate limits and routing.
+2. **Content** (2.11 and 2.12): inside the transport payload, each message is a small **routing header** in the clear (to the forwarder only) plus a **sealed blob** with AES-256-GCM under a key only the members hold. The routing header is the additional data of the seal.
+3. **Pairwise channels** (2.12): Noise channels between two members' device keys, carried through the forwarder as opaque datagrams. They carry the join request, the signed member list and the keys.
 
 ## 2.1 General rules
 
@@ -21,7 +29,7 @@
 
 The handshake is performed by the Noise library. No key agreement is hand-written.
 
-Noise prologue: the ASCII string `squadvoice/1`.
+Noise prologue: the ASCII string `squadvoice/2`. Pairwise channels use the prologue `squadvoice/2 pair` followed by the 8-byte room ID, so a channel of one room cannot complete in another.
 
 "Sealed" below means AES-256-GCM encryption as performed inside Noise. Sealed fields carry ciphertext followed by the 16-byte tag.
 
@@ -31,6 +39,7 @@ Noise prologue: the ASCII string `squadvoice/1`.
 |------|------|-----------|-------|
 | `0x01` | Init | client to server | Noise message 1, plus mac1 |
 | `0x02` | Response | server to client | Noise message 2 |
+| `0x03` | Update required | server to client | the answer to an Init of another version (2.5.2) |
 | `0x10` | Data | both | session-encrypted datagram |
 
 Payload message types inside Data are listed in section 2.9.2.
@@ -44,7 +53,7 @@ Client is the Noise initiator. The client pins the host static public key from t
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
 | 0 | 1 | type | `0x01` |
-| 1 | 1 | version | `1` |
+| 1 | 1 | version | `2` |
 | 2 | 146 | Noise message 1 | see 2.4.2 |
 | 148 | 16 | mac1 | see 2.4.3 |
 
@@ -63,8 +72,7 @@ Client is the Noise initiator. The client pins the host static public key from t
 | timestamp | 8 (u64) | Unix time, milliseconds |
 | mode | 1 (u8) | `0` = member, `1` = invite |
 | invite ID | 8 | zeros if mode is member |
-| name length | 1 (u8) | |
-| name | 32 | UTF-8, zero-padded to 32 bytes |
+| reserved | 33 | must be zero. In v1 these bytes were the user name; in v2 the forwarder never learns a name (it is in the signed member list, 2.12) |
 
 ### 2.4.4 mac1
 
@@ -95,6 +103,18 @@ Response payload (5 bytes):
 
 The Response is smaller than the Init, so the handshake does not amplify traffic.
 
+### 2.5.2 Update required (0x03)
+
+A v2 host that receives an Init whose **mac1 is valid** but whose version byte is not `2` answers with one datagram and nothing else:
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0 | 1 | type `0x03` |
+| 1 | 1 | the host's protocol version |
+| 2 | 8 | the first 8 bytes of the Init's ephemeral key (offset 2 of every version's Init), so that only the sender recognises it |
+
+It is 10 bytes, much smaller than the Init, so it cannot amplify. The mac1 construction is the same in every version, so the host decides without any public-key work. A v2 client that receives it (or sees it for its own Init) ends with "update required" and shows that the room runs another version. A datagram without a valid mac1 gets no answer at all.
+
 ## 2.6 PSK selection
 
 The Noise `psk2` pattern uses a 32-byte PSK chosen by the server from the Init:
@@ -102,7 +122,7 @@ The Noise `psk2` pattern uses a 32-byte PSK chosen by the server from the Init:
 | Mode | PSK | Accepted when |
 |------|-----|---------------|
 | invite (1) | the invite's 32-byte secret, found by invite ID | the invite exists, is not expired, has uses left, and is not revoked |
-| member (0) | 32 zero bytes | the client's static public key is a remembered member, was admitted during this server run (Allow once), or is the host key. After a server restart an Allow-once client needs a new invite |
+| member (0) | 32 zero bytes | the client's static public key is a remembered member, is a person **allowed once who has not left** (see 2.9.4), or is the host's own member client. A person allowed once is forgotten when it leaves (Bye `leave`, or not back within the reconnect window); after an update restart of the host, the resume file keeps those who are still present |
 
 Any other case is dropped silently.
 
@@ -185,22 +205,27 @@ The first byte of the decrypted payload is the message type.
 | `0x16` | MusicAudioC2S | client to server |
 | `0x17` | MusicAudioS2C | server to client |
 | `0x18` | MusicNack | both |
-| `0x19` | HostRestarting | S->C |
+| `0x19` | HostRestarting | server to client |
+| `0x1A` | PairC2S | client to server |
+| `0x1B` | PairS2C | server to client |
 
 Types `0x09` to `0x0F` are screen sharing. They were added after v1.1.0, and older peers ignore them. Types `0x10` and `0x11` carry the sound of a share and were added after v1.2.0; older peers ignore them too (the payload type is a different namespace from the datagram type `0x10` of section 2.3). The design is in [08-screen-share.md](08-screen-share.md).
 
 Types `0x12` to `0x18` are the music player, added after share sound; older peers ignore them. The design is in [09-music-player.md](09-music-player.md).
+
+Types `0x1A` and `0x1B` carry the pairwise channels (2.12). In v2 the types that carry content (Voice, VideoC2S/S2C, ShareAudioC2S/S2C, MusicState, MusicInfo, MusicMeta, MusicMetaS2C, MusicAudioC2S/S2C) have a **clear routing header and a sealed blob** (2.11); the layouts below are the v2 ones. The other types (Ping, Pong, Roster, Bye, Status, LinkStats, Caps, ShareState, Watch, ViewerFeedback, SharerFeedback, MusicNack, HostRestarting, PairC2S/S2C) are routing and control data for the forwarder and are not sealed; none of them carries a name or any text.
 
 #### Voice c2s (0x01)
 
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x01` |
+| key epoch | 4 (u32) | the epoch of the key that sealed the blob: the roster epoch (2.12) |
 | seq | 2 (u16) | frame sequence number |
 | flags | 1 | bit 0 = last frame of talkspurt |
-| Opus bytes | N | CBR. At the selected quality, 50, 70 or 100 bytes per 20 ms frame (20, 28 or 40 kbps). While in-band FEC is on, the bitrate is 24, 32 or 40 kbps for Low, Medium or High (60, 80 or 100 bytes). Packet sizes change only when FEC switches on or off |
+| sealed blob | 23 + N | the Opus bytes N (CBR; at the selected quality 50, 70 or 100 bytes per 20 ms frame, 60 to 100 with in-band FEC), sealed (2.11.2) |
 
-Datagram size: 29 + N bytes (129 bytes for a 100-byte Opus packet).
+The clear header (type, key epoch, seq, flags) is the additional data of the seal. Datagram size: 29 + 23 + N bytes (152 bytes for a 100-byte Opus packet; v1 was 129). At 50 packets a second the seal adds about 9 kbit/s of payload per speaking sender.
 
 #### Voice s2c (0x02)
 
@@ -208,11 +233,10 @@ Datagram size: 29 + N bytes (129 bytes for a 100-byte Opus packet).
 |-------|------|-------|
 | message type | 1 | `0x02` |
 | user ID | 1 (u8) | set by the server from the sender's session; not taken from the client |
-| seq | 2 (u16) | |
-| flags | 1 | bit 0 = last frame of talkspurt |
-| Opus bytes | N | |
+| key epoch, seq, flags | 4 + 2 + 1 | as c2s |
+| sealed blob | 23 + N | unchanged by the server |
 
-Datagram size: 30 + N bytes (130 bytes for a 100-byte Opus packet).
+The receiver selects the key by (user ID, key epoch, key ID) and opens the blob with the c2s header (without the user ID) as additional data. A forwarder that changes the user ID selects another member's key, one that changes any other header field breaks the tag; both only make the packet fail to open.
 
 #### Ping c2s (0x03)
 
@@ -257,8 +281,9 @@ Per user entry (repeated `count` times):
 | flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = server-muted, bit 3 = host, bit 4 = sharing the screen, bit 5 = share paused, bit 6 = watching at least one share, bit 7 = that user's share carries sound. Bits 4 to 6 were added with screen sharing and bit 7 with share sound; older clients ignore them |
 | ping | 2 (u16) | milliseconds |
 | loss | 1 (u8) | percent. That user's own connection: the larger of the uplink loss measured by the server and the downlink loss reported by the client (only if Ping state flags bit 2 is set) |
-| name length | 1 (u8) | |
-| name | N | UTF-8 |
+
+
+In v2 an entry holds **no name**: the forwarder does not know names. Entry size 5 bytes. The names, the keys and the flags of the member list come from the host-signed member list (2.12); the forwarder's entry only routes (who is in the room) and carries the flags the forwarder itself owns.
 
 #### Status s2c (0x07)
 
@@ -268,8 +293,9 @@ Sent every **1 s** while the client is waiting, and immediately on change.
 |-------|------|-------|
 | message type | 1 | `0x07` |
 | status | 1 (u8) | `0` waiting, `1` admitted, `2` denied, `3` full, `4` locked |
+| host | 1 (u8) | the user ID of the host's own member client (`0` if unknown). Clients open the pairwise channel to it |
 
-Payload size: 2 bytes.
+Payload size: 3 bytes.
 
 #### LinkStats s2c (0x08)
 
@@ -290,9 +316,9 @@ Sent in either direction, **3 times**.
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x06` |
-| reason | 1 (u8) | `0` leave, `1` kicked, `2` host closed, `3` denied |
+| reason | 1 (u8) | `0` leave, `1` kicked, `2` host closed, `3` denied, `4` restart |
 
-Payload size: 2 bytes. Denied and kicked clients do not reconnect automatically.
+Payload size: 2 bytes. Denied and kicked clients do not reconnect automatically. Reason `4` is a leave for an update restart of the app: the person comes back, so a person allowed once keeps the admission for the reconnect window (a plain leave `0` ends it, 2.9.4).
 
 #### Caps s2c (0x09)
 
@@ -334,64 +360,54 @@ Sent every **1 s** while watching.
 | sharer | 1 (u8) | User ID of the sharer |
 | on | 1 (u8) | `1` watch, `0` stop. Other values are malformed |
 
-Payload size: 3 bytes. A watch expires **3 s** after its last refresh. Watching yourself, or a user who is not sharing, is ignored.
+Payload size: 3 bytes. A watch expires **3 s** after its last refresh. Watching yourself, or a user who is not sharing, is ignored. This message is for the forwarder's **routing** only. The key of the share is handed out over the pairwise channel (WatchRequest and ShareKey, 2.12.3); a forwarder that routes video to someone who did not get the key only wastes bandwidth.
 
 #### VideoC2S (0x0C)
 
-Sent by the sharer. One fragment of one encoded H.264 access unit (Annex B).
+Sent by the sharer. One fragment of one encoded H.264 access unit (Annex B), sealed with the **share key** (2.11.3).
 
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x0C` |
+| key epoch | 4 (u32) | the share epoch of the key that sealed the blob |
 | stream | 1 (u8) | Stream epoch |
 | seq | 2 (u16) | Per-stream packet sequence number. Wraps |
-| frame | 2 (u16) | Per-stream frame number. Wraps |
-| frag | 2 (u16) | Index of this fragment in the frame |
-| frags | 2 (u16) | Fragments in the frame, 1 to 1024. `frag < frags` |
-| flags | 1 | Bit 0: keyframe (set on every fragment of an IDR frame). Bit 1: retransmit (a repair copy) |
-| ts | 4 (u32) | Sharer capture time in ms (mod 2^32). Used for playout and latency statistics |
-| data | 1 to 1100 | Annex-B H.264 bytes |
+| flags | 1 | Bit 1 only: retransmit (a repair copy). It is set by whoever repairs (the forwarder's cache, a sharer's resend) and is **not** part of the additional data of the seal. Other bits are malformed |
+| sealed blob | 23 + 11 + N | see below |
 
-Payload size: 15 + N bytes, N from 1 to 1100.
+Sealed plaintext (11 + N bytes): frame (u16), frag (u16), frags (u16, 1 to 1024, `frag < frags`), flags (bit 0 keyframe), ts (u32, sharer capture time in ms), then N bytes of Annex-B data, N from 1 to 1100. The forwarder sees only stream, seq and the retransmit flag, which is all its NACK cache, pacer and keyframe-request throttling use; it cannot tell a keyframe from a delta frame. The additional data of the seal is: type, key epoch, stream, seq (8 bytes).
+
+Payload size: 9 + 23 + 11 + N bytes, at most 1143, inside the 1175-byte limit of 2.9.1 and the 1200-byte datagram. The video packetizer's fragment size is unchanged (1100 bytes of data).
 
 #### VideoS2C (0x0D)
 
-Sent by the server to each watcher of the share. The same as VideoC2S, with one extra field after the message type.
+Sent by the server to each watcher of the share: the same, with the sharer's user ID after the message type (set by the server from the session, never taken from the client).
 
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x0D` |
-| sharer | 1 (u8) | Set by the server from the session. Never taken from the client |
-| stream through data | as VideoC2S | Same layout as VideoC2S |
+| sharer | 1 (u8) | set by the server |
+| key epoch, stream, seq, flags | 4 + 1 + 2 + 1 | as c2s; the forwarder sets the retransmit flag on repair copies |
+| sealed blob | as c2s | unchanged by the server |
 
-Payload size: 16 + N bytes, N from 1 to 1100. The largest is 1116 bytes, which fits the 1175-byte plaintext limit in section 2.9.1.
+Payload size: at most 1144 bytes.
 
 #### ShareAudioC2S (0x10)
 
-One 20 ms frame of the sound of a share, from the sharer to the server. Stereo Opus, 48 kHz, application AUDIO, constrained VBR at about 96 kbit/s (64 kbit/s while the video rate control is low), in-band FEC on.
+One 20 ms frame of the sound of a share, from the sharer to the server. Stereo Opus, 48 kHz, application AUDIO, constrained VBR at about 96 kbit/s (64 kbit/s while the video rate control is low), in-band FEC on. Sealed with the **share key**.
 
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x10` |
+| key epoch | 4 (u32) | the share epoch of the key |
 | stream | 1 (u8) | The stream epoch of the share, the same as in its ShareState and video. Sound of any other epoch is dropped |
-| seq | 2 (u16) | Counts the frames actually sent. It does not advance while the sender is in DTX, so a pause is not a loss |
-| ts | 4 (u32) | Capture time in ms, on the same clock as the `ts` of the video fragments of the share |
-| flags | 1 | Bit 0: DTX. The last frame before a pause, sent after about 1 s of digital silence. Nothing is sent until sound returns |
-| opus | 1 to 400 | One Opus packet |
+| sealed blob | 23 + 7 + N | |
 
-Payload size: 9 + N bytes, N from 1 to 400. There is no retransmission: a viewer conceals loss with Opus FEC and PLC.
+Sealed plaintext (7 + N bytes): seq (u16, counts the frames actually sent; it does not advance while the sender is in DTX, so a pause is not a loss), ts (u32, capture time in ms on the clock of the video `ts`), flags (bit 0: DTX, the last frame before a pause), then N bytes of Opus, N from 1 to 400. The additional data is type, key epoch, stream. There is no retransmission: a viewer conceals loss with Opus FEC and PLC.
 
 #### ShareAudioS2C (0x11)
 
-Sent by the server to each watcher of the share. The same as ShareAudioC2S, with the sharer after the message type.
-
-| Field | Size | Notes |
-|-------|------|-------|
-| message type | 1 | `0x11` |
-| sharer | 1 (u8) | Set by the server from the session. Never taken from the client |
-| stream through opus | as ShareAudioC2S | Same layout as ShareAudioC2S |
-
-Payload size: 10 + N bytes. The largest is 410 bytes.
+The same, with the sharer after the message type (set by the server). Payload size: 7 + 23 + 7 + N bytes, at most 437.
 
 #### ViewerFeedback c2s (0x0E)
 
@@ -429,7 +445,7 @@ Payload size: 8 + 2n bytes.
 
 #### MusicState c2s (0x12)
 
-Sent by the player every second while music plays, and three times when it stops.
+Sent by the player every second while music plays, and three times when it stops. The application name is user-visible text, so it is sealed (with the **room key**, stream type 4).
 
 | Field | Size | Notes |
 |-------|------|-------|
@@ -437,10 +453,10 @@ Sent by the player every second while music plays, and three times when it stops
 | flags | 1 | bit 0 = active (a stop is a state without it) |
 | epoch | 1 (u8) | stream epoch of this run; audio and track data of any other epoch are dropped |
 | quality | 1 (u8) | `0` low (96 kbit/s), `1` normal (128), `2` high (320). Informative |
-| app name length | 1 | at most 32 |
-| app name | N | UTF-8, sanitized like user names |
+| key epoch | 4 (u32) | the roster epoch of the room key |
+| sealed blob | 23 + N | the app name, N at most 32 bytes |
 
-The server creates the stream from an accepted active state and ends it when no state arrives for 3 s. A refused state (policy, busy, muted, stopped by host) is answered with Caps.
+The additional data is type, `MusicActive`, epoch, quality, key epoch: the same bytes whether the player sent them or the forwarder repeats them in a MusicInfo. The server creates the stream from an accepted active state and ends it when no state arrives for 3 s. A refused state (policy, busy, muted, stopped by host) is answered with Caps.
 
 #### MusicInfo s2c (0x13)
 
@@ -449,43 +465,55 @@ Sent to every admitted user when something changes, every 2 s while music plays,
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x13` |
-| flags | 1 | bit 0 = music plays; otherwise the rest is ignored |
+| flags | 1 | bit 0 = music plays; otherwise nothing more follows |
 | player | 1 (u8) | user ID, set by the server |
 | epoch | 1 | |
 | quality | 1 | as MusicState |
-| app name length, app name | 1 + N | as MusicState |
+| key epoch | 4 (u32) | of the sealed name below |
+| sealed blob | 23 + N | the player's last sealed app name, repeated unchanged by the forwarder |
+
+The forwarder repeats the **last sealed name** it holds, which the player refreshes every second under its newest key. A repeated copy is a replay for a receiver that already opened it, so a receiver keeps the name it opened last for that player and epoch (the "MusicInfo name fallback").
 
 #### MusicMeta c2s (0x14) and MusicMetaS2C (0x15)
 
-The track text and the album art. The S2C form is the same layout with type `0x15`; the server relays it to everyone but the player, after checking the epoch.
+The track text and the album art, sealed with the room key (stream type 3, "track data"). The S2C form has the player's user ID after the type; the server relays it to everyone but the player after checking the epoch.
 
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x14` or `0x15` |
+| key epoch | 4 (u32) | |
 | epoch | 1 | |
 | version | 1 (u8) | counts the tracks of a run; art chunks belong to the text of the same version |
 | kind | 1 | `0` text, `1` art chunk |
+| art chunks | 1 | for text: the number of chunks announced; for a chunk: the count |
+| art index | 1 | for a chunk: its index; for text `0` |
+| sealed blob | 23 + N | |
 
-Kind `0`: title length (1) and title (at most 96 bytes), artist length (1) and artist (at most 64), art chunk count (1), art length (u16, at most 12288; both `0` for no art). Texts are sanitized on parse. Kind `1`: chunk index (1), chunk count (1), data (1 to 1000 bytes). The art is a JPEG of at most 12 KB, 96 x 96; the receiver checks its length and header before showing it.
+Sealed plaintext, kind `0`: title length (1) and title (at most 96 bytes), artist length (1) and artist (at most 64), art length (u16, at most 12288). Kind `1`: the chunk data (1 to 1000 bytes). The art is a JPEG of at most 12 KB, 96 x 96; the receiver checks its length and header before showing it. Texts are sanitized on parse. The additional data is the clear header.
 
 Limits: 2 text messages per second (burst 4) and 30 art chunks per second per player.
 
+The forwarder caches the newest copy of each piece for late joiners. A player seals its repeats with its newest key, so after every new room key (somebody joined or left) it sends all track data again on the next three polls, and the forwarder passes on the first three copies of a new key epoch of each piece at once (not only after the 5 s rate limit). A member who joins during music reads the track within a few seconds.
+
 #### MusicAudioC2S (0x16)
+
+Sealed with the room key (stream type 2). The stream epoch and the sequence number are clear, because the forwarder keeps the repair ring by them.
 
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x16` |
-| epoch | 1 (u8) | |
+| key epoch | 4 (u32) | |
+| epoch | 1 (u8) | stream epoch |
 | seq | 2 (u16) | frames actually sent; does not advance during DTX |
-| timestamp | 4 (u32) | ms since the player started the stream |
-| flags | 1 | bit 0 = DTX: the last frame before a pause of the sound |
-| Opus bytes | N | 1 to 1000, stereo, 20 ms |
+| sealed blob | 23 + 5 + N | |
 
-Payload size: 9 + N bytes, at most 1009. The music limit is larger than the 400 bytes of voice and share sound because a frame at 320 kbit/s is about 800 bytes (constrained VBR; the encoder is given a 1000-byte buffer, so a packet never exceeds it). The largest sealed datagram (S2C) is 1010 + 9 + 16 = 1035 bytes, inside the 1200-byte limit.
+Sealed plaintext (5 + N bytes): timestamp (u32, ms since the player started the stream), flags (bit 0 = DTX: the last frame before a pause of the sound), then N bytes of Opus, N from 1 to 1000, stereo, 20 ms.
+
+Payload size: 8 + 23 + 5 + N bytes, at most 1036. The music limit is larger than the 400 bytes of voice and share sound because a frame at 320 kbit/s is about 800 bytes. The largest S2C datagram is 1037 + 9 + 16 = 1062 bytes, inside the 1200-byte limit. A repair copy has the same sealed blob; the receiver accepts it once (the replay window).
 
 #### MusicAudioS2C (0x17)
 
-As MusicAudioC2S with the player's user ID after the message type (set by the server). Payload size: 10 + N bytes, at most 1010.
+As MusicAudioC2S with the player's user ID after the message type (set by the server). Payload size: 9 + 23 + 5 + N bytes, at most 1037.
 
 #### MusicNack (0x18)
 
@@ -514,7 +542,7 @@ A client keeps reconnecting for `seconds` (clamped to 10 to 180) instead of givi
 - Voice is forwarded to every admitted user except the sender and except deafened users.
 - Voice from a server-muted sender is dropped.
 - Per-user limit: **100 voice packets/s**, with bursts of up to **50 packets** allowed. Packets above the limit are dropped.
-- Voice packets with Opus payload larger than **400 bytes** are dropped.
+- Voice packets whose sealed blob is larger than **423 bytes** (400 bytes of Opus plus the 23-byte seal) or has no content are dropped. The forwarder cannot look inside the blob.
 - The server drops a user after **10 s** without received packets.
 - The client reconnects after **5 s** of silence. Backoff starts at 0.5 s, doubles on each attempt, and is capped at 5 s.
 
@@ -526,7 +554,7 @@ A client keeps reconnecting for `seconds` (clamped to 10 to 180) instead of givi
 - Video from one sharer is limited to **1500 packets/s**, with bursts of up to 600. ViewerFeedback from one user has its own limit of **50/s**. ShareState and Watch use the control limit (10/s, burst 20).
 - The server keeps the last **1024** VideoS2C packets of each stream. A viewer's NACK is answered from this cache, with the retransmit flag set, and only to that viewer. Retransmissions are limited to **300 packets/s per viewer**. A NACK for a packet that is not in the cache is ignored.
 - The server NACKs the sharer for uplink gaps. Each sequence number is NACKed at most twice, and at most 64 are listed in one SharerFeedback.
-- Keyframe requests reach the sharer at most once per second for each stream.
+- Keyframe requests reach the sharer at most once per second for each stream. The forwarder cannot see which fragments are keyframes (the flag is sealed), so it sizes its queues by bytes and by the sequence numbers.
 - Each viewer has its own queue per stream. The queue drains at `clamp(1.25 x the stream's peak input rate over the last second, 600 kbit/s, 7.5 Mbit/s)`. If the host sets an upload limit, all video together stays within it. A queue holds 300 ms of data (never less than 256 KiB, so one keyframe always fits) or 512 packets. On overflow the oldest packets are dropped and a keyframe is requested.
 - Voice never waits behind video queues.
 - Share sound (types `0x10` and `0x11`) is relayed like video, to the watchers of the sharer only and never back to the sharer, but through a priority lane of each viewer queue: it leaves before any queued video and is not held back by the video rate or the upload limit, so it never waits behind a keyframe. It is accepted only while the sharer shares, is not paused, announced sound in its ShareState, and uses the current stream epoch. The limit is **100 packets/s** per sharer with bursts of up to **50**. The lane holds 64 packets; when it is full the oldest go. The server counts sound with the video bytes (the screen share category) in its meter.
@@ -536,25 +564,30 @@ A client keeps reconnecting for `seconds` (clamped to 10 to 180) instead of givi
 
 - Music audio is accepted only from the user who owns the stream now, with the current epoch, and is never sent back to the player. It goes to every admitted user who listens (PingMusic) and is not deafened. One stream per room: another user who tries gets Caps with reason `2`.
 - It uses the priority lane of the pacer like share sound. The limit is **100 packets/s** per player with bursts of **50**. Track data has its own limits (2 text messages/s, 30 art chunks/s) and MusicNack from one listener **20/s**; repairs are limited to **150 frames/s** per listener.
-- The server keeps the last **128** frames, the current track data and the stream state, and nothing after the music ends. The server counts music in its own meter category.
+- The server keeps the last **128** frames, the newest sealed copy of the current track data and the stream state, and nothing after the music ends. It holds no key for any of it. The server counts music in its own meter category.
 - The server NACKs the player for uplink gaps, at most twice per sequence number and 32 numbers per message.
 - The design is in [09-music-player.md](09-music-player.md).
 
-### 2.9.4 Waiting room and safety code
+### 2.9.4 Waiting room, safety code and allow once
 
-- A confirmed invite-mode session waits until the host allows or denies it. While waiting it receives only Pong, Status and Bye, and its voice is dropped.
-- Safety code = Crockford base32 of the first 5 bytes of SHA-256(`"squadvoice sas"` || Noise handshake hash), shown as `XXXX-XXXX` on both sides.
+- A confirmed invite-mode session waits until the host allows or denies it. While waiting it receives only Pong, Status and Bye, may send pairwise messages **to the host only** (this is how it asks to join), and its voice is dropped.
+- **Safety code** = Crockford base32 of the first 5 bytes of SHA-256(`"squadvoice sas2"` || host Ed25519 key || member Ed25519 key || member X25519 key), shown as `XXXX-XXXX` on both sides. It depends on the device keys only, so neither the forwarder nor a network observer can influence it (in v1 it came from the Noise handshake hash).
+- **Allow once** lasts until the person **leaves**: a Bye `leave`, closing the app, or not being back within the reconnect window of 2 minutes after a crash or a lost network. A Bye `restart` (an update restart of the app, or of the host: the resume file keeps those still present) counts as a lost network. After a leave the person needs a new invite and a new approval; in v1 a person could come back until the host restarted.
+- **Allow** (and remember) stores the device in the host's `members.json` with its X25519 key, Ed25519 key and name.
 
 ### 2.9.5 Names
 
+- Names live only in the host-signed member list (2.12.3); the forwarder never sees one. (A v1 Init carried the name; in v2 those bytes are reserved and zero.)
 - Must be valid UTF-8.
 - Control characters, bidi-override characters, and invisible characters are removed.
 - Maximum 32 bytes.
-- Duplicate names receive a ` (2)` suffix.
+- The host gives duplicate names a ` (2)` suffix when it signs the list, so the rule is the same for everybody.
 
 ### 2.9.6 State synchronization
 
-There is no reliable stream. State is resent periodically as full snapshots (Roster at once on a real change, otherwise every 3 s or 5 s; Ping every 1 s; LinkStats every 3 s; Status every 1 s while waiting). Packet loss self-heals, and there is no head-of-line blocking.
+There is no reliable stream. This holds for the pairwise channels too (2.12): every item sent over them (a handshake, the member list, a key, a watch request) is repeated on a decaying schedule (0.3, 0.7, 1.5, 3, 5 s, then every 10 s) and handled idempotently.
+
+In particular: State is resent periodically as full snapshots (Roster at once on a real change, otherwise every 3 s or 5 s; Ping every 1 s; LinkStats every 3 s; Status every 1 s while waiting). Packet loss self-heals, and there is no head-of-line blocking.
 
 Screen sharing state is soft state too. A share (ShareState) is sent every **1 s**, and the server drops it **3 s** after its last refresh. A watch (Watch) is sent every **1 s** and expires **3 s** after its last refresh. Feedback (ViewerFeedback, SharerFeedback) is sent every **500 ms**, and each message replaces the one before. A lost message is repaired by the next one.
 
@@ -563,14 +596,18 @@ Screen sharing state is soft state too. A share (ShareState) is sent every **1 s
 ### 2.10.1 Format
 
 ```
-SQ1-<Crockford base32 of the raw bytes, no padding>
+SQ2-<Crockford base32 of the raw bytes, no padding>
 ```
 
 Raw bytes, in order:
 
 | Field | Size | Notes |
 |-------|------|-------|
-| host static public key | 32 | X25519 |
+| mode | 1 (u8) | `0` = local (the forwarder is the host's own app). `1` is reserved for a relay |
+| forwarder static public key | 32 | X25519; the key the Init is made to and mac1 is made with. In local mode it is the host device key |
+| host Ed25519 public key | 32 | the room authority; the member pins it and accepts member lists signed by it only |
+| host device X25519 public key | 32 | the responder of the member's pairwise channel to the host |
+| room ID | 8 | chosen once by the host, kept across restarts (`room.json`) |
 | secret | 32 | random; used as the invite PSK |
 | count | 1 (u8) | number of candidates, maximum 8 |
 | candidates | variable | see below |
@@ -584,7 +621,11 @@ Candidate:
 | IP address | 4 or 16 | |
 | port | 2 (u16) | big endian |
 
-Derived sizes: an IPv4 candidate is 7 bytes and an IPv6 candidate is 19 bytes. The raw length is 67 + the sum of candidate sizes. The base32 length is ceil(raw bytes x 8 / 5) characters.
+Derived sizes: an IPv4 candidate is 7 bytes and an IPv6 candidate is 19 bytes. The raw length is 139 + the sum of candidate sizes (v1: 67). The base32 length is ceil(raw bytes x 8 / 5) characters.
+
+**Old codes.** A code that starts with `SQ1-` is recognised and refused with a clear message ("That invite is from an older version of SquadVoice. Ask the host to update the app and send you a new invite."); it is not treated as garbage. A v1 app reading an `SQ2-` code says it is invalid.
+
+**Saved rooms** pin the same values (forwarder key, host Ed25519 key, host device key, room ID). A room saved by v1 pins only the forwarder key, which in local mode is the host's device key. The v2 app connects with it and **learns the other two** from the host (2.12.5): no new invite is needed.
 
 ### 2.10.2 Invite ID
 
@@ -599,7 +640,7 @@ Derived sizes: an IPv4 candidate is 7 bytes and an IPv6 candidate is 19 bytes. T
 | Uses | 1 (default) to 15 |
 
 - Invites are single-use by default.
-- Invites exist only in the host's memory. Restarting the host revokes all invites.
+- Invites exist only in the host's memory (and, encrypted, in the update resume file). Restarting the host without an update revokes all invites.
 - The host can list and revoke invites.
 - An invite with uses left is reserved to the client key waiting on it. A use is consumed when the host allows or denies that client.
 
@@ -607,7 +648,7 @@ Derived sizes: an IPv4 candidate is 7 bytes and an IPv6 candidate is 19 bytes. T
 
 - Alphabet: Crockford base32, `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, no padding.
 - Output is uppercase.
-- Parsing ignores letter case, spaces, and dashes after the `SQ1-` prefix.
+- Parsing ignores letter case, spaces, and dashes after the `SQ2-` prefix.
 - A code with a wrong checksum is rejected.
 
 ### 2.10.5 Candidate sources
@@ -624,3 +665,118 @@ Maximum 8 candidates, in this set:
 Loopback and link-local addresses are excluded.
 
 The client sends its Init to all candidates at once. The first valid Response wins.
+
+## 2.11 Content sealing
+
+Every message that carries content has a **clear routing header** and a **sealed blob** (layouts in 2.9.2). The forwarder routes, caches and rate-limits by the header, forwards the blob unchanged and adds only the sender's user ID outside it.
+
+### 2.11.1 Keys
+
+| Key | Owner | Seals | Lifetime |
+|-----|-------|-------|----------|
+| **room sender key** | each member | voice, music audio, track data, music app name | one roster epoch |
+| **share key** | each sharer | share video, share sound | until a watcher leaves (2.12.3) |
+
+Both are 32 random bytes (`SenderKey`: class, epoch u32, key ID u8, secret). A key is named by (sender user ID, class, epoch, key ID). **Keys are never stored on disk and never reused:** every process start, every roster epoch and every share rotation makes a new random key, and the new Sealer starts its packet counter again, so a (key, nonce) pair never repeats. The room key of epoch E has key ID 0; share keys of one share count the key ID up, with the epoch of the roster at that moment.
+
+### 2.11.2 Seal and open
+
+```
+subkey = HKDF-SHA256(secret = key, salt = none,
+                     info = "squadvoice e2e v2 content" || stream(1) || epoch(4 BE) || keyID(1))
+nonce  = stream(1) || 0x00 0x00 0x00 || counter(u64 BE)          (12 bytes)
+sealed = keyID(1) || counter(6 BE) || AES-256-GCM(subkey, nonce, plaintext, AAD = clear header)   (counter starts at 1)
+```
+
+Stream types: `1` voice, `2` music audio, `3` track data, `4` member state (the music app name), `0x11` share video, `0x12` share sound. The sealed blob adds **23 bytes** (key ID, counter, tag). Each stream type has its own subkey and counter, so two kinds of content never share a nonce. A receiver accepts a counter once (a 1024-wide replay window per key and stream, so reordering is fine and a replay is not) and refuses counters above 2^48-1.
+
+The additional data is the routing header exactly as the sender sent it (its client-to-server form, without the sender's user ID and without the forwarder's retransmit flag). A forwarder that changes any header field, or that swaps the sender's user ID (which selects another member's key), makes the packet fail to open; it never produces other content.
+
+### 2.11.3 Who has which key
+
+- A member holds the room key of every other member in the current member list, delivered over the pairwise channel (2.12.3). A new key replaces the old one; the old one stays usable for **5 s** (the keyring grace) so packets in flight still open, then it is wiped.
+- A member is removed from the list: everybody wipes its keys at once, and nobody sends it a new key. Whatever it received before stays readable to it; nothing after.
+- A member who joins gets only the keys made after it joined: every roster epoch makes new keys, so packets captured earlier cannot be opened.
+- The **share key** goes only to the members who are watching (2.12.3). The host, as a member, gets it only when it watches.
+
+### 2.11.4 Not sealed
+
+Ping, Pong, Roster (forwarder), Bye, Status, LinkStats, Caps, ShareState, Watch, the feedback messages, MusicNack, HostRestarting and the pairwise datagrams stay in the transport layer only. They hold no name and no text; they show who is in the room, when somebody speaks, shares or plays music, and sizes and timing.
+
+## 2.12 Pairwise channels, member list and keys
+
+### 2.12.1 Transport of a pairwise message
+
+PairC2S (`0x1A`): type, destination user ID, opaque bytes (1 to 1173). PairS2C (`0x1B`): type, **sender** user ID (set by the forwarder from the session), opaque bytes. The forwarder checks only who may talk to whom: an admitted user to any other admitted user; the host's own member client also to a waiting user (to answer its handshake); a waiting user **to the host only**. It limits each session to 100 pairwise datagrams a second (burst 100) and never parses the opaque part. Everything else is dropped silently.
+
+The opaque part, in the client:
+
+| First byte | Content |
+|------------|---------|
+| `1` | Noise handshake message 1 |
+| `2` | Noise handshake message 2 |
+| `3` | one fragment of a sealed message: msgNo (u16), index (u8), count (u8), up to 1000 bytes |
+| `4` | "hello": the sender lost its channel state, please start a new handshake |
+
+### 2.12.2 Channels
+
+- A joining member opens a Noise **IK** channel to the host's device key (known from the invite or saved room). The host learns the member's X25519 key from the handshake and checks it against the one in the join request.
+- Between two members a Noise **KK** channel; the member with the lower X25519 key initiates. Both keys come from the signed list.
+- Suite `Noise_{IK,KK}_25519_AESGCM_SHA256`, prologue `squadvoice/2 pair` + room ID, empty handshake payloads. After the handshake the two transport keys seal each message with AES-256-GCM and an explicit 64-bit counter (replay window), so lost, duplicated and reordered datagrams are fine. Handshake message 1 is 96 bytes (IK) or 48 bytes (KK), message 2 is 48 bytes. The host answers at most 5 handshake starts per second (burst 8) from one peer, because each costs a public-key operation.
+- A restarted peer sends "hello" or a new handshake; the old channel is replaced once a message opens on the new one.
+
+### 2.12.3 Pairwise messages
+
+Each sealed plaintext is one type byte and a fixed layout; every decoder demands the exact length.
+
+| Type | Name | Direction | Layout |
+|------|------|-----------|--------|
+| `1` | JoinRequest | member to host | X25519(32) Ed25519(32) binding(64) nameLen(1) name. The binding is Ed25519 over `"squadvoice e2e v2 id"` + X25519 key |
+| `2` | RosterUpdate | host to member | the signed member list |
+| `3` | SenderKey | member to member | sender user ID(1) class(1)=1 epoch(4) keyID(1) key(32) |
+| `4` | ShareKey | sharer to watcher | sharer user ID(1) epoch(4) keyID(1) key(32) |
+| `5` | WatchRequest | watcher to sharer | sharer user ID(1) |
+| `6` | WatchStop | watcher to sharer | sharer user ID(1) |
+| `7` | RelayMove | owner to member | reserved for the relay phases |
+| `8` | HostHello | host to member | Ed25519(32) binding(64) room ID(8) |
+| `9` | HelloRequest | member to host | nothing |
+
+The sender user ID inside a key message must be the user ID whose channel it arrived on, so a forwarder that swaps IDs only causes failures. A key is accepted only from a member of the current list, on the channel of the device the list holds under that ID.
+
+**Member list (RosterUpdate).** Signed by the host with its Ed25519 key:
+
+```
+format(1)=1 | room ID(8) | epoch(4 BE) | host X25519(32) | host Ed25519(32) | count(1)
+per member: user ID(1) | X25519(32) | Ed25519(32) | flags(2 BE) | nameLen(1) | name
+signature(64) = Ed25519("squadvoice e2e v2 roster" || everything above)
+```
+
+At most 32 members, strictly ascending user IDs, canonical names. A member accepts a list only if it is signed by the pinned host key, is for this room and has a higher epoch than the last accepted. The host makes a list when a person is admitted, leaves, is removed or renamed, when the forwarder's admitted users and the join requests agree (the user ID of the forwarder must carry the device key of the join request), and when a listed member opens a new channel to the host (it may have restarted). The epoch counter is persisted and only goes up, across restarts and updates.
+
+**Keys on every epoch.** Whenever a list is accepted, every member in it makes a **fresh** room key for that epoch and sends it as SenderKey to every other member (repeated on the decaying schedule until the next change). A member who is not in the new list gets no key. Receivers keep the previous epoch's key for 5 s.
+
+**Watching (share keys).** A member who presses Watch sends the forwarder the routing Watch (above) and sends the sharer a **WatchRequest** over their channel, again every 0.5 s until the key arrived and then every 2 s. The sharer, on a request from a member of the list, records it as a watcher and sends it the current **ShareKey**; it forces a keyframe. The key goes to nobody else, the host included. When a watcher stops (WatchStop, sent three times), is not heard from for 6 s (a lost stop), or leaves the list, the sharer makes a **new** share key (key ID + 1 at the current roster epoch, a new counter), sends it to the remaining watchers and forces a keyframe, so a former watcher cannot open the frames sent after. Replacements are spaced 400 ms apart. A watcher takes a share key only from a sharer it asked, and wipes the key when it stops.
+
+### 2.12.4 Join sequence
+
+1. Noise handshake with the forwarder (Init/Response), the forwarder admits or holds the user (waiting room, invite or remembered).
+2. The member opens the IK channel to the host and sends the **JoinRequest** (repeated until it gets a list). The host shows the person's name and the safety code.
+3. After Allow, the host signs a list with the person in it and sends it to every member; everyone makes a new key for the epoch and sends it to everyone.
+4. The member is *connected* once the forwarder admitted it and its list holds it under its user ID.
+
+### 2.12.5 Saved rooms of v1 (HostHello)
+
+A v1 saved room pins only the host's device key; the member does not know the host's Ed25519 key or the room ID, and the room ID is part of the pairwise prologue. The member therefore opens a **bootstrap channel**: an IK channel with the empty room ID. The host accepts a handshake that fails with its room ID once more with the empty ID, and keeps such a channel apart. On it the host answers **only** a HelloRequest, with a **HostHello**: its Ed25519 key, the binding of that key to its device key, and the room ID. The member checks the binding (`VerifyBinding`) against the pinned device key, and that the channel's peer key is that device key, then pins both, drops the bootstrap channel, opens the real one and saves the room with the new pins. The binding alone proves nothing (anyone can sign one over a public key); it is the Noise channel to the pinned device key that makes it trustworthy, which is the same trust the v1 room had.
+
+## 2.13 Update restart and resume
+
+Keys are **never persisted**. When the app restarts for an update (docs/10-updates.md) every member makes new sender and share keys and opens its channels again. A host's resume file (encrypted, short-lived) carries, besides the forwarder state of v1 (lock, admitted keys, bans, mutes, policies, invites): the **room ID**, the last roster epoch (so the room continues with a higher one), the signed member **registry** and **rules**, and the signing keys of the people allowed once who are still present (they must show the same key when they come back). The member list itself is made again from the people who return. A guest's restart reports a Bye `restart`.
+
+## 2.14 Signed registry and rules (host documents)
+
+In local mode the host only maintains them; the relay phases will hand them to members. Both are signed with the host's Ed25519 key under their own label and carry the room ID and a **version** that only goes up (the counters are persisted in `room.json`, ahead of use, so a crash cannot repeat a version; the signed documents are stored in `registry.sig` and `rules.sig`).
+
+- **Registry** (`"squadvoice e2e v2 registry"`): the remembered members that have a known signing key (at most 64, the newest): X25519, Ed25519, name, and the flag "can join without the owner" (bit 0, on by default; `members.json` stores it inverted as `needsOwner`). A v1 member without a signing key joins the registry the first time it joins with v2.
+- **Rules** (`"squadvoice e2e v2 rules"`): who may share (everyone, only the owner, nobody), who may play music, the video upload limit and the lock.
+
+A new version is signed only when the content changes.

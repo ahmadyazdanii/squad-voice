@@ -1,6 +1,6 @@
 # 11. End-to-end encryption and the private relay (design)
 
-Status: **design, not implemented.** This document is the phase 0 deliverable of the roadmap in section 11.12. Wire layouts here are the intended shape; exact byte offsets are fixed in phase 1 and then moved into [02-protocol.md](02-protocol.md) as protocol v2.
+Status: **design; phases 1 and 2 are implemented** (see "Implemented in phase 2" at the end). This document is the phase 0 deliverable of the roadmap in section 11.12. The wire layouts of what is implemented are in [02-protocol.md](02-protocol.md) (protocol v2); where this design and that chapter differ, the chapter is right and the difference is listed in the note below.
 
 ## 11.1 Goals
 
@@ -204,3 +204,19 @@ Each phase is one pull request with tests; none is merged without the owner's ap
 | 7 | Release `v2.0.0` | Everyone updated |
 
 Decisions taken (owner, 2026-12-13): the relay forwards for everyone (SFU); in local mode a room lives only while the host is connected, and in relay mode the room is always open to remembered members (owner's change, same day); v1 apps cannot join v2 rooms; a beta round before the release; relay builds for Linux only; one owner per relay, others only by invite; remembered v1 members move over without approval; no co-hosts; allow once lasts until the person leaves, with no time limit, in both modes; no independent external review. No relay server exists yet: phases 3 and 4 are tested with a local Linux container, and a VPS is needed only for the real-world test in phase 6.
+
+
+## 11.13 Implemented in phase 2 (local mode)
+
+Phase 2 is done: protocol v2 in local mode, content end to end, `SQ2` invites, watcher-only share keys, update restart and resume, migration of v1 remembered members and saved rooms. The relay (phases 3 to 5) does not exist yet, so the signed registry and rules are only maintained, not used. The wire formats are in [02-protocol.md](02-protocol.md), the threat model in [07-security.md](07-security.md). Deviations from the design above:
+
+- **Share keys use the share class and the sharer's own epoch counter.** A share key (`ClassShare`) is a separate key per sharer, seals video and share sound, and is named by the roster epoch at the moment it was made plus a key ID that counts up with each replacement. It goes only to members who sent a `WatchRequest`; the sharer replaces it when a watcher stops (`WatchStop`, sent three times), has not asked for 6 s (a lost stop), or leaves the member list, at most every 400 ms, and forces a keyframe. A watcher takes a share key only from a sharer it asked, and a new watcher also asks the viewer for a keyframe when the key arrives. Before phase 2's step B the sharer gave the key to everyone on the list and replaced it on every epoch.
+- **Room keys have key ID 0 and a new random key on every epoch**, also when only a name changed or a member restarted (the host starts a new epoch when a listed member opens a new pairwise channel to it, because a restarted member has new keys). No key is stored; a restart never reuses one.
+- **`ByeRestart`.** An update restart says Bye with the reason `restart` (`4`), so an "allow once" admission survives the restart for the reconnect window; a plain `leave` ends it at once. The host's resume file keeps those still present.
+- **MusicInfo name fallback.** The forwarder repeats the player's last sealed application name in every MusicInfo. A receiver that already opened that exact copy cannot open it again (replay protection), so it keeps the name it opened last for that player and stream epoch.
+- **Track data after a join.** The forwarder caches the newest sealed copy of the track data, which a newcomer cannot open. After every new room key the player seals all track data again (three polls in a row), and the forwarder passes on the first three copies of each new key epoch of each piece at once.
+- **Names only in the signed list.** The forwarder's roster carries no names; the Init payload's name field is reserved and zero.
+- **Pairwise datagrams** are limited to 100 a second (burst 100) per session, not the 50 of the first plan, because a join sends a handful of handshakes and keys to every member.
+- **v1 saved rooms.** The member opens a bootstrap channel (Noise IK with an empty room ID, since a v1 room has no room ID), the host answers a `HelloRequest` with a `HostHello` (its Ed25519 key, the binding to its device key, the room ID), the member checks the binding against the pinned device key, pins both, and the room is saved with them. Nothing else is accepted on a bootstrap channel.
+- **Registry and rules** are kept by the host (`hostdocs`): the registry holds remembered members that have a known signing key (the newest 64), a name (`Member` if empty) and the flag "can join without the owner" (on by default, stored inverted in `members.json`); the rules mirror the share and music policies, the video limit and the lock. Versions come from counters in `room.json` that are stored ahead of use, so a crash or a lost file cannot repeat a version; the signed documents are in `registry.sig` and `rules.sig` and travel in the resume file. Guest passes are not made yet.
+- **No UI for the per-member "can join without the owner" switch** yet (it matters only with a relay).

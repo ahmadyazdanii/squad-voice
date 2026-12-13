@@ -6,13 +6,13 @@ SquadVoice uses a star topology with the host as a relay (SFU):
 
 - One user clicks **Host**. That user's process runs a server and a client.
 - The other users join with an invite and connect only to the host.
-- The server forwards Opus packets to the other users. It never mixes or transcodes audio.
+- The server forwards Opus packets to the other users. It never mixes or transcodes audio, and since protocol v2 it cannot read them: every packet is sealed end to end between the members, and the server routes by a small clear header (see 1.9 and [11-e2e-and-relay.md](11-e2e-and-relay.md)).
 - Screen sharing (a secondary feature) is relayed the same way: the host forwards each share to the users watching it. See section 1.8.
 - Admission is controlled by the host: invites, approval, and membership. See [07-security.md](07-security.md).
 
 ## 1.2 Hosting user
 
-The hosting user's client connects to its own server over `127.0.0.1` UDP. There is no special network path. The client authenticates with a fresh random X25519 keypair generated in-process for each run. The server knows this key as the "host key", which is registered in-process at startup. The host key is never written to disk.
+The hosting user's client connects to its own server over `127.0.0.1` UDP. There is no special network path. For its Noise session with the server the client authenticates with a fresh random X25519 keypair generated in-process for each run; the server knows this key as the "host key", registered in-process at startup, and it is never written to disk. The client's *end-to-end* identity is the device identity (X25519 and Ed25519 from `identity.bin`), the same one that invites and saved rooms pin: the host's member client is the room authority that signs the member list. The server part of the app is just a forwarder and holds no content key.
 
 Kick, server-mute, room lock, and member management are direct in-process method calls on the server. They are not wire messages.
 
@@ -23,9 +23,12 @@ Kick, server-mute, room lock, and member management are direct in-process method
 | `cmd/squadvoice` | Main program |
 | `internal/proto` | Wire formats, Noise handshake, transport framing, replay window, safety code |
 | `internal/invite` | Invite code encoding and decoding, invite IDs, invite lifecycle |
-| `internal/identity` | Long-term X25519 identity; DPAPI-protected storage in `identity.bin` |
+| `internal/identity` | Long-term device identity (X25519 and Ed25519); DPAPI-protected storage in `identity.bin` |
+| `internal/e2e` | End-to-end crypto core: signed member list, registry and rules, pairwise Noise channels, sender and share keys, sealing, keyring |
+| `internal/roomstate` | The host's room ID and the counters of epochs and document versions (`room.json`) |
+| `internal/hostdocs` | The host's signed registry of remembered members and room rules |
 | `internal/members` | Remembered members (`members.json`) and approval state |
-| `internal/server` | Relay, waiting room, admission, limits |
+| `internal/server` | Blind forwarder: waiting room, admission, limits, routing by clear headers, caches and repairs of sealed packets |
 | `internal/client` | Client session: connect, reconnect, ping, roster, status, rooms |
 | `internal/nat` | STUN, UPnP, local address discovery |
 | `internal/jitter` | Adaptive jitter buffer |
@@ -75,10 +78,10 @@ Measured on an i7-13620H:
 ## 1.6 Bandwidth
 
 - Voice stream: Opus CBR at the selected voice quality (Low 20 kbps, Medium 28 kbps by default, High 40 kbps), 50 packets/s.
-- Approximate network use per active stream while talking: 43 kbit/s (Low), 51 kbit/s (Medium), 63 kbit/s (High).
+- Approximate network use per active stream while talking: 52 kbit/s (Low), 60 kbit/s (Medium), 72 kbit/s (High). Since protocol v2 every voice packet carries 23 more bytes (the end-to-end seal), which is 9.2 kbit/s more than the 43, 51 and 63 kbit/s of protocol v1.
 - Silent users send only pings.
-- Host upload = active speakers x (users - 1) x per-stream rate (51 kbit/s at Medium).
-- Example: 8 users, 2 speaking, Medium: 2 x 7 x 51 kbit/s = 0.7 Mbit/s.
+- Host upload = active speakers x (users - 1) x per-stream rate (60 kbit/s at Medium).
+- Example: 8 users, 2 speaking, Medium: 2 x 7 x 60 kbit/s = 0.84 Mbit/s.
 - Screen sharing video is separate from voice. The host uploads one copy of a share per viewer. See section 1.8 and [08-screen-share.md](08-screen-share.md) section 8.3.
 
 ## 1.7 Threading and buffers
@@ -108,7 +111,7 @@ SHARER        internal/screen   capture (window or monitor), GPU convert to NV12
               internal/share    sharer state, one per share
    |  VideoC2S, inside the existing session
    v
-HOST          internal/server   relay to watchers only, 1024-packet cache per stream,
+HOST          internal/server   relay of sealed packets to watchers only, 1024-packet cache per stream,
                                 uplink NACKs, one video pacer per viewer
    |  VideoS2C, inside the existing session
    v
@@ -118,18 +121,34 @@ VIEWER        internal/vstream  assembler (reorder, NACK, keyframe chain)
               internal/ui       viewer window
 ```
 
-- Video uses the existing encrypted session. It has no separate keys, ports, or handshake.
+- Video uses the existing encrypted session for the hop and is sealed end to end with the sharer's share key, which only the watchers hold. It has no separate ports or handshake.
 - Voice has its own path through the server and the client, and never waits for video.
 - Quality adapts to loss, round-trip time, and the host upload limit. Lost packets are repaired by NACK, and a keyframe is requested when a picture cannot be repaired.
 - No game or system audio is shared.
 
 The design, the wire messages, and the limits are in [08-screen-share.md](08-screen-share.md). The wire format is in [02-protocol.md](02-protocol.md) section 2.9.
 
-## 1.9 Latency
+## 1.9 End-to-end layer
+
+Two layers, so that the part of the app that forwards packets never holds a key for them (details: [11-e2e-and-relay.md](11-e2e-and-relay.md), wire formats: [02-protocol.md](02-protocol.md)):
+
+```
+member client                    forwarder (internal/server)               member client
+internal/client  --- Noise, per hop --->  routes by a clear header  --- Noise, per hop --->  internal/client
+   seals/opens content with sender keys (internal/e2e)        never holds a content key
+```
+
+- **Transport** (per hop, unchanged from protocol v1): Noise between each member and the forwarder.
+- **Content**: voice, share video and sound, music, track data and names are sealed with AES-256-GCM. A room sender key (one per member and roster epoch) seals voice and music; the sharer's share key seals a share and goes only to its watchers. The clear routing header is the additional data of the seal.
+- **Who is in the room**: the host's member client signs the member list (names, device keys). Members accept lists only from the host key pinned by the invite or saved room, and open Noise channels to each other through the forwarder (`internal/client/pair.go`) to exchange keys.
+- **The host's two roles** are separate: the server part forwards, the member client (with the device identity) is the room authority. They talk over loopback like any other client.
+- **Persisted state of the host**: `room.json` (room ID, epoch and version counters), `members.json`, `registry.sig` and `rules.sig` (signed documents). Keys are never persisted.
+
+## 1.10 Latency
 
 Expected mouth-to-ear latency: about 100-130 ms plus network latency. Noise suppression adds 5 ms (Standard) or 10 ms (AI) of delay; see [03-audio-pipeline.md](03-audio-pipeline.md). Screen sharing has its own delay, which is not part of these figures.
 
-## 1.10 Scope limits
+## 1.11 Scope limits
 
 - Voice, and screen sharing as a secondary feature (section 1.8). There is no text chat.
 - Echo cancellation is not included. Headphones are assumed.
