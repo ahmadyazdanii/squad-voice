@@ -1,0 +1,163 @@
+package e2e
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"errors"
+	"sync"
+)
+
+// LabelGuestPass is the signature domain of a guest pass.
+const LabelGuestPass = "squadvoice e2e v2 guest pass"
+
+// Guest pass sizes.
+const (
+	guestPassBodyLen = 1 + 8 + 8 + 32 + 32
+	// SignedGuestPassLen is the exact length of a signed guest pass.
+	SignedGuestPassLen = guestPassBodyLen + ed25519.SignatureSize
+	// MaxEndedPasses is how many ended pass IDs a PassSet remembers.
+	MaxEndedPasses = 1024
+)
+
+// ErrPassEnded means the pass was ended (its guest left) and is refused.
+var ErrPassEnded = errors.New("e2e: guest pass has ended")
+
+// ErrWrongGuest means the pass was issued for another device.
+var ErrWrongGuest = errors.New("e2e: guest pass is for another identity")
+
+// PassID identifies one guest pass (8 random bytes chosen by the owner).
+type PassID [8]byte
+
+// GuestPass lets a person who was allowed once stay in a relay room while the
+// owner is away (design 11.7.1). It has no expiry: it ends when the guest
+// leaves, which the relay and the members record in a PassSet.
+//
+//	format(1)=1 | room(8) | pass ID(8) | guest X25519(32) | guest Ed25519(32) | signature(64)
+//	signature = Ed25519(owner, "squadvoice e2e v2 guest pass" || everything before it)
+type GuestPass struct {
+	Room  RoomID
+	ID    PassID
+	Guest PublicIdentity
+}
+
+func (p *GuestPass) marshalBody() ([]byte, error) {
+	if !p.Guest.wellFormed() {
+		return nil, ErrMalformed
+	}
+	b := make([]byte, 0, SignedGuestPassLen)
+	b = append(b, 1)
+	b = append(b, p.Room[:]...)
+	b = append(b, p.ID[:]...)
+	b = append(b, p.Guest.X25519[:]...)
+	return append(b, p.Guest.Ed25519...), nil
+}
+
+// Sign returns the signed pass; owner is the room owner's signing key.
+func (p *GuestPass) Sign(owner ed25519.PrivateKey) ([]byte, error) {
+	if len(owner) != ed25519.PrivateKeySize {
+		return nil, errors.New("e2e: bad signing key")
+	}
+	body, err := p.marshalBody()
+	if err != nil {
+		return nil, err
+	}
+	return append(body, ed25519.Sign(owner, signedInput(LabelGuestPass, body))...), nil
+}
+
+func parseGuestPassStructure(b []byte) (*GuestPass, []byte, []byte, error) {
+	if len(b) != SignedGuestPassLen || b[0] != 1 {
+		return nil, nil, nil, ErrMalformed
+	}
+	body, sig := b[:guestPassBodyLen], b[guestPassBodyLen:]
+	p := &GuestPass{}
+	copy(p.Room[:], b[1:9])
+	copy(p.ID[:], b[9:17])
+	copy(p.Guest.X25519[:], b[17:49])
+	p.Guest.Ed25519 = bytes.Clone(b[49:81])
+	if !p.Guest.wellFormed() {
+		return nil, nil, nil, ErrMalformed
+	}
+	return p, body, sig, nil
+}
+
+// VerifyGuestPass decodes a pass and checks that it is for room and signed by
+// the owner's Ed25519 key. Whether it was ended is the PassSet's business, and
+// whether the person presenting it is the guest is MatchesGuest's.
+func VerifyGuestPass(b []byte, room RoomID, owner ed25519.PublicKey) (*GuestPass, error) {
+	p, body, sig, err := parseGuestPassStructure(b)
+	if err != nil {
+		return nil, err
+	}
+	if len(owner) != ed25519.PublicKeySize {
+		return nil, ErrWrongOwner
+	}
+	if p.Room != room {
+		return nil, ErrWrongRoom
+	}
+	if !ed25519.Verify(owner, signedInput(LabelGuestPass, body), sig) {
+		return nil, ErrBadSignature
+	}
+	return p, nil
+}
+
+// MatchesGuest reports whether id (for example the identity proven in the
+// Noise session) is the one the pass was issued to.
+func (p *GuestPass) MatchesGuest(id PublicIdentity) bool { return p.Guest.Equal(id) }
+
+// PassSet remembers ended pass IDs, so an ended pass is refused afterwards. It
+// keeps the newest MaxEndedPasses; beyond that the oldest entry is forgotten
+// (a pass that old is only reusable if 1024 other guests have left since).
+type PassSet struct {
+	mu    sync.Mutex
+	ended map[PassID]struct{}
+	order []PassID // oldest first
+}
+
+// NewPassSet returns an empty set.
+func NewPassSet() *PassSet { return &PassSet{ended: make(map[PassID]struct{})} }
+
+// End records that the pass has ended. Ending twice is harmless.
+func (s *PassSet) End(id PassID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.ended[id]; ok {
+		return
+	}
+	if len(s.order) >= MaxEndedPasses {
+		delete(s.ended, s.order[0])
+		s.order = append(s.order[:0], s.order[1:]...)
+	}
+	s.ended[id] = struct{}{}
+	s.order = append(s.order, id)
+}
+
+// Ended reports whether the pass ID has ended.
+func (s *PassSet) Ended(id PassID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.ended[id]
+	return ok
+}
+
+// Len returns the number of remembered ended passes.
+func (s *PassSet) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.order)
+}
+
+// Admit verifies a presented pass for room and owner, checks that it was issued
+// to guest and has not ended, and returns it.
+func (s *PassSet) Admit(b []byte, room RoomID, owner ed25519.PublicKey, guest PublicIdentity) (*GuestPass, error) {
+	p, err := VerifyGuestPass(b, room, owner)
+	if err != nil {
+		return nil, err
+	}
+	if !p.MatchesGuest(guest) {
+		return nil, ErrWrongGuest
+	}
+	if s.Ended(p.ID) {
+		return nil, ErrPassEnded
+	}
+	return p, nil
+}
