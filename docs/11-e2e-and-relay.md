@@ -12,7 +12,7 @@ Status: **design, not implemented.** This document is the phase 0 deliverable of
 
 6. **A relay room lives without its owner.** In relay mode the room is permanent: remembered members can join it and talk under the room's rules while the owner is away. The owner stays owner and takes over again whenever they connect. In local mode the host must be present, as today.
 
-Non-goals for this version: co-hosts (moderators other than the owner); more than one room per relay; several owners per relay; mixing old (v1) and new clients in one room; hiding who talks when from the forwarder.
+Non-goals: co-hosts (moderators other than the owner; not planned); more than one room per relay; several owners per relay; mixing old (v1) and new clients in one room; hiding who talks when from the forwarder.
 
 ## 11.2 Roles and words
 
@@ -181,7 +181,7 @@ NACK caches, retransmits, pacing, keyframe request throttling, rate limits, serv
 - **Trust in the host for identities:** members trust the host's signed list for who is who (verified once by safety code). A malicious host could add a member, but that member is visible in the list to everyone.
 - **What a member already received** stays readable to that member after removal.
 - **Denial of service by flooding** a link is not prevented.
-- **No moderation while the owner is away.** Remembered members can only be removed by the owner. A member who misbehaves while the owner is away can be muted by each listener for themselves. Co-hosts are a later step.
+- **No moderation while the owner is away.** Remembered members can only be removed by the owner. A member who misbehaves while the owner is away can be muted by each listener for themselves.
 - **Registry withholding:** a malicious relay cannot forge the registry or the rules, but it could keep showing an older (validly signed) version to a member who has never seen the newer one, until that member meets the owner or another member who has it.
 
 ## 11.12 Roadmap
@@ -199,4 +199,4 @@ Each phase is one pull request with tests; none is merged without the owner's ap
 | 6 | Hardening: security review of phases 1 to 4, beta release (`v2.0.0-beta.N`, installed by hand; the updater ignores prereleases), test with friends in local mode, and in relay mode once a server exists | Issues fixed |
 | 7 | Release `v2.0.0` | Everyone updated |
 
-Decisions taken (owner, 2026-12-13): the relay forwards for everyone (SFU); in local mode a room lives only while the host is connected, and in relay mode the room is always open to remembered members (owner's change, same day); v1 apps cannot join v2 rooms; a beta round before the release; relay builds for Linux only; one owner per relay, others only by invite; remembered v1 members move over without approval; co-hosts later; no independent external review. No relay server exists yet: phases 3 and 4 are tested with a local Linux container, and a VPS is needed only for the real-world test in phase 6.
+Decisions taken (owner, 2026-12-13): the relay forwards for everyone (SFU); in local mode a room lives only while the host is connected, and in relay mode the room is always open to remembered members (owner's change, same day); v1 apps cannot join v2 rooms; a beta round before the release; relay builds for Linux only; one owner per relay, others only by invite; remembered v1 members move over without approval; no co-hosts; no independent external review. No relay server exists yet: phases 3 and 4 are tested with a local Linux container, and a VPS is needed only for the real-world test in phase 6.
