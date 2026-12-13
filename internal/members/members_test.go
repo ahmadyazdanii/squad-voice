@@ -153,3 +153,35 @@ func TestV1FileLoadsAndSigningKeyIsKept(t *testing.T) {
 		t.Fatal("bad signing key accepted")
 	}
 }
+
+func TestNeedsOwnerSurvivesRestartAndUpdates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "members.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := [32]byte{1}
+	if err := s.Add(k, "Ann", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s.Get(k); m.NeedsOwner {
+		t.Fatal("a new member needs the owner by default")
+	}
+	if ok, err := s.SetNeedsOwner([32]byte{9}, true); ok || err != nil {
+		t.Fatalf("unknown member: %v %v", ok, err)
+	}
+	if ok, err := s.SetNeedsOwner(k, true); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	// Updating the name or the signing key keeps the switch.
+	if err := s.AddIdentity(k, "Ann B", make([]byte, 32), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s2.Get(k); !m.NeedsOwner || m.Name != "Ann B" {
+		t.Fatalf("%+v", m)
+	}
+}

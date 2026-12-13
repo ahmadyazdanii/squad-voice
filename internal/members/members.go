@@ -32,6 +32,10 @@ type Member struct {
 	// protocol v2. A member remembered by protocol v1 has none (Sign is nil)
 	// until it joins again.
 	Sign []byte
+	// NeedsOwner: this member may not join a relay room while its owner is away
+	// (the registry flag "can join without me" is off). The zero value, on, is
+	// the default, so files written before the switch existed keep working.
+	NeedsOwner bool
 }
 
 type fileEntry struct {
@@ -39,6 +43,9 @@ type fileEntry struct {
 	Name  string    `json:"name"`
 	Added time.Time `json:"added"`
 	Sign  string    `json:"sign,omitempty"`
+	// NeedsOwner is stored inverted to the registry flag so that an entry
+	// without the field means "can join without the owner".
+	NeedsOwner bool `json:"needsOwner,omitempty"`
 }
 
 type fileFormat struct {
@@ -84,7 +91,7 @@ func Open(path string) (*Store, error) {
 		}
 		var k [32]byte
 		copy(k[:], b)
-		m := Member{Key: k, Name: e.Name, Added: e.Added}
+		m := Member{Key: k, Name: e.Name, Added: e.Added, NeedsOwner: e.NeedsOwner}
 		if e.Sign != "" {
 			sb, err := hex.DecodeString(e.Sign)
 			if err != nil || len(sb) != 32 {
@@ -138,7 +145,7 @@ func (s *Store) AddIdentity(key [32]byte, name string, sign []byte, now time.Tim
 		s.mu.Unlock()
 		return ErrFull
 	}
-	nm := Member{Key: key, Name: name, Added: now.UTC(), Sign: append([]byte(nil), sign...)}
+	nm := Member{Key: key, Name: name, Added: now.UTC(), Sign: append([]byte(nil), sign...), NeedsOwner: old.NeedsOwner}
 	if len(sign) == 0 {
 		nm.Sign = old.Sign
 	}
@@ -186,6 +193,34 @@ func (s *Store) Remove(key [32]byte) (bool, error) {
 	return true, nil
 }
 
+// SetNeedsOwner sets whether a remembered member may not join without the owner
+// being there. It reports whether the member exists.
+func (s *Store) SetNeedsOwner(key [32]byte, needs bool) (bool, error) {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	s.mu.Lock()
+	old, ok := s.m[key]
+	if !ok {
+		s.mu.Unlock()
+		return false, nil
+	}
+	nm := old
+	nm.NeedsOwner = needs
+	s.m[key] = nm
+	data, err := s.marshalLocked()
+	s.mu.Unlock()
+	if err == nil {
+		err = s.write(data)
+	}
+	if err != nil {
+		s.mu.Lock()
+		s.m[key] = old
+		s.mu.Unlock()
+		return false, err
+	}
+	return true, nil
+}
+
 // SetWriteHook installs f to run before every disk write (for tests). A
 // non-nil error from f makes the write fail.
 func (s *Store) SetWriteHook(f func() error) {
@@ -219,7 +254,7 @@ func (s *Store) marshalLocked() ([]byte, error) {
 	sort.Slice(list, func(i, j int) bool { return string(list[i].Key[:]) < string(list[j].Key[:]) })
 	f := fileFormat{Version: 1, Members: make([]fileEntry, 0, len(list))}
 	for _, m := range list {
-		fe := fileEntry{Key: hex.EncodeToString(m.Key[:]), Name: m.Name, Added: m.Added}
+		fe := fileEntry{Key: hex.EncodeToString(m.Key[:]), Name: m.Name, Added: m.Added, NeedsOwner: m.NeedsOwner}
 		if len(m.Sign) == 32 {
 			fe.Sign = hex.EncodeToString(m.Sign)
 		}
