@@ -163,6 +163,27 @@ func (m *musicRoom) play(t *testing.T) {
 	time.Sleep(700 * time.Millisecond) // the jitter buffer settles
 }
 
+// waitMusicLevel waits until the music is not ducked and the 523 Hz level at
+// n's output has stayed within want +- tol over two windows in a row, so a
+// measurement right after a state change does not catch the transition.
+func waitMusicLevel(t *testing.T, n *node, want, tol float64) {
+	t.Helper()
+	ok := 0
+	waitFor(t, "music level to settle", func() bool {
+		if n.e.Snapshot().Music.Ducked {
+			ok = 0
+			return false
+		}
+		l, _ := n.fac.r().record(200 * time.Millisecond)
+		if v := tone(l, 523); v > want-tol && v < want+tol {
+			ok++
+		} else {
+			ok = 0
+		}
+		return ok >= 2
+	})
+}
+
 func TestMusicEndToEnd(t *testing.T) {
 	m := newMusicRoom(t)
 	alice, bob, carol, dave := m.alice, m.bob, m.carol, m.dave
@@ -268,19 +289,19 @@ func TestMusicEndToEnd(t *testing.T) {
 	}
 	// With ducking off the music stays at full level under the voice.
 	alice.e.SetMusicDucking(false)
-	time.Sleep(500 * time.Millisecond)
+	waitMusicLevel(t, alice, 0.30, 0.05)
 	l, _ = alice.fac.r().record(500 * time.Millisecond)
 	near(t, "music under voice without ducking", tone(l, 523), 0.30, 0.05)
 	alice.e.SetMusicDucking(true)
 	// It comes back 600 ms after the voice ends.
 	dave.fac.c().setAmp(0)
-	time.Sleep(1700 * time.Millisecond)
+	waitMusicLevel(t, alice, 0.30, 0.05)
 	l, _ = alice.fac.r().record(500 * time.Millisecond)
 	near(t, "music after the voice", tone(l, 523), 0.30, 0.05)
 
 	// Volume and mute are the listener's own, kept per host.
 	alice.e.SetMusicVolume(50)
-	time.Sleep(100 * time.Millisecond)
+	waitMusicLevel(t, alice, 0.15, 0.04)
 	l, _ = alice.fac.r().record(500 * time.Millisecond)
 	near(t, "music at 50%", tone(l, 523), 0.15, 0.04)
 	if v := alice.e.Snapshot().Music; v.Percent != 50 || v.Muted {
