@@ -88,7 +88,7 @@ func (e *Engine) ResumeAfterUpdate(token string) (RestartKind, error) {
 		if json.Unmarshal(raw, &st) != nil {
 			return RestartNone, ErrNoResume
 		}
-		e.setResuming("Updating... restoring the room")
+		e.setResuming("Updating… restoring the room")
 		if err := e.host(&st); err != nil {
 			e.setResuming("")
 			return RestartNone, err
@@ -99,7 +99,7 @@ func (e *Engine) ResumeAfterUpdate(token string) (RestartKind, error) {
 		if json.Unmarshal(raw, &g) != nil {
 			return RestartNone, ErrNoResume
 		}
-		e.setResuming("Updating... rejoining")
+		e.setResuming("Updating… rejoining")
 		if err := e.JoinRoom(g.RoomID); err != nil {
 			e.setResuming("")
 			return RestartNone, err
@@ -115,3 +115,7 @@ func (e *Engine) setResuming(s string) {
 	e.mu.Unlock()
 	e.notify()
 }
+
+// Poke wakes the listeners of Changes, for state outside the engine that the
+// window shows (the updater).
+func (e *Engine) Poke() { e.notify() }

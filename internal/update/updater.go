@@ -59,6 +59,9 @@ type Status struct {
 	LastResult     string // one plain sentence
 	ReleaseURL     string // for Manual
 	Auto           bool
+	// InstallError says why the last attempt to install failed (the update is
+	// still ready and the old version unchanged).
+	InstallError string
 }
 
 // Options configure an Updater. Only Version and ExePath are required.
@@ -161,6 +164,11 @@ func New(opt Options) *Updater {
 
 // Status returns a snapshot.
 func (u *Updater) Status() Status { u.mu.Lock(); defer u.mu.Unlock(); return u.st }
+
+// SetInstallError records (or, with "", clears) why installing failed.
+func (u *Updater) SetInstallError(msg string) {
+	u.set(func(s *Status) { s.InstallError = msg })
+}
 
 // Ready returns the verified update, if there is one.
 func (u *Updater) Ready() (Ready, bool) {

@@ -114,6 +114,8 @@ type Options struct {
 	OnOpenRequest func()
 	// Version is shown at the bottom of the settings screen (default "dev").
 	Version string
+	// Update drives the in-app updater (nil: the app has none, no update UI).
+	Update UpdateControl
 }
 
 // App is the UI state.
@@ -157,6 +159,8 @@ type App struct {
 	music     musicUI
 	viewers   viewerSet
 
+	upd      UpdateControl
+	updUI    updateUI
 	home     homeState
 	room     roomState
 	settings settingsState
@@ -172,6 +176,7 @@ func New(o Options) *App {
 	if a.devices == nil {
 		a.devices = audio.ListDevices
 	}
+	a.upd = o.Update
 	a.version = o.Version
 	if a.version == "" {
 		a.version = "dev"

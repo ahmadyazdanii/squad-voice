@@ -101,7 +101,9 @@ func (a *App) roomHeader(gtx C, snap engine.Snapshot) D {
 				}
 				return a.hostControl(gtx, snap)
 			}),
-			layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &r.set, icSettings, colSub, ctlSize) }),
+			layout.Rigid(func(gtx C) D {
+				return a.withUpdateDot(gtx, ctlSize, a.updateReady(), func(gtx C) D { return a.iconButton(gtx, &r.set, icSettings, colSub, ctlSize) })
+			}),
 		)
 	})
 }

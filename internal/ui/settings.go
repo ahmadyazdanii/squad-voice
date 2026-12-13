@@ -71,6 +71,7 @@ type settingsState struct {
 	nsOff, nsStd, nsAI widget.Clickable
 	agc, sound         widget.Bool
 	tray               widget.Bool
+	updAuto            widget.Bool
 	micTest            widget.Clickable
 	port, pubAddr      widget.Editor
 
@@ -367,7 +368,7 @@ func (a *App) card(title, desc string, body W) W {
 
 func (a *App) generalPage(snap engine.Snapshot, s config.Settings) []W {
 	st := &a.settings
-	return []W{
+	cards := []W{
 		a.card("Data usage", "", func(gtx C) D { return a.dataUsage(gtx, snap) }),
 		a.card("Window", "", a.toggleRow("Keep running in the tray when closed", "Closing the window keeps you in the room. Quit from the tray icon.", &st.tray)),
 		a.card("Sounds", "", a.toggleRow("Notification sounds", "Join, leave, mute and join-request sounds.", &st.sound)),
@@ -377,6 +378,11 @@ func (a *App) generalPage(snap engine.Snapshot, s config.Settings) []W {
 			})
 		},
 	}
+	if a.upd != nil {
+		// The Updates card comes first, then the rest.
+		cards = append([]W{a.card("Updates", "", a.updatesCard(snap))}, cards...)
+	}
+	return cards
 }
 
 // musicPage is the Music tab: the settings of the Music player.
@@ -525,6 +531,7 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 		st.togglesIn = true
 		st.agc.Value, st.sound.Value = s.AutoGain, s.Sounds
 		st.tray.Value = s.KeepInTray
+		st.updAuto.Value = s.AutoUpdate
 		st.shareCursor.Value = s.ShareCursor
 		st.shareHide.Value = s.ShareHideApp
 		st.shareSound.Value = s.ShareAudio
@@ -596,6 +603,13 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 	}
 	if st.sound.Update(gtx) {
 		apply(func(c *config.Settings) { c.Sounds = st.sound.Value })
+	}
+	if st.updAuto.Update(gtx) {
+		on := st.updAuto.Value
+		a.cfg.Update(func(c *config.Settings) { c.AutoUpdate = on })
+		if a.upd != nil {
+			a.upd.SetAuto(on)
+		}
 	}
 	if st.tray.Update(gtx) {
 		apply(func(c *config.Settings) { c.KeepInTray = st.tray.Value })

@@ -157,6 +157,10 @@ type Settings struct {
 	KeepInTray    bool `json:"keepInTray"`
 	TrayHintShown bool `json:"trayHintShown"`
 
+	// AutoUpdate lets the app check GitHub for a new version by itself (every
+	// few hours). Nothing is ever installed without the user choosing it.
+	AutoUpdate bool `json:"autoUpdate"`
+
 	Port       int    `json:"port"`
 	PublicAddr string `json:"publicAddr"` // manual "ip:port", optional
 
@@ -198,7 +202,7 @@ func Default() Settings {
 	return Settings{
 		InputVolume: 1, MasterVolume: 1,
 		GateMode: GateVoice, GateThresholdDB: -45, AutoSensitivity: true, VoiceQuality: QualityMedium,
-		NoiseMode: NoiseAI, AutoGain: true, Sounds: true, KeepInTray: true,
+		NoiseMode: NoiseAI, AutoGain: true, Sounds: true, KeepInTray: true, AutoUpdate: true,
 		Port:         DefaultPort,
 		ShareQuality: ShareAuto, ShareCursor: true, ShareHideApp: true, SharePolicy: PolicyEveryone,
 		MusicQuality: MusicNormal, MusicPolicy: PolicyEveryone, MusicDucking: true,

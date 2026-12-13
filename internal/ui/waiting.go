@@ -20,10 +20,10 @@ func (a *App) layoutWaiting(gtx C, snap engine.Snapshot) D {
 				return layout.Center.Layout(gtx, func(gtx C) D {
 					if snap.Phase == engine.PhaseConnecting || snap.SafetyCode == "" {
 						return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
-							layout.Rigid(func(gtx C) D { return a.label(gtx, "Connecting…", 22, colText, bold, center) }),
+							layout.Rigid(func(gtx C) D { return a.label(gtx, connectingTitle(snap), 22, colText, bold, center) }),
 							layout.Rigid(sp(8).Layout),
 							layout.Rigid(func(gtx C) D {
-								return a.label(gtx, "Reaching the host. This takes a few seconds.", 13.5, colSub, center)
+								return a.label(gtx, connectingText(snap), 13.5, colSub, center)
 							}),
 						)
 					}
@@ -54,4 +54,20 @@ func (a *App) layoutWaiting(gtx C, snap engine.Snapshot) D {
 			}),
 		)
 	})
+}
+
+// connectingTitle is "Connecting...", or the update message while this app
+// comes back after restarting for an update.
+func connectingTitle(snap engine.Snapshot) string {
+	if snap.Resuming != "" {
+		return snap.Resuming
+	}
+	return "Connecting…"
+}
+
+func connectingText(snap engine.Snapshot) string {
+	if snap.Resuming != "" {
+		return "SquadVoice was updated. You are being put back in your room."
+	}
+	return "Reaching the host. This takes a few seconds."
 }
