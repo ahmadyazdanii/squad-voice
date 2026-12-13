@@ -46,7 +46,7 @@ func (m *musicMeta) payloads(dst [][]byte) [][]byte {
 
 // musicState parses and applies a MusicState datagram.
 func (r *reader) musicState(sc *sess, pl []byte, now int64) {
-	m, err := proto.ParseMusicState(pl)
+	m, err := proto.ParseMusicStateWire(pl)
 	if err != nil || sc.state.Load() != stAdmitted || !sc.msl.allowAt(now, musicStateRate, musicStateBurst) {
 		return
 	}
@@ -58,11 +58,11 @@ func (r *reader) musicAudio(sc *sess, pl []byte, now int64) {
 	if sc.state.Load() != stAdmitted || !sc.musl.allowAt(now, audioRate, audioBurst) {
 		return
 	}
-	h, opus, err := proto.ParseMusicAudioC2S(pl)
+	w, err := proto.ParseMusicAudioWireC2S(pl)
 	if err != nil {
 		return
 	}
-	r.s.relayMusicAudio(sc, h, opus, now)
+	r.s.relayMusicAudio(sc, w, now)
 }
 
 // musicMeta relays the track text or a chunk of the picture.
@@ -71,13 +71,13 @@ func (r *reader) musicMeta(sc *sess, pl []byte, now int64) {
 		return
 	}
 	lim, rate, burst := &sc.mml, musicMetaRate, musicMetaBurst
-	if len(pl) > 3 && pl[3] == proto.MetaArt {
+	if len(pl) > proto.MusicMetaWireC2SHeaderLen && pl[7] == proto.MetaArt {
 		lim, rate, burst = &sc.mal, musicArtRate, musicArtBurst
 	}
 	if !lim.allowAt(now, rate, burst) {
 		return
 	}
-	m, err := proto.ParseMusicMeta(pl)
+	m, err := proto.ParseMusicMetaWireC2S(pl)
 	if err != nil {
 		return
 	}
@@ -100,15 +100,15 @@ func (r *reader) musicNack(sc *sess, pl []byte, now int64) {
 // relayMusicAudio checks a frame against the stream of the player, remembers it
 // for repairs, and queues it in the priority lane for every listener. Frames of
 // anybody but the player, or of another epoch, are dropped.
-func (s *Server) relayMusicAudio(sc *sess, h proto.MusicAudioHeader, opus []byte, now int64) {
+func (s *Server) relayMusicAudio(sc *sess, w proto.MusicAudioWire, now int64) {
 	s.mh.mu.Lock()
 	cur := s.mh.cur
-	if cur == nil || cur.owner != sc || cur.epoch != h.Epoch || !cur.live(now) || !cur.track(h.Seq, now) {
+	if cur == nil || cur.owner != sc || cur.epoch != w.Epoch || !cur.live(now) || !cur.track(w.Seq, now) {
 		s.mh.mu.Unlock()
 		return
 	}
-	p := proto.AppendMusicAudioS2C(make([]byte, 0, proto.MusicAudioS2CHeaderLen+len(opus)), sc.uid, h, opus)
-	cur.put(h.Seq, p)
+	p := proto.AppendMusicAudioWireS2C(make([]byte, 0, proto.MusicAudioWireS2CHeaderLen+len(w.Sealed)), sc.uid, w)
+	cur.put(w.Seq, p)
 	cur.inBytes += len(p)
 	cur.rollRate(now)
 	cur.rollLoss(now)
@@ -165,7 +165,7 @@ func (s *Server) serveMusicNack(listener *sess, n proto.MusicNack, now int64) {
 
 // relayMusicMeta caches a piece of track data of the player's stream and sends
 // it to everyone but the player.
-func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMeta, now int64) {
+func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMetaWire, now int64) {
 	s.mh.mu.Lock()
 	cur := s.mh.cur
 	if cur == nil || cur.owner != sc || cur.epoch != m.Epoch || !cur.live(now) {
@@ -173,7 +173,7 @@ func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMeta, now int64) {
 		return
 	}
 	c := &cur.meta
-	p := proto.AppendMusicMetaS2C(make([]byte, 0, 4+2+proto.MaxMusicTitle+proto.MaxMusicArtist+8+len(m.Data)), m)
+	p := proto.AppendMusicMetaWireS2C(make([]byte, 0, proto.MusicMetaWireS2CHeaderLen+len(m.Sealed)), sc.uid, m)
 	var again [][]byte // what goes to everyone
 	fresh := false     // new data (not a repeat): the server repeats it once itself
 	switch m.Kind {
@@ -185,7 +185,10 @@ func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMeta, now int64) {
 		if c.have && c.epoch == m.Epoch && c.ver == m.Version {
 			// The player repeats the track data as soft state. A repeat
 			// tells nothing new to the server, but listeners may have lost
-			// the text on the way here: send it on, rarely.
+			// the text on the way here: send it on, rarely. The repeat is
+			// sealed with the player's newest key, which a member who joined
+			// since the first one can open, so it replaces the cached copy.
+			c.text = p
 			if now-c.sentText < int64(musicMetaRearm) {
 				s.mh.mu.Unlock()
 				return
@@ -203,7 +206,9 @@ func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMeta, now int64) {
 		}
 		if c.art[m.ArtIdx] != nil {
 			// A repeat of a chunk we have: a listener may lack one. Send all
-			// that is cached, rarely.
+			// that is cached, rarely. The repeat replaces the cached copy (see
+			// the text above).
+			c.art[m.ArtIdx] = p
 			if now-c.sentAll < int64(musicMetaRearm) {
 				s.mh.mu.Unlock()
 				return

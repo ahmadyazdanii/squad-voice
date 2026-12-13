@@ -3,6 +3,7 @@
 package server
 
 import (
+	"crypto/ed25519"
 	"log/slog"
 	"net/netip"
 	"time"
@@ -46,6 +47,11 @@ type Timings struct {
 	// uplink looks (default 3s).
 	LinkStatsInterval time.Duration
 	Tick              time.Duration // maintenance period, default 100ms
+	// ReconnectWindow is how long a person admitted "allow once" can come back
+	// after the connection dropped (or after a leave for an update restart)
+	// without a new invite (default 2m, the clients' reconnect window). A leave
+	// ends the admission at once.
+	ReconnectWindow time.Duration
 }
 
 func (t *Timings) fill() {
@@ -63,6 +69,7 @@ func (t *Timings) fill() {
 	def(&t.StatusInterval, time.Second)
 	def(&t.LinkStatsInterval, 3*time.Second)
 	def(&t.Tick, 100*time.Millisecond)
+	def(&t.ReconnectWindow, 2*time.Minute)
 }
 
 // NATConfig controls address discovery. It is ignored when Config.Candidates
@@ -79,6 +86,13 @@ type NATConfig struct {
 type Config struct {
 	// Identity is the host's long-term key pair; clients pin its public half.
 	Identity proto.Keypair
+	// HostSign is the Ed25519 key of the room authority (the host's device
+	// signing key) and Room the room ID; invites pin both. HostDevice is the
+	// X25519 key of the host's device (default: Identity, which is the same key
+	// in local mode).
+	HostSign   ed25519.PublicKey
+	HostDevice [32]byte
+	Room       [8]byte
 	// HostClientKey is the public key of the hosting user's in-process client.
 	HostClientKey [32]byte
 	// Members is the remembered-members store (nil: in memory only).
@@ -120,4 +134,10 @@ type Config struct {
 	// Meter, if set, counts the bytes the server sends and receives on the
 	// network (loopback excluded).
 	Meter *udpsock.Meter
+
+	// Tap, if set, sees every payload the forwarder reads (client to server) or
+	// writes (server to client) after the transport layer, that is everything
+	// the forwarder can see. It is a test hook: tests use it to check what a
+	// forwarder cannot read. It must not block.
+	Tap func(toServer bool, uid uint8, payload []byte)
 }

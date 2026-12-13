@@ -104,6 +104,9 @@ func (s *Server) expire(now time.Time) {
 				s.removeLocked(sc)
 			}
 		case nowNs-sc.lastRecv.Load() > int64(s.tm.SilenceTimeout):
+			if sc.state.Load() == stAdmitted && !s.isHostKey(sc.key) {
+				s.departed[sc.key] = now
+			}
 			s.removeLocked(sc)
 			changed = true
 		case sc.state.Load() == stWaiting && nowNs-sc.waitSince > int64(s.tm.WaitingTimeout):
@@ -113,6 +116,14 @@ func (s *Server) expire(now time.Time) {
 	for _, sc := range timedOut {
 		s.removeLocked(sc)
 		changed = true
+	}
+	// An "allow once" admission lapses when the person has been gone for the
+	// reconnect window (a reconnect clears the entry, see admitLocked).
+	for key, t := range s.departed {
+		if now.Sub(t) >= s.tm.ReconnectWindow {
+			delete(s.departed, key)
+			delete(s.admittedRun, key)
+		}
 	}
 	s.mu.Unlock()
 	for _, sc := range timedOut {
@@ -159,7 +170,7 @@ func (s *Server) buildRoster(rs *rosterState) {
 		}
 		rs.entries = append(rs.entries, proto.RosterEntry{
 			ID: sc.uid, Flags: f, Ping: uint16(min(sc.rttMs.Load(), 65535)),
-			Loss: uint8(sc.linkLoss(now)), Name: sc.name,
+			Loss: uint8(sc.linkLoss(now)),
 		})
 	}
 	s.addRosterFlags(room, rs.entries, now.UnixNano())
@@ -185,6 +196,7 @@ func (s *Server) sendRoster(rs *rosterState) {
 	body := append([]byte(nil), rs.full...)
 	body[1], body[2], body[3], body[4] = byte(rev>>24), byte(rev>>16), byte(rev>>8), byte(rev)
 	for _, sc := range *s.room.Load() {
+		s.sendStatus(sc, proto.StatusAdmitted) // repeats the host's user ID, which can change when the host reconnects
 		s.sendPayload(sc, body)
 		s.sendCaps(sc) // right after the roster: a lost Caps is repaired by the next roster
 	}

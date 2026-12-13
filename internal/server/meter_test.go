@@ -4,13 +4,11 @@ import (
 	"math"
 	"net"
 	"net/netip"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"squadvoice/internal/client"
 	"squadvoice/internal/codec"
-	"squadvoice/internal/members"
 	"squadvoice/internal/udpsock"
 )
 
@@ -68,30 +66,19 @@ func echoWorks(ip netip.Addr) bool {
 
 // The meter counts what really goes on the wire: payload plus 28 bytes of
 // IPv4 and UDP headers, for the client and the server alike. 50 voice packets
-// of 100 Opus bytes are 129-byte datagrams, 157 bytes each on the wire.
+// of 100 Opus bytes are 156-byte datagrams (the Opus bytes plus 27 bytes of seal and routing header), 184 bytes each on the wire.
 func TestMeterCountsWireBytesExactly(t *testing.T) {
 	lan := lanIPv4(t)
 	sm, cm := &udpsock.Meter{}, &udpsock.Meter{}
-	ident, key := kp(t), kp(t)
-	mem, err := members.Open(filepath.Join(t.TempDir(), "members.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mem.Add(key.Public, "m", time.Now())
-	srv, err := Start(Config{
-		Identity: ident, HostClientKey: kp(t).Public, Members: mem, Meter: sm,
-		Listen4: netip.AddrPortFrom(lan, 0).String(), DisableIPv6: true, Candidates: []netip.AddrPort{}, Timings: srvTimings(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(srv.Stop)
+	key := kp(t)
+	h := newHost(t, hostOpts{listen: netip.AddrPortFrom(lan, 0).String(), meter: sm})
+	h.mem.Add(key.Public, "m", time.Now())
 	tm := cliTimings()
 	tm.PingInterval = time.Minute // keep the measured window free of pings
 	tm.SilenceTimeout = time.Minute
 	guest := client.New(client.Config{Key: key, Name: "G", Timings: tm, Bind4: netip.AddrPortFrom(lan, 0).String(), Meter: cm})
 	t.Cleanup(guest.Close)
-	if err := guest.ConnectRoom(client.Room{HostKey: ident.Public, Candidates: []netip.AddrPort{srv.Addr()}}); err != nil {
+	if err := guest.ConnectRoom(h.room()); err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, guest, client.StateConnected)
@@ -107,15 +94,15 @@ func TestMeterCountsWireBytesExactly(t *testing.T) {
 		}
 	}
 	upAfter, _ := cm.Totals()
-	if got := upAfter - upBefore; got != n*157 {
-		t.Fatalf("client counted %d bytes for %d voice packets, want %d", got, n, n*157)
+	if got := upAfter - upBefore; got != n*184 {
+		t.Fatalf("client counted %d bytes for %d voice packets, want %d", got, n, n*184)
 	}
 	eventually(t, 10*time.Second, "server counts the same bytes", func() bool {
 		_, d := sm.Totals()
-		return d-srvDownBefore >= n*157
+		return d-srvDownBefore >= n*184
 	})
 	// Handshake and pings were counted too, and loopback never is.
-	if up, down := cm.Totals(); up < 164+n*157 || down == 0 {
+	if up, down := cm.Totals(); up < 164+n*184 || down == 0 {
 		t.Fatalf("client totals %d/%d", up, down)
 	}
 	if up, _ := sm.Totals(); up == 0 {
@@ -129,7 +116,7 @@ func TestMeterIgnoresLoopbackPeers(t *testing.T) {
 	h := newHost(t, hostOpts{meter: sm})
 	p := newPeer(t, "A")
 	h.mem.Add(p.key.Public, "m", time.Now())
-	if err := p.ConnectDirect(h.ident.Public, h.addr()); err != nil {
+	if err := p.ConnectRoom(h.room()); err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, p, client.StateConnected)
@@ -144,20 +131,14 @@ func TestMeterIgnoresLoopbackPeers(t *testing.T) {
 func TestMeterWireRatePerLevel(t *testing.T) {
 	lan := lanIPv4(t)
 	sm, cm := &udpsock.Meter{}, &udpsock.Meter{}
-	ident, key := kp(t), kp(t)
-	mem, _ := members.Open(filepath.Join(t.TempDir(), "members.json"))
-	mem.Add(key.Public, "m", time.Now())
-	srv, err := Start(Config{Identity: ident, HostClientKey: kp(t).Public, Members: mem, Meter: sm,
-		Listen4: netip.AddrPortFrom(lan, 0).String(), DisableIPv6: true, Candidates: []netip.AddrPort{}, Timings: srvTimings()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(srv.Stop)
+	key := kp(t)
+	h := newHost(t, hostOpts{listen: netip.AddrPortFrom(lan, 0).String(), meter: sm})
+	h.mem.Add(key.Public, "m", time.Now())
 	tm := cliTimings()
 	tm.PingInterval, tm.SilenceTimeout = time.Minute, time.Minute
 	g := client.New(client.Config{Key: key, Name: "G", Timings: tm, Bind4: netip.AddrPortFrom(lan, 0).String(), Meter: cm})
 	t.Cleanup(g.Close)
-	if err := g.ConnectRoom(client.Room{HostKey: ident.Public, Candidates: []netip.AddrPort{srv.Addr()}}); err != nil {
+	if err := g.ConnectRoom(h.room()); err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, g, client.StateConnected)

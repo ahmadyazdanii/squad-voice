@@ -3,6 +3,7 @@ package client
 import (
 	"net/netip"
 
+	"squadvoice/internal/e2e"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/udpsock"
 )
@@ -62,18 +63,49 @@ func (s *Session) SendMusicState(st proto.MusicState) error {
 	if err != nil {
 		return err
 	}
-	var b [5 + proto.MaxMusicApp]byte
-	return l.sendPayload(proto.AppendMusicState(b[:0], st))
+	m := s.mp.Load()
+	if m == nil {
+		return ErrNotConnected
+	}
+	app := proto.SanitizeText(st.App, proto.MaxMusicApp)
+	quality := min(st.Quality, proto.MusicHigh)
+	epoch, sealed, err := m.sealRoom(e2e.StreamState, func(ep uint32) []byte { return aadMusicApp(ep, st.Epoch, quality) }, []byte(app))
+	if err != nil {
+		return err
+	}
+	var b [proto.MusicStateWireLen + proto.SealedOverhead + proto.MaxMusicApp]byte
+	return l.sendPayload(proto.AppendMusicStateWire(b[:0], proto.MusicStateWire{
+		Flags: st.Flags & proto.MusicActive, Epoch: st.Epoch, Quality: quality, KeyEpoch: epoch, Sealed: sealed,
+	}))
 }
 
 // SendMusicMeta sends the track text or a chunk of the album art.
-func (s *Session) SendMusicMeta(m proto.MusicMeta) error {
+func (s *Session) SendMusicMeta(meta proto.MusicMeta) error {
 	l, err := s.linkOrErr()
 	if err != nil {
 		return err
 	}
-	var b [4 + 2 + proto.MaxMusicTitle + proto.MaxMusicArtist + 3 + proto.MusicArtChunk]byte
-	return l.sendMusic(proto.AppendMusicMeta(b[:0], m))
+	m := s.mp.Load()
+	if m == nil {
+		return ErrNotConnected
+	}
+	inner := proto.AppendMetaInner(nil, meta)
+	w := proto.MusicMetaWire{Epoch: meta.Epoch, Version: meta.Version, Kind: meta.Kind}
+	if meta.Kind == proto.MetaText {
+		w.ArtChunks = meta.ArtChunks
+	} else {
+		w.ArtChunks, w.ArtIdx = meta.ArtChunks, meta.ArtIdx
+	}
+	epoch, sealed, err := m.sealRoom(e2e.StreamTrackData, func(ep uint32) []byte {
+		w.KeyEpoch = ep
+		return aadMeta(w)
+	}, inner)
+	if err != nil {
+		return err
+	}
+	w.KeyEpoch, w.Sealed = epoch, sealed
+	var b [proto.MusicMetaWireC2SHeaderLen + proto.SealedOverhead + proto.MusicArtChunk]byte
+	return l.sendMusic(proto.AppendMusicMetaWireC2S(b[:0], w))
 }
 
 // SendMusicNack asks the server for music frames the link lost.
@@ -97,7 +129,21 @@ func (s *Session) SendMusicAudioPayload(pl []byte) error {
 	if len(pl) < proto.MusicAudioC2SHeaderLen+1 || len(pl) > proto.MusicAudioC2SHeaderLen+proto.MaxMusicAudio {
 		return ErrTooLarge
 	}
-	return l.sendMusic(pl)
+	h, opus, err := proto.ParseMusicAudioC2S(pl)
+	if err != nil {
+		return err
+	}
+	m := s.mp.Load()
+	if m == nil {
+		return ErrNotConnected
+	}
+	epoch, sealed, err := m.sealRoom(e2e.StreamMusic, func(ep uint32) []byte { return aadMusicAudio(ep, h.Epoch, h.Seq) },
+		proto.AppendMusicAudioInner(make([]byte, 0, proto.MusicAudioInnerLen+len(opus)), h, opus))
+	if err != nil {
+		return err
+	}
+	var b [proto.MusicAudioWireC2SHeaderLen + proto.SealedOverhead + proto.MusicAudioInnerLen + proto.MaxMusicAudio]byte
+	return l.sendMusic(proto.AppendMusicAudioWireC2S(b[:0], proto.MusicAudioWire{KeyEpoch: epoch, Epoch: h.Epoch, Seq: h.Seq, Sealed: sealed}))
 }
 
 // countMusicIn counts a received music datagram of n bytes from the server.

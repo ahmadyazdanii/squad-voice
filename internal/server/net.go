@@ -66,6 +66,17 @@ func (r *reader) handle(d []byte, from netip.AddrPort) {
 func (r *reader) init(d []byte, from netip.AddrPort) {
 	s := r.s
 	if !proto.CheckInitMAC1(&s.mac1, d) {
+		// An app of another protocol version that knows this host's key (its mac1
+		// is valid) is told to update, with one datagram far smaller than its
+		// Init. Anything else gets no answer at all.
+		if proto.CheckOtherVersionInit(&s.mac1, d) && s.lim.allow(from.Addr(), time.Now()) {
+			var b [proto.UpdateRequiredLen]byte
+			if out := proto.AppendUpdateRequired(b[:0], d); len(out) == proto.UpdateRequiredLen {
+				if _, err := r.conn.WriteToUDPAddrPort(out, from); err == nil {
+					s.meter.Sent(from.Addr(), len(out))
+				}
+			}
+		}
 		return
 	}
 	if !s.lim.allow(from.Addr(), time.Now()) {
@@ -110,6 +121,9 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	if len(pl) == 0 {
 		return
 	}
+	if t := s.cfg.Tap; t != nil {
+		t(true, sc.uid, pl)
+	}
 	// Voice, video and viewer feedback have their own buckets; everything
 	// else shares the control bucket.
 	if t := pl[0]; !ownBucket(t) &&
@@ -133,6 +147,8 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 		r.shareAudio(sc, pl, now)
 	case proto.MsgViewerFeedback:
 		r.viewerFeedback(sc, pl, now)
+	case proto.MsgPairC2S:
+		r.pair(sc, pl, now)
 	case proto.MsgMusicState:
 		r.musicState(sc, pl, now)
 	case proto.MsgMusicAudioC2S:
@@ -145,8 +161,8 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 		r.s.meter.MusicReceived(from.Addr(), len(d))
 		r.musicNack(sc, pl, now)
 	case proto.MsgBye:
-		if _, err := proto.ParseBye(pl); err == nil {
-			s.leave(sc)
+		if reason, err := proto.ParseBye(pl); err == nil {
+			s.leave(sc, reason)
 		}
 	}
 }
@@ -155,20 +171,24 @@ func (r *reader) voice(sc *sess, pl []byte, now int64) {
 	if sc.state.Load() != stAdmitted || sc.srvMuted.Load() {
 		return
 	}
-	seq, flags, opus, err := proto.ParseVoiceC2S(pl)
-	if err != nil || len(opus) == 0 || len(opus) > proto.MaxOpus {
+	v, err := proto.ParseVoiceC2S(pl)
+	if err != nil {
 		return
 	}
-	sc.upJit.observe(seq, flags&1 != 0, now)
+	sc.upJit.observe(v.Seq, v.Flags&1 != 0, now)
 	if !sc.vl.allow(now) {
 		return
 	}
-	r.out = proto.AppendVoiceS2C(r.out[:0], sc.uid, seq, flags, opus)
+	r.out = proto.AppendVoiceS2C(r.out[:0], sc.uid, v)
+	tap := r.s.cfg.Tap
 	for _, rc := range *r.s.room.Load() {
 		if rc == sc || rc.deaf.Load() {
 			continue
 		}
 		ep := rc.loc.Load()
+		if tap != nil {
+			tap(false, rc.uid, r.out)
+		}
 		dg, err := rc.ps.AppendData(r.dg[:0], r.out)
 		if err != nil {
 			continue
@@ -212,7 +232,7 @@ func (r *reader) ping(sc *sess, pl []byte) {
 func ownBucket(t byte) bool {
 	switch t {
 	case proto.MsgVoiceC2S, proto.MsgVideoC2S, proto.MsgShareAudioC2S, proto.MsgViewerFeedback,
-		proto.MsgMusicAudioC2S, proto.MsgMusicMeta, proto.MsgMusicNack, proto.MsgMusicState:
+		proto.MsgMusicAudioC2S, proto.MsgMusicMeta, proto.MsgMusicNack, proto.MsgMusicState, proto.MsgPairC2S:
 		return true
 	}
 	return false

@@ -44,7 +44,7 @@ func TestSTUNOverServerSocket(t *testing.T) {
 	}()
 	mem, _ := members.Open("")
 	srv, err := Start(Config{
-		Identity: kp(t), Members: mem, Listen4: "127.0.0.1:0", DisableIPv6: true, Timings: srvTimings(),
+		Identity: kp(t), HostSign: bytes32(1), Members: mem, Listen4: "127.0.0.1:0", DisableIPv6: true, Timings: srvTimings(),
 		NAT: NATConfig{DisableUPnP: true, STUNServers: []string{fake.LocalAddr().String()}},
 	})
 	if err != nil {

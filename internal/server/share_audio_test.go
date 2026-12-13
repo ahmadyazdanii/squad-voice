@@ -3,13 +3,11 @@ package server
 import (
 	"bytes"
 	"net/netip"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"squadvoice/internal/client"
-	"squadvoice/internal/members"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/udpsock"
 )
@@ -20,14 +18,14 @@ func shareMsgAudio(epoch uint8) []byte {
 }
 
 func (c *sclient) sendAudio(epoch uint8, seq uint16, flags uint8, opus []byte) {
-	c.send(proto.AppendShareAudioC2S(nil, proto.ShareAudioHeader{Stream: epoch, Seq: seq, TS: uint32(seq) * 20, Flags: flags}, opus))
+	c.send(appendShareAudioC2S(proto.ShareAudioHeader{Stream: epoch, Seq: seq, TS: uint32(seq) * 20, Flags: flags}, opus))
 }
 
 // audioSeqs returns the sequence numbers of the ShareAudioS2C payloads received.
 func (c *sclient) audioSeqs() []uint16 {
 	var out []uint16
 	for _, p := range c.find(proto.MsgShareAudioS2C, nil) {
-		if _, h, _, err := proto.ParseShareAudioS2C(p); err == nil {
+		if _, h, _, err := parseShareAudioS2C(p); err == nil {
 			out = append(out, h.Seq)
 		}
 	}
@@ -66,7 +64,7 @@ func TestShareAudioRelayedOnlyToWatchers(t *testing.T) {
 		t.Fatalf("order %v", got)
 	}
 	for _, p := range b.find(proto.MsgShareAudioS2C, nil) {
-		sharer, hd, opus, err := proto.ParseShareAudioS2C(p)
+		sharer, hd, opus, err := parseShareAudioS2C(p)
 		if err != nil || sharer != a.uid || hd.Stream != 9 || hd.TS != uint32(hd.Seq)*20 ||
 			!bytes.Equal(opus, opusOf(hd.Seq, 200+int(hd.Seq))) || (hd.Seq == 5) != hd.DTX() {
 			t.Fatalf("relayed %d %+v %v", sharer, hd, err)
@@ -94,8 +92,8 @@ func TestShareAudioDropRules(t *testing.T) {
 	eventually(t, 10*time.Second, "good packet", func() bool { return slices.Equal(w.audioSeqs(), []uint16{5}) })
 
 	// A malformed packet (empty Opus, oversized) is dropped as well.
-	a.send(proto.AppendShareAudioC2S(nil, proto.ShareAudioHeader{Stream: 7, Seq: 6}, nil))
-	a.send(proto.AppendShareAudioC2S(nil, proto.ShareAudioHeader{Stream: 7, Seq: 7}, make([]byte, proto.MaxShareAudio+1)))
+	a.send(appendShareAudioC2S(proto.ShareAudioHeader{Stream: 7, Seq: 6}, nil))
+	a.send(appendShareAudioC2S(proto.ShareAudioHeader{Stream: 7, Seq: 7}, make([]byte, proto.MaxShareAudio+1)))
 	settle()
 	if n := len(w.audioSeqs()); n != 1 {
 		t.Fatalf("malformed packets relayed: %v", w.audioSeqs())
@@ -329,26 +327,17 @@ func TestShareStateLengthStaysNine(t *testing.T) {
 func TestShareAudioCountsAsShareTrafficInTheMeter(t *testing.T) {
 	lan := lanIPv4(t)
 	sm := &udpsock.Meter{}
-	ident := kp(t)
-	mem, err := members.Open(filepath.Join(t.TempDir(), "members.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	k1, k2 := kp(t), kp(t)
-	mem.Add(k1.Public, "sharer", time.Now())
-	mem.Add(k2.Public, "viewer", time.Now())
-	srv, err := Start(Config{Identity: ident, HostClientKey: kp(t).Public, Members: mem, Meter: sm,
-		Listen4: netip.AddrPortFrom(lan, 0).String(), DisableIPv6: true, Candidates: []netip.AddrPort{}, Timings: srvTimings()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(srv.Stop)
+	h := newHost(t, hostOpts{listen: netip.AddrPortFrom(lan, 0).String(), meter: sm})
+	h.mem.Add(k1.Public, "sharer", time.Now())
+	h.mem.Add(k2.Public, "viewer", time.Now())
+	srv := h.srv
 	tm := cliTimings()
 	tm.PingInterval, tm.SilenceTimeout = time.Minute, time.Minute
 	mk := func(k proto.Keypair, name string) *client.Session {
 		c := client.New(client.Config{Key: k, Name: name, Timings: tm, Bind4: netip.AddrPortFrom(lan, 0).String()})
 		t.Cleanup(c.Close)
-		if err := c.ConnectRoom(client.Room{HostKey: ident.Public, Candidates: []netip.AddrPort{srv.Addr()}}); err != nil {
+		if err := c.ConnectRoom(h.room()); err != nil {
 			t.Fatal(err)
 		}
 		waitState(t, c, client.StateConnected)
@@ -360,7 +349,7 @@ func TestShareAudioCountsAsShareTrafficInTheMeter(t *testing.T) {
 		for _, u := range sharer.Roster() {
 			if u.Name == "sharer" {
 				sid = u.ID
-				return len(sharer.Roster()) == 2
+				return len(sharer.Roster()) == 3
 			}
 		}
 		return false
@@ -371,7 +360,7 @@ func TestShareAudioCountsAsShareTrafficInTheMeter(t *testing.T) {
 		_ = sharer.SendShareState(st)
 		_ = viewer.SendWatch(sid, true)
 		for _, u := range srv.Users() {
-			if u.Watching && u.Name != "" {
+			if u.Watching {
 				return true
 			}
 		}
@@ -386,9 +375,9 @@ func TestShareAudioCountsAsShareTrafficInTheMeter(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	// In: 9 + 200 payload, 25 for the datagram header and tag, 28 for IP and UDP.
-	const wireIn = (proto.ShareAudioC2SHeaderLen + 200) + 25 + 28
+	const wireIn = (proto.ShareAudioWireC2SHeaderLen + proto.SealedOverhead + proto.ShareAudioInnerLen + 200) + 25 + 28
 	// Out: 10 + 200, likewise.
-	const wireOut = (proto.ShareAudioS2CHeaderLen + 200) + 25 + 28
+	const wireOut = (proto.ShareAudioWireS2CHeaderLen + proto.SealedOverhead + proto.ShareAudioInnerLen + 200) + 25 + 28
 	eventually(t, 10*time.Second, "server counts the sound as share traffic", func() bool {
 		vu, vd := sm.VideoTotals()
 		return vd-vd0 >= n*wireIn && vu-vu0 >= n*wireOut

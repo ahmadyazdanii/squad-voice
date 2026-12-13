@@ -27,11 +27,11 @@ func (r *reader) video(sc *sess, pl []byte, now int64) {
 	if sc.state.Load() != stAdmitted || !sc.vidl.allowAt(now, videoRate, videoBurst) {
 		return
 	}
-	h, data, err := proto.ParseVideoC2S(pl)
+	w, err := proto.ParseVideoWireC2S(pl)
 	if err != nil {
 		return
 	}
-	r.s.relayVideo(sc, h, data, now)
+	r.s.relayVideo(sc, w, now)
 }
 
 // viewerFeedback handles a viewer's loss report, keyframe request and NACKs.
@@ -49,17 +49,17 @@ func (r *reader) viewerFeedback(sc *sess, pl []byte, now int64) {
 
 // relayVideo checks a fragment against the sharer's stream, remembers it for
 // repairs, and queues it for every current watcher (never the sharer itself).
-func (s *Server) relayVideo(sc *sess, h proto.VideoHeader, data []byte, now int64) {
+func (s *Server) relayVideo(sc *sess, w proto.VideoWire, now int64) {
 	var targets [MaxUsers]*sess
 	n := 0
 	s.sh.mu.Lock()
 	st := sc.sh
-	if st == nil || st.epoch != h.Stream || !st.live(now) || !st.track(h.Seq, now) {
+	if st == nil || st.epoch != w.Stream || !st.live(now) || !st.track(w.Seq, now) {
 		s.sh.mu.Unlock()
 		return
 	}
-	p := proto.AppendVideoS2C(make([]byte, 0, proto.VideoS2CHeaderLen+len(data)), sc.uid, h, data)
-	st.put(h.Seq, p)
+	p := proto.AppendVideoWireS2C(make([]byte, 0, proto.VideoWireS2CHeaderLen+len(w.Sealed)), sc.uid, w)
+	st.put(w.Seq, p)
 	st.inBytes += len(p)
 	st.rollRate(now)
 	st.addPeak(now, len(p))
@@ -118,7 +118,7 @@ func (s *Server) viewerFeedback(viewer *sess, f proto.ViewerFeedback, now int64)
 			break
 		}
 		cp := append([]byte(nil), p...)
-		cp[proto.VideoS2CFlagsOffset] |= proto.VideoRetransmit
+		cp[proto.VideoWireS2CFlagsOffset] |= proto.VideoRetransmit
 		repairs[nr] = cp
 		nr++
 	}
@@ -136,11 +136,11 @@ func (r *reader) shareAudio(sc *sess, pl []byte, now int64) {
 	if sc.state.Load() != stAdmitted || !sc.audl.allowAt(now, audioRate, audioBurst) {
 		return
 	}
-	h, opus, err := proto.ParseShareAudioC2S(pl)
+	w, err := proto.ParseShareAudioWireC2S(pl)
 	if err != nil {
 		return
 	}
-	r.s.relayShareAudio(sc, h, opus, now)
+	r.s.relayShareAudio(sc, w, now)
 }
 
 // relayShareAudio checks a sound frame against the sharer's stream and queues
@@ -148,12 +148,12 @@ func (r *reader) shareAudio(sc *sess, pl []byte, now int64) {
 // when the sharer does not share, the share is paused or did not announce
 // sound, or the stream epoch is not the current one. Nothing is remembered:
 // sound is not repaired.
-func (s *Server) relayShareAudio(sc *sess, h proto.ShareAudioHeader, opus []byte, now int64) {
+func (s *Server) relayShareAudio(sc *sess, aw proto.ShareAudioWire, now int64) {
 	var targets [MaxUsers]*sess
 	n := 0
 	s.sh.mu.Lock()
 	st := sc.sh
-	if st == nil || !st.live(now) || !st.audio || st.paused || st.epoch != h.Stream {
+	if st == nil || !st.live(now) || !st.audio || st.paused || st.epoch != aw.Stream {
 		s.sh.mu.Unlock()
 		return
 	}
@@ -167,7 +167,7 @@ func (s *Server) relayShareAudio(sc *sess, h proto.ShareAudioHeader, opus []byte
 	if n == 0 {
 		return
 	}
-	p := proto.AppendShareAudioS2C(make([]byte, 0, proto.ShareAudioS2CHeaderLen+len(opus)), sc.uid, h, opus)
+	p := proto.AppendShareAudioWireS2C(make([]byte, 0, proto.ShareAudioWireS2CHeaderLen+len(aw.Sealed)), sc.uid, aw)
 	for _, v := range targets[:n] {
 		s.vp.enqueueAudio(v, st, p)
 	}

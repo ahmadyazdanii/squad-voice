@@ -1,6 +1,10 @@
 package server
 
 import (
+	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"net/netip"
 	"path/filepath"
 	"sync"
@@ -9,6 +13,7 @@ import (
 	"time"
 
 	"squadvoice/internal/client"
+	"squadvoice/internal/e2e"
 	"squadvoice/internal/invite"
 	"squadvoice/internal/members"
 	"squadvoice/internal/proto"
@@ -46,10 +51,17 @@ type host struct {
 	t        testing.TB
 	srv      *Server
 	ident    proto.Keypair
+	sign     ed25519.PrivateKey
+	epochs   *client.MemEpochs
+	roomID   e2e.RoomID
 	hostKey  proto.Keypair
 	mem      *members.Store
 	memPath  string
 	cli      *client.Session
+	hostUID  atomic.Uint32
+	tapFn    func(toServer bool, uid uint8, p []byte)
+	pairMu   sync.Mutex
+	pairTo   map[[2]uint8]int // PairS2C payloads the forwarder sent: [receiver, sender]
 	voiceMu  sync.Mutex
 	voiceGot map[uint8]int
 }
@@ -60,12 +72,13 @@ type hostOpts struct {
 	listen  string
 	meter   *udpsock.Meter
 	tm      func(*Timings) // adjusts the server's test timings
+	tap     func(toServer bool, uid uint8, p []byte)
 }
 
 // newHost starts a server on 127.0.0.1 and the hosting user's own client.
 func newHost(t testing.TB, o hostOpts) *host {
 	t.Helper()
-	h := &host{t: t, hostKey: kp(t), voiceGot: map[uint8]int{}}
+	h := &host{t: t, hostKey: kp(t), voiceGot: map[uint8]int{}, pairTo: map[[2]uint8]int{}}
 	if o.memPath == "" {
 		o.memPath = filepath.Join(t.TempDir(), "members.json")
 	}
@@ -77,6 +90,10 @@ func newHost(t testing.TB, o hostOpts) *host {
 		ident = *o.ident
 	}
 	h.ident = ident
+	_, h.sign, _ = ed25519.GenerateKey(rand.Reader)
+	h.epochs = &client.MemEpochs{}
+	room := e2e.RoomID{1, 2, 3, 4, 5, 6, 7, 8}
+	h.roomID = room
 	mem, err := members.Open(o.memPath)
 	if err != nil {
 		t.Fatal(err)
@@ -92,8 +109,24 @@ func newHost(t testing.TB, o hostOpts) *host {
 	if o.tm != nil {
 		o.tm(&tm)
 	}
+	h.tapFn = func(toServer bool, uid uint8, p []byte) {
+		if !toServer && len(p) > 1 && p[0] == proto.MsgVoiceS2C && uid != 0 && uid == uint8(h.hostUID.Load()) {
+			h.voiceMu.Lock()
+			h.voiceGot[p[1]]++
+			h.voiceMu.Unlock()
+		}
+		if !toServer && len(p) > 1 && p[0] == proto.MsgPairS2C {
+			h.pairMu.Lock()
+			h.pairTo[[2]uint8{uid, p[1]}]++
+			h.pairMu.Unlock()
+		}
+		if o.tap != nil {
+			o.tap(toServer, uid, p)
+		}
+	}
 	h.srv, err = Start(Config{
-		Identity: ident, HostClientKey: h.hostKey.Public, Members: mem,
+		Tap:      h.tapFn,
+		Identity: ident, HostSign: h.sign.Public().(ed25519.PublicKey), Room: room, HostClientKey: h.hostKey.Public, Members: mem,
 		Listen4: listen, DisableIPv6: true, Candidates: []netip.AddrPort{}, Timings: tm, Meter: o.meter,
 	})
 	if err != nil {
@@ -105,18 +138,15 @@ func newHost(t testing.TB, o hostOpts) *host {
 	h.srv.netMu.Unlock()
 	t.Cleanup(h.srv.Stop)
 	h.cli = client.New(client.Config{
-		Key: h.hostKey, Name: "Host", Timings: cliTimings(),
-		OnVoice: func(u uint8, _ uint16, _ byte, _ []byte) {
-			h.voiceMu.Lock()
-			h.voiceGot[u]++
-			h.voiceMu.Unlock()
-		},
+		Key: h.hostKey, E2EKey: &ident, Sign: h.sign, Name: "Host", Timings: cliTimings(),
+		Host: &client.HostConfig{Room: room, Epochs: h.epochs, KeyOf: h.srv.UserKey},
 	})
 	if err := h.cli.ConnectDirect(ident.Public, addr); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.cli.Close)
 	waitState(t, h.cli, client.StateConnected)
+	h.hostUID.Store(uint32(h.cli.Status().UserID))
 	return h
 }
 
@@ -236,3 +266,37 @@ func retarget(t testing.TB, code string, to netip.AddrPort) string {
 }
 
 func invOpts() invite.Options { return invite.Options{} }
+
+// room is the saved room a guest rejoins this host with (it carries the pins a
+// v2 invite would have given it).
+func (h *host) room() client.Room {
+	r := client.Room{HostKey: h.ident.Public, Candidates: []netip.AddrPort{h.addr()}, HostDevice: h.ident.Public, RoomID: h.roomID}
+	copy(r.HostSign[:], h.sign.Public().(ed25519.PublicKey))
+	return r
+}
+
+// bytes32 is a non-zero 32 byte key for tests that need a host signing key but
+// never use it.
+func bytes32(b byte) []byte {
+	k := make([]byte, 32)
+	for i := range k {
+		k[i] = b + byte(i)
+	}
+	return k
+}
+
+// srvLoss is the loss shown for uid in the forwarder's own view.
+func srvLoss(h *host, uid uint8) int {
+	for _, u := range h.srv.Users() {
+		if u.ID == uid {
+			return u.LossPct
+		}
+	}
+	return -1
+}
+
+func macOf(key [32]byte, data []byte) []byte {
+	m := hmac.New(sha256.New, key[:])
+	m.Write(data)
+	return m.Sum(nil)
+}

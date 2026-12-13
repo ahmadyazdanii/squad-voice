@@ -51,7 +51,7 @@ func newForwardRig(t testing.TB, count int) *forwardRig {
 	}
 	opus := make([]byte, 100)
 	for i := 0; i < count; i++ {
-		dg, err := a.ps.AppendData(nil, proto.AppendVoiceC2S(nil, uint16(i), 0, opus))
+		dg, err := a.ps.AppendData(nil, appendVoiceC2S(uint16(i), 0, opus))
 		if err != nil {
 			t.Fatal(err)
 		}

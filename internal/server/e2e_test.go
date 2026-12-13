@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/ed25519"
 	"net/netip"
 	"sort"
 	"strings"
@@ -33,9 +34,15 @@ func TestAdmissionAndVoice(t *testing.T) {
 	}
 	waitState(t, a, client.StateWaiting)
 	pend := waitPending(t, h, 1)
-	if pend[0].Name != "Alice" || pend[0].SafetyCode != a.SafetyCode() || len(a.SafetyCode()) != 9 ||
-		pend[0].Fingerprint != proto.Fingerprint(a.key.Public) || pend[0].DuplicateName {
-		t.Fatalf("pending info %+v vs sas %q", pend[0], a.SafetyCode())
+	// The forwarder knows the key but not the name; the name and the safety
+	// code come to the host in the join request, over the pairwise channel.
+	if pend[0].Name != "" || pend[0].SafetyCode != "" || pend[0].Fingerprint != proto.Fingerprint(a.key.Public) {
+		t.Fatalf("pending info %+v", pend[0])
+	}
+	eventually(t, 10*time.Second, "join request at the host", func() bool { return len(h.cli.Joins()) == 1 })
+	j := h.cli.Joins()[0]
+	if j.Name != "Alice" || j.SafetyCode != a.SafetyCode() || len(a.SafetyCode()) != 9 || j.Identity.X25519 != a.key.Public {
+		t.Fatalf("join %+v vs sas %q", j, a.SafetyCode())
 	}
 	// A waiting client is not in the roster, and cannot send or hear voice.
 	if len(h.srv.Users()) != 1 || len(a.Roster()) != 0 {
@@ -196,7 +203,7 @@ func TestRememberAndRejoinByRoom(t *testing.T) {
 		t.Fatal("not remembered")
 	}
 	ms := h.srv.Members()
-	if len(ms) != 1 || ms[0].Name != "Alice" || !ms[0].Online {
+	if len(ms) != 1 || !ms[0].Online {
 		t.Fatal(ms)
 	}
 	rl := rooms.List()
@@ -245,8 +252,8 @@ func TestAllowOnceSurvivesReconnectButNotRestart(t *testing.T) {
 	key := kp(t)
 	a := newPeerKey(t, "Al", key)
 	h.join(t, a, false)
-	room := client.Room{HostKey: h.ident.Public, Candidates: []netip.AddrPort{h.addr()}}
-	a.Close()
+	room := h.room()
+	a.CloseWithoutBye() // a network loss: the admission stays for the reconnect window
 	eventually(t, 10*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
 	b := newPeerKey(t, "Al", key)
 	b.ConnectRoom(room)
@@ -254,13 +261,13 @@ func TestAllowOnceSurvivesReconnectButNotRestart(t *testing.T) {
 	if h.mem.Has(key.Public) {
 		t.Fatal("allow-once was remembered")
 	}
-	b.Close()
+	b.CloseWithoutBye()
 
 	// after a restart an allow-once device needs a new invite
 	h.srv.Stop()
 	addr := h.addr()
 	mem, _ := members.Open(h.memPath)
-	srv2, err := Start(Config{Identity: h.ident, HostClientKey: h.hostKey.Public, Members: mem,
+	srv2, err := Start(Config{Identity: h.ident, HostSign: h.sign.Public().(ed25519.PublicKey), Room: h.roomID, HostClientKey: h.hostKey.Public, Members: mem, Tap: h.tapFn,
 		Listen4: addr.String(), DisableIPv6: true, Candidates: []netip.AddrPort{addr}, Timings: srvTimings()})
 	if err != nil {
 		t.Fatal(err)
@@ -277,7 +284,7 @@ func TestLockKickBan(t *testing.T) {
 	key := kp(t)
 	a := newPeerKey(t, "Al", key)
 	h.join(t, a, false)
-	room := client.Room{HostKey: h.ident.Public, Candidates: []netip.AddrPort{h.addr()}}
+	room := h.room()
 
 	h.srv.SetLocked(true)
 	if !h.srv.Locked() {
@@ -291,7 +298,7 @@ func TestLockKickBan(t *testing.T) {
 		t.Fatal("locked room queued a stranger")
 	}
 	// an already admitted device may reconnect
-	a.Close()
+	a.CloseWithoutBye()
 	eventually(t, 10*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
 	a2 := newPeerKey(t, "Al", key)
 	a2.ConnectRoom(room)
@@ -352,16 +359,15 @@ func TestDuplicateNames(t *testing.T) {
 	a.ConnectInvite(h.invite(t, invite.Options{}))
 	b.ConnectInvite(h.invite(t, invite.Options{}))
 	pend := waitPending(t, h, 2)
-	if !pend[0].DuplicateName || !pend[1].DuplicateName {
-		t.Fatal("duplicate flag missing", pend)
-	}
+	eventually(t, 10*time.Second, "join requests", func() bool { return len(h.cli.Joins()) == 2 })
 	for _, p := range pend {
 		h.srv.Allow(p.ID, false)
 	}
 	c.ConnectInvite(h.invite(t, invite.Options{}))
 	pend = waitPending(t, h, 1)
-	if !pend[0].DuplicateName || pend[0].Name != "Sam" {
-		t.Fatal(pend)
+	eventually(t, 10*time.Second, "join request", func() bool { return len(h.cli.Joins()) == 1 })
+	if j := h.cli.Joins()[0]; j.Name != "Sam" {
+		t.Fatal(j) // the control character is gone
 	}
 	h.srv.Allow(pend[0].ID, false)
 	eventually(t, 10*time.Second, "names", func() bool { return len(h.cli.Roster()) == 4 })
@@ -426,7 +432,7 @@ func TestReconnectAfterServerRestart(t *testing.T) {
 	h.srv.Abort() // crash: no Bye
 	eventually(t, 10*time.Second, "a reconnecting", func() bool { return a.State() == client.StateReconnecting })
 	mem, _ := members.Open(h.memPath)
-	srv2, err := Start(Config{Identity: h.ident, HostClientKey: h.hostKey.Public, Members: mem,
+	srv2, err := Start(Config{Identity: h.ident, HostSign: h.sign.Public().(ed25519.PublicKey), Room: h.roomID, HostClientKey: h.hostKey.Public, Members: mem, Tap: h.tapFn,
 		Listen4: addr.String(), DisableIPv6: true, Candidates: []netip.AddrPort{addr}, Timings: srvTimings()})
 	if err != nil {
 		t.Fatal(err)
@@ -457,11 +463,54 @@ func TestWaitingClientReconnectsWithInvite(t *testing.T) {
 	// a new server with the same identity but fresh state: the old invite is
 	// gone with the restart, so the waiting client keeps retrying and ends
 	mem, _ := members.Open("")
-	srv2, err := Start(Config{Identity: h.ident, HostClientKey: h.hostKey.Public, Members: mem,
+	srv2, err := Start(Config{Identity: h.ident, HostSign: h.sign.Public().(ed25519.PublicKey), Room: h.roomID, HostClientKey: h.hostKey.Public, Members: mem, Tap: h.tapFn,
 		Listen4: addr.String(), DisableIPv6: true, Candidates: []netip.AddrPort{addr}, Timings: srvTimings()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer srv2.Stop()
 	waitEnded(t, a.Session, client.ReasonUnreachable)
+}
+
+// "Allow once" lasts until the person leaves: Leave ends it for good, a lost
+// connection (or a leave for an update restart) does not, until the reconnect
+// window is over.
+func TestAllowOnceEndsOnLeave(t *testing.T) {
+	t.Parallel()
+	h := newHost(t, hostOpts{})
+	key := kp(t)
+	a := newPeerKey(t, "Al", key)
+	h.join(t, a, false)
+	room := h.room()
+	a.Close() // Bye(leave)
+	eventually(t, 10*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
+	b := newPeerKey(t, "Al", key)
+	b.ConnectRoom(room)
+	waitEnded(t, b.Session, client.ReasonUnreachable)
+	if len(h.srv.Pending()) != 0 {
+		t.Fatal("a person who left was queued again without an invite")
+	}
+	// a new invite and a new approval bring the person back
+	c := newPeerKey(t, "Al", key)
+	h.join(t, c, false)
+}
+
+func TestAllowOnceSurvivesRestartLeaveButLapses(t *testing.T) {
+	t.Parallel()
+	h := newHost(t, hostOpts{tm: func(tm *Timings) { tm.ReconnectWindow = 700 * time.Millisecond }})
+	key := kp(t)
+	a := newPeerKey(t, "Al", key)
+	h.join(t, a, false)
+	room := h.room()
+	a.CloseForUpdate()
+	eventually(t, 10*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
+	b := newPeerKey(t, "Al", key)
+	b.ConnectRoom(room)
+	waitState(t, b, client.StateConnected)
+	b.CloseWithoutBye()
+	eventually(t, 10*time.Second, "gone again", func() bool { return len(h.srv.Users()) == 1 })
+	time.Sleep(1200 * time.Millisecond) // the window is over
+	c := newPeerKey(t, "Al", key)
+	c.ConnectRoom(room)
+	waitEnded(t, c.Session, client.ReasonUnreachable)
 }

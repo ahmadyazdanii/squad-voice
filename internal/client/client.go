@@ -4,6 +4,8 @@ package client
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"io"
 	"log/slog"
@@ -12,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"squadvoice/internal/e2e"
 	"squadvoice/internal/invite"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/udpsock"
@@ -48,10 +51,12 @@ const (
 	ReasonFull
 	ReasonLocked
 	ReasonInvalidInvite
+	// ReasonUpdateRequired: the host runs another protocol version.
+	ReasonUpdateRequired
 )
 
 func (r Reason) String() string {
-	return [...]string{"none", "left", "unreachable", "denied", "kicked", "host closed", "full", "locked", "invalid invite"}[r]
+	return [...]string{"none", "left", "unreachable", "denied", "kicked", "host closed", "full", "locked", "invalid invite", "update required"}[r]
 }
 
 // Timings are protocol timers; tests shorten them.
@@ -80,11 +85,66 @@ func (t *Timings) fill() {
 	def(&t.ReconnectGiveUp, 2*time.Minute)
 }
 
+// HostConfig makes a session the room authority: it is the member client of the
+// hosting user, and it signs the member list. It is set only by the host's app.
+type HostConfig struct {
+	// Room is the room ID, chosen once by the host (8 random bytes).
+	Room e2e.RoomID
+	// Epochs hands out the epochs of member lists: strictly increasing, and kept
+	// across restarts so no member's tracker ever sees an epoch go back.
+	Epochs EpochSource
+	// KeyOf returns the transport key of the user the forwarder admitted under
+	// uid. A join request counts only if its device key is that key.
+	KeyOf func(uid uint8) ([32]byte, bool)
+	// Vet, if set, may refuse a device that has asked to join (for example one
+	// whose signing key differs from the one saved for it).
+	Vet func(id e2e.PublicIdentity, name string) bool
+}
+
+// EpochSource hands out member list epochs.
+type EpochSource interface {
+	// Next returns the next epoch, greater than every one returned before,
+	// and has stored it durably when it returns.
+	Next() (uint32, error)
+}
+
+// MemEpochs is an EpochSource that counts in memory (tests).
+type MemEpochs struct {
+	mu sync.Mutex
+	n  uint32
+}
+
+// Next implements EpochSource.
+func (e *MemEpochs) Next() (uint32, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.n++
+	return e.n, nil
+}
+
+// JoinInfo is a user who asked the host to join, as the host's authority knows
+// it from the join request that arrived over the user's pairwise channel.
+type JoinInfo struct {
+	UID        uint8
+	Identity   e2e.PublicIdentity
+	Name       string
+	SafetyCode string
+	Since      time.Time
+}
+
 // Config configures a Session.
 type Config struct {
-	// Key is the device identity (or a fresh key for the hosting user).
+	// Key is the transport key: the device identity, or a fresh key for the
+	// hosting user.
 	Key  proto.Keypair
 	Name string
+	// E2EKey is the X25519 key of the device in pairwise channels and the member
+	// list (default: Key). Sign is its Ed25519 signing key (default: a new one,
+	// which makes a throwaway identity; the app passes the device's).
+	E2EKey *proto.Keypair
+	Sign   ed25519.PrivateKey
+	// Host, if set, makes this the room authority (see ConnectDirect).
+	Host *HostConfig
 	// Rooms, if set, receives the room after the first successful admission.
 	Rooms *RoomStore
 	// Label names the room in Rooms (default derived from the host key).
@@ -123,7 +183,12 @@ type Config struct {
 	OnMusicMeta  func(proto.MusicMeta)
 	OnMusicAudio func(player uint8, h proto.MusicAudioHeader, opus []byte)
 	OnMusicNack  func(proto.MusicNack)
-	Logger       *slog.Logger
+	// DropIn, if set, is asked for every received video, share sound and music
+	// packet before it is opened, and the packet is dropped when it returns true
+	// (loss injection in tests: a packet lost on the network never reaches the
+	// receiver's replay window, so a repair copy of it still opens).
+	DropIn func() bool
+	Logger *slog.Logger
 	// Meter, if set, counts the bytes the session sends and receives on the
 	// network (loopback excluded).
 	Meter *udpsock.Meter
@@ -131,16 +196,23 @@ type Config struct {
 
 // Errors.
 var (
-	ErrNotConnected = errors.New("client: not connected")
-	ErrStarted      = errors.New("client: already started")
-	ErrTooLarge     = errors.New("client: opus frame too large")
+	// ErrRoomNeedsInvite: a saved room from before protocol v2 does not pin the
+	// host's signing key or the room, so the host has to send a new invite.
+	ErrRoomNeedsInvite = errors.New("client: saved room is from an older version, a new invite is needed")
+	ErrNotConnected    = errors.New("client: not connected")
+	ErrStarted         = errors.New("client: already started")
+	ErrTooLarge        = errors.New("client: opus frame too large")
 )
 
 type target struct {
-	host   [32]byte
+	host   [32]byte // the forwarder's key
 	cands  []netip.AddrPort
 	secret *[32]byte
 	save   bool
+	// What the member pins about the room authority.
+	hostID e2e.PublicIdentity
+	room   e2e.RoomID
+	direct bool
 }
 
 // Status is a consistent snapshot of the session.
@@ -183,12 +255,18 @@ type Session struct {
 
 	tgt target
 
+	mp atomic.Pointer[member] // the end-to-end layer, set when the session starts
+	// fwdAdmitted: the forwarder said this link is admitted (guarded by mu).
+	fwdAdmitted bool
+	// fwdRoster is the forwarder's last roster (routing data, no names).
+	fwdRoster []proto.RosterEntry
+	// leaveReason is the Bye reason sent when the session closes.
+	leaveReason atomic.Uint32
+
 	mu          sync.Mutex
 	state       State
 	reason      Reason
-	sas         string
 	uid         uint8
-	roster      []proto.RosterEntry
 	rosterRev   uint32
 	haveRoster  bool
 	admittedOne bool // reconnect in member mode from now on
@@ -223,6 +301,13 @@ func New(cfg Config) *Session {
 		cfg.Bind4 = "0.0.0.0:0"
 	}
 	cfg.Name = proto.SanitizeName(cfg.Name)
+	if cfg.E2EKey == nil {
+		k := cfg.Key
+		cfg.E2EKey = &k
+	}
+	if len(cfg.Sign) != ed25519.PrivateKeySize {
+		_, cfg.Sign, _ = ed25519.GenerateKey(rand.Reader)
+	}
 	s := &Session{cfg: cfg, log: cfg.Logger, t0: time.Now(),
 		change: make(chan struct{}, 1), pingNow: make(chan struct{}, 1), runDone: make(chan struct{})}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -237,7 +322,11 @@ func (s *Session) ConnectInvite(code string) error {
 		return err
 	}
 	secret := inv.Secret
-	return s.start(target{host: inv.HostKey, cands: inv.Candidates, secret: &secret, save: true})
+	return s.start(target{
+		host: inv.HostKey, cands: inv.Candidates, secret: &secret, save: true,
+		hostID: e2e.PublicIdentity{X25519: inv.HostDevice, Ed25519: append(ed25519.PublicKey(nil), inv.HostSign[:]...)},
+		room:   e2e.RoomID(inv.Room),
+	})
 }
 
 // ConnectRoom connects to a saved room as a remembered member.
@@ -245,13 +334,25 @@ func (s *Session) ConnectRoom(r Room) error {
 	if len(r.Candidates) == 0 {
 		return errors.New("client: room has no addresses")
 	}
-	return s.start(target{host: r.HostKey, cands: r.Candidates, save: true})
+	if !r.Pinned() {
+		return ErrRoomNeedsInvite
+	}
+	return s.start(target{
+		host: r.HostKey, cands: r.Candidates, save: true,
+		hostID: e2e.PublicIdentity{X25519: r.HostDevice, Ed25519: append(ed25519.PublicKey(nil), r.HostSign[:]...)},
+		room:   r.RoomID,
+	})
 }
 
 // ConnectDirect connects the hosting user's client to its own server.
 func (s *Session) ConnectDirect(hostKey [32]byte, addr netip.AddrPort) error {
-	s.cfg.Bind4 = "127.0.0.1:0"
-	return s.start(target{host: hostKey, cands: []netip.AddrPort{addr}})
+	if s.cfg.Host == nil || s.cfg.Host.Epochs == nil || s.cfg.Host.KeyOf == nil {
+		return errors.New("client: ConnectDirect needs Config.Host")
+	}
+	if addr.Addr().IsLoopback() {
+		s.cfg.Bind4 = "127.0.0.1:0"
+	}
+	return s.start(target{host: hostKey, cands: []netip.AddrPort{addr}, direct: true, room: s.cfg.Host.Room})
 }
 
 func (s *Session) start(t target) error {
@@ -263,7 +364,14 @@ func (s *Session) start(t target) error {
 		}
 		s.tgt = t
 		s.state = StateConnecting
-		s.wg.Add(2)
+		host := t.hostID
+		if t.direct {
+			host = e2e.PublicIdentity{X25519: s.cfg.E2EKey.Public, Ed25519: append(ed25519.PublicKey(nil), s.cfg.Sign.Public().(ed25519.PublicKey)...)}
+		}
+		m := newMember(s, *s.cfg.E2EKey, s.cfg.Sign, t.room, host, t.direct)
+		s.mp.Store(m)
+		s.wg.Add(3)
+		go func() { defer s.wg.Done(); m.run(s.ctx.Done()) }()
 		go func() { defer s.wg.Done(); defer close(s.runDone); s.run() }()
 		go func() { defer s.wg.Done(); s.notifier() }()
 	})
@@ -272,6 +380,25 @@ func (s *Session) start(t target) error {
 	}
 	s.notify()
 	return nil
+}
+
+// CloseWithoutBye ends the session without telling the host, as if the program
+// had crashed or the network had gone: an "allow once" admission then stays for
+// the reconnect window.
+func (s *Session) CloseWithoutBye() {
+	s.leaveReason.Store(noBye)
+	s.Close()
+}
+
+// noBye is the leaveReason that sends no Bye.
+const noBye = 0xFF
+
+// CloseForUpdate is Close for a leave that the app will follow with a restart of
+// itself and a return to the same room: the Bye tells the host so, which keeps a
+// person admitted "allow once" admitted for the reconnect window.
+func (s *Session) CloseForUpdate() {
+	s.leaveReason.Store(proto.ByeRestart)
+	s.Close()
 }
 
 // Close leaves the room (sending Bye) and releases all resources. It is safe
@@ -315,11 +442,12 @@ func (s *Session) notifier() {
 
 // Status returns a snapshot.
 func (s *Session) Status() Status {
+	names, code := s.rosterNames()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Status{
-		State: s.state, Reason: s.reason, SafetyCode: s.sas, UserID: s.uid,
-		Roster:    append([]proto.RosterEntry(nil), s.roster...),
+		State: s.state, Reason: s.reason, SafetyCode: code, UserID: s.uid,
+		Roster:    s.displayRosterLocked(names),
 		RTT:       time.Duration(s.rttMs.Load()) * time.Millisecond,
 		UpLossPct: int(s.upLoss.Load()) - 1, DownLossPct: s.downLoss(), UpJitterMs: int(s.upJitter.Load()), HostRestarting: s.hostRestarting() && s.state != StateConnected,
 	}
@@ -341,15 +469,60 @@ func (s *Session) downLoss() int {
 func (s *Session) State() State { s.mu.Lock(); defer s.mu.Unlock(); return s.state }
 
 // Roster returns the latest roster.
+// Joins lists the users who asked the host to join and are not in the signed
+// member list yet, with the name and device each asked with. Only the host's
+// session has any.
+func (s *Session) Joins() []JoinInfo {
+	m := s.mp.Load()
+	if m == nil || !m.isHost {
+		return nil
+	}
+	var out []JoinInfo
+	for _, j := range m.joinInfos(time.Now()) {
+		if !m.inList(j.UID, j.Identity) {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
 func (s *Session) Roster() []proto.RosterEntry {
+	names, _ := s.rosterNames()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]proto.RosterEntry(nil), s.roster...)
+	return s.displayRosterLocked(names)
+}
+
+// rosterNames returns the names of the host-signed member list and the safety
+// code. It takes the e2e lock, so s.mu must not be held.
+func (s *Session) rosterNames() (map[uint8]string, string) {
+	m := s.mp.Load()
+	if m == nil {
+		return nil, ""
+	}
+	code := ""
+	if !m.isHost {
+		code = m.safetyCode()
+	}
+	return m.names(), code
+}
+
+// displayRosterLocked is the forwarder's roster (routing data) with the names of
+// the host-signed list: a user the list does not hold is not shown.
+func (s *Session) displayRosterLocked(names map[uint8]string) []proto.RosterEntry {
+	out := make([]proto.RosterEntry, 0, len(s.fwdRoster))
+	for _, u := range s.fwdRoster {
+		if n, ok := names[u.ID]; ok {
+			u.Name = n
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 // SafetyCode returns the code to compare with the host (empty before the
 // handshake completes).
-func (s *Session) SafetyCode() string { s.mu.Lock(); defer s.mu.Unlock(); return s.sas }
+func (s *Session) SafetyCode() string { _, code := s.rosterNames(); return code }
 
 // RTT returns the smoothed round-trip time.
 func (s *Session) RTT() time.Duration { return time.Duration(s.rttMs.Load()) * time.Millisecond }
@@ -390,11 +563,15 @@ func (s *Session) SendVoice(seq uint16, flags byte, opus []byte) error {
 	if len(opus) == 0 || len(opus) > proto.MaxOpus {
 		return ErrTooLarge
 	}
-	l := s.link.Load()
-	if l == nil {
+	l, m := s.link.Load(), s.mp.Load()
+	if l == nil || m == nil {
 		return ErrNotConnected
 	}
-	return l.sendVoice(seq, flags, opus)
+	epoch, sealed, err := m.sealRoom(e2e.StreamVoice, func(ep uint32) []byte { return aadVoice(ep, seq, flags) }, opus)
+	if err != nil {
+		return err
+	}
+	return l.sendVoice(proto.Voice{Epoch: epoch, Seq: seq, Flags: flags, Sealed: sealed})
 }
 
 func (s *Session) setState(st State, r Reason) {

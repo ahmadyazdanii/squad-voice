@@ -191,7 +191,7 @@ func TestForwardingOnlyToWatchers(t *testing.T) {
 		t.Fatal("video reached a non-watcher or the sharer")
 	}
 	for _, p := range b.find(proto.MsgVideoS2C, nil) {
-		sharer, hd, data, err := proto.ParseVideoS2C(p)
+		sharer, hd, data, err := parseVideoS2C(p)
 		if err != nil || sharer != a.uid || hd.Stream != 4 || hd.Flags != proto.VideoKeyframe || len(data) != 500 || data[0] != byte(hd.Seq) {
 			t.Fatalf("forwarded %d %+v %v", sharer, hd, err)
 		}
@@ -337,7 +337,7 @@ func TestNackServedOnlyToRequester(t *testing.T) {
 		t.Fatal("repair leaked to someone else")
 	}
 	for _, p := range b.find(proto.MsgVideoS2C, nil) {
-		_, hd, data, _ := proto.ParseVideoS2C(p)
+		_, hd, data, _ := parseVideoS2C(p)
 		if len(data) != 100 || data[0] != byte(hd.Seq) {
 			t.Fatal("repair content differs from the original")
 		}
@@ -654,8 +654,8 @@ func TestOldClientSeesNoChange(t *testing.T) {
 		t.Fatalf("old client %+v", u)
 	}
 	// Voice still flows to and from it exactly as before.
-	old.send(proto.AppendVoiceC2S(nil, 1, 0, make([]byte, 60)))
-	a.send(proto.AppendVoiceC2S(nil, 1, 0, make([]byte, 60)))
+	old.send(appendVoiceC2S(1, 0, make([]byte, 60)))
+	a.send(appendVoiceC2S(1, 0, make([]byte, 60)))
 	eventually(t, 10*time.Second, "voice", func() bool {
 		return old.count(proto.MsgVoiceS2C) >= 1 && w.count(proto.MsgVoiceS2C) >= 2
 	})
@@ -674,7 +674,7 @@ func TestShareMessagesFromWaitingClientsAreIgnored(t *testing.T) {
 	}
 	rc.send(shareMsg(1))
 	rc.send(proto.AppendWatch(nil, proto.Watch{Sharer: 1, On: true}))
-	rc.send(proto.AppendVideoC2S(nil, proto.VideoHeader{Frags: 1}, []byte{1}))
+	rc.send(appendVideoC2S(proto.VideoHeader{Frags: 1}, []byte{1}))
 	rc.send(proto.AppendViewerFeedback(nil, proto.ViewerFeedback{Sharer: 1}))
 	got := rc.drain(400 * time.Millisecond)
 	for ty := range got {

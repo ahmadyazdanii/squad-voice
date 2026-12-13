@@ -221,7 +221,7 @@ func TestVideoBurstIsSpreadAndVoiceIsNotDelayed(t *testing.T) {
 			stamp[i] = byte(ts >> (8 * i))
 		}
 		sentVoice++
-		v.send(proto.AppendVoiceC2S(nil, uint16(sentVoice), 0, stamp))
+		v.send(appendVoiceC2S(uint16(sentVoice), 0, stamp))
 		time.Sleep(20 * time.Millisecond)
 	}
 	eventually(t, 10*time.Second, "all video", func() bool { return len(w.videoSeqs(false)) == packets })
@@ -237,7 +237,7 @@ func TestVideoBurstIsSpreadAndVoiceIsNotDelayed(t *testing.T) {
 			}
 			last = g.at
 		case proto.MsgVoiceS2C:
-			_, _, _, opus, err := proto.ParseVoiceS2C(g.p)
+			_, _, _, opus, err := parseVoiceS2C(g.p)
 			if err != nil || len(opus) < 8 {
 				continue
 			}
@@ -409,7 +409,7 @@ func TestPacedKeyframeAfterIdleIsNotQueuedOrDropped(t *testing.T) {
 		if g.p[0] != proto.MsgVideoS2C {
 			continue
 		}
-		if _, hd, _, err := proto.ParseVideoS2C(g.p); err == nil && hd.Seq >= first {
+		if _, hd, _, err := parseVideoS2C(g.p); err == nil && hd.Seq >= first {
 			worst = max(worst, g.at.Sub(sentAt[hd.Seq]))
 		}
 	}

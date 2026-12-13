@@ -30,7 +30,7 @@ func TestServerMuteSurvivesReconnect(t *testing.T) {
 	a.Close()
 	eventually(t, 10*time.Second, "gone", func() bool { return len(h.srv.Users()) == 1 })
 	b := newPeerKey(t, "Al", a.key)
-	b.ConnectRoom(client.Room{HostKey: h.ident.Public, Candidates: []netip.AddrPort{h.addr()}})
+	b.ConnectRoom(h.room())
 	waitState(t, b, client.StateConnected)
 	uid := b.Status().UserID
 	sendFrames(t, b.Session, 10, 1)
@@ -200,7 +200,7 @@ func failWrites(h *host) func() {
 func TestKickAndRemoveMemberSurviveWriteFailure(t *testing.T) {
 	t.Parallel()
 	h := newHost(t, hostOpts{})
-	room := client.Room{HostKey: h.ident.Public, Candidates: []netip.AddrPort{h.addr()}}
+	room := h.room()
 
 	a := newPeer(t, "Al")
 	h.join(t, a, true)

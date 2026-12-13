@@ -143,11 +143,10 @@ func (s *Server) processInit(job *initJob) {
 		return
 	}
 	now := time.Now().UnixNano()
-	name := proto.SanitizeName(pl.Name)
 	sc := &sess{
-		id: sid, uid: uid, key: key, ps: ps, sas: ps.SafetyCode(), init: job.d, resp: resp,
+		id: sid, uid: uid, key: key, ps: ps, init: job.d, resp: resp,
 		mode: pl.Mode, inviteID: pl.InviteID, reserved: reservedNow, approved: approved,
-		reject: reject, created: now, name: name, reqName: name,
+		reject: reject, created: now,
 	}
 	sc.lastRecv.Store(now)
 	sc.loc.Store(&endpoint{addr: job.from, conn: job.conn})

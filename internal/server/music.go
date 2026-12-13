@@ -61,9 +61,12 @@ const (
 // epoch, the ring of relayed frames, the uplink tracking and the pacer key.
 type musicStream struct {
 	*stream
-	app     string
 	quality uint8
-	meta    musicMeta
+	// keyEpoch and app are the key epoch and the sealed application name of the
+	// player's last MusicState, relayed to listeners in MusicInfo as they are.
+	keyEpoch uint32
+	app      []byte
+	meta     musicMeta
 }
 
 // musicHub is the music state of a server. Lock order: Server.mu, shareHub.mu,
@@ -138,7 +141,6 @@ func (s *Server) StopMusic(userID uint8) error {
 type MusicStatus struct {
 	Active  bool
 	Player  uint8
-	App     string
 	Quality uint8
 	// Listeners counts the users who are sent the audio now.
 	Listeners int
@@ -151,7 +153,7 @@ func (s *Server) MusicStatus() MusicStatus {
 	cur := s.mh.cur
 	var st MusicStatus
 	if cur != nil && cur.live(now) {
-		st = MusicStatus{Active: true, Player: cur.owner.uid, App: cur.app, Quality: cur.quality}
+		st = MusicStatus{Active: true, Player: cur.owner.uid, Quality: cur.quality}
 	}
 	s.mh.mu.Unlock()
 	if st.Active {
@@ -212,7 +214,7 @@ func (s *Server) withMusicCaps(c proto.Caps, sc *sess, now int64) proto.Caps {
 }
 
 // musicState handles a MusicState from an admitted user.
-func (s *Server) musicState(sc *sess, m proto.MusicState, now int64) {
+func (s *Server) musicState(sc *sess, m proto.MusicStateWire, now int64) {
 	changed, deny := false, false
 	s.mh.mu.Lock()
 	switch {
@@ -236,7 +238,7 @@ func (s *Server) musicState(sc *sess, m proto.MusicState, now int64) {
 
 // applyMusicStateLocked records an accepted active MusicState and reports
 // whether anything the room shows changed.
-func (s *Server) applyMusicStateLocked(sc *sess, m proto.MusicState, now int64) (changed bool) {
+func (s *Server) applyMusicStateLocked(sc *sess, m proto.MusicStateWire, now int64) (changed bool) {
 	cur := s.mh.cur
 	if cur != nil && (cur.dead || !cur.live(now)) {
 		s.stopMusicLocked(cur.owner) // an expired stream makes room
@@ -256,10 +258,14 @@ func (s *Server) applyMusicStateLocked(sc *sess, m proto.MusicState, now int64) 
 		changed = true
 	}
 	quality := min(m.Quality, proto.MusicHigh)
-	if cur.app != m.App || cur.quality != quality {
+	if cur.quality != quality {
 		changed = true
 	}
-	cur.app, cur.quality = m.App, quality
+	// The sealed name changes with every message (a new counter), so it is not
+	// a change; the latest one is announced with the next MusicInfo.
+	cur.quality = quality
+	cur.keyEpoch = m.KeyEpoch
+	cur.app = append(cur.app[:0], m.Sealed...)
 	cur.lastNs = now
 	return changed
 }
@@ -312,18 +318,20 @@ func (s *Server) sweepMusic(now int64) {
 
 // musicInfoNow builds the MusicInfo of the room (Flags 0 without music) and a
 // key that changes whenever its content does.
-func (s *Server) musicInfoNow(now int64) (proto.MusicInfo, uint64) {
+func (s *Server) musicInfoNow(now int64) (proto.MusicInfoWire, uint64) {
 	s.mh.mu.Lock()
 	defer s.mh.mu.Unlock()
 	cur := s.mh.cur
 	if cur == nil || !cur.live(now) {
-		return proto.MusicInfo{}, 0
+		return proto.MusicInfoWire{}, 0
 	}
-	info := proto.MusicInfo{Flags: proto.MusicActive, Player: cur.owner.uid, Epoch: cur.epoch, Quality: cur.quality, App: cur.app}
+	info := proto.MusicInfoWire{
+		Flags: proto.MusicActive, Player: cur.owner.uid, Epoch: cur.epoch, Quality: cur.quality,
+		KeyEpoch: cur.keyEpoch, Sealed: append([]byte(nil), cur.app...),
+	}
+	// What listeners must learn at once: who plays, the stream epoch and the
+	// quality. The sealed name is refreshed with the periodic repeat.
 	key := 1<<40 | uint64(info.Player)<<24 | uint64(info.Epoch)<<16 | uint64(info.Quality)<<8
-	for i := 0; i < len(info.App); i++ {
-		key = key*1099511628211 + uint64(info.App[i])
-	}
 	return info, key
 }
 
@@ -350,8 +358,8 @@ func (s *Server) syncMusicInfo(now int64) {
 	if !send {
 		return
 	}
-	var b [6 + proto.MaxMusicApp]byte
-	pl := proto.AppendMusicInfo(b[:0], info)
+	var b [proto.MusicInfoWireLen + proto.SealedOverhead + proto.MaxMusicApp]byte
+	pl := proto.AppendMusicInfoWire(b[:0], info)
 	for _, sc := range *s.room.Load() {
 		s.sendPayloadKind(sc, pl, kindMusic)
 	}

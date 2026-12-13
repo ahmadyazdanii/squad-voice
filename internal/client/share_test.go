@@ -2,6 +2,8 @@ package client_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
 	"net"
 	"net/netip"
 	"sync"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"squadvoice/internal/client"
+	"squadvoice/internal/e2e"
 	"squadvoice/internal/invite"
 	"squadvoice/internal/members"
 	"squadvoice/internal/proto"
@@ -87,6 +90,9 @@ type pair struct {
 func newPair(t *testing.T) *pair {
 	t.Helper()
 	ident, hostKey := key(t), key(t)
+	_, hostSign, _ := ed25519.GenerateKey(rand.Reader)
+	room := e2e.RoomID{9, 8, 7, 6, 5, 4, 3, 2}
+	epochs := &client.MemEpochs{}
 	mem, err := members.Open("")
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +104,7 @@ func newPair(t *testing.T) *pair {
 	addr := l.LocalAddr().(*net.UDPAddr).AddrPort()
 	l.Close()
 	srv, err := server.Start(server.Config{
-		Identity: ident, HostClientKey: hostKey.Public, Members: mem,
+		Identity: ident, HostSign: hostSign.Public().(ed25519.PublicKey), Room: room, HostClientKey: hostKey.Public, Members: mem,
 		Listen4: addr.String(), DisableIPv6: true, Candidates: []netip.AddrPort{addr},
 		NAT: server.NATConfig{DisableUPnP: true, DisableSTUN: true},
 		Timings: server.Timings{
@@ -112,7 +118,10 @@ func newPair(t *testing.T) *pair {
 	}
 	t.Cleanup(srv.Stop)
 	p := &pair{srv: srv, hostR: &recorder{}, gstR: &recorder{}}
-	p.host = client.New(p.hostR.config(hostKey, "Host"))
+	hc := p.hostR.config(hostKey, "Host")
+	hc.E2EKey, hc.Sign = &ident, hostSign
+	hc.Host = &client.HostConfig{Room: room, Epochs: epochs, KeyOf: srv.UserKey}
+	p.host = client.New(hc)
 	t.Cleanup(p.host.Close)
 	if err := p.host.ConnectDirect(ident.Public, srv.Addr()); err != nil {
 		t.Fatal(err)

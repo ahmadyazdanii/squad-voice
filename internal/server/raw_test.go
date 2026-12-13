@@ -101,12 +101,12 @@ func (h *host) rawInvite(t *testing.T, name string) *rawClient {
 		t.Fatal(err)
 	}
 	return newRaw(t, h.addr(), h.ident, kp(t), inv.Secret, proto.InitPayload{
-		TimestampMs: uint64(time.Now().UnixMilli()), Mode: proto.ModeInvite, InviteID: inv.ID(), Name: name})
+		TimestampMs: uint64(time.Now().UnixMilli()), Mode: proto.ModeInvite, InviteID: inv.ID()})
 }
 
 func (h *host) rawMember(t testing.TB, key proto.Keypair, ts uint64) *rawClient {
 	h.mem.Add(key.Public, "m", time.Now())
-	return newRaw(t, h.addr(), h.ident, key, [32]byte{}, proto.InitPayload{TimestampMs: ts, Mode: proto.ModeMember, Name: "raw"})
+	return newRaw(t, h.addr(), h.ident, key, [32]byte{}, proto.InitPayload{TimestampMs: ts, Mode: proto.ModeMember})
 }
 
 func TestServerIsSilentToGarbage(t *testing.T) {
@@ -138,13 +138,13 @@ func TestServerIsSilentToGarbage(t *testing.T) {
 	// fully valid Init for an invite that does not exist
 	var secret [32]byte
 	rng.Read(secret[:])
-	unk := newRaw(t, h.addr(), h.ident, kp(t), secret, proto.InitPayload{TimestampMs: 5, Mode: proto.ModeInvite, InviteID: invite.ID(secret), Name: "x"})
+	unk := newRaw(t, h.addr(), h.ident, kp(t), secret, proto.InitPayload{TimestampMs: 5, Mode: proto.ModeInvite, InviteID: invite.ID(secret)})
 	send(unk.in.Datagram())
 	// valid Init in member mode from a stranger
-	str := newRaw(t, h.addr(), h.ident, kp(t), [32]byte{}, proto.InitPayload{TimestampMs: 5, Mode: proto.ModeMember, Name: "x"})
+	str := newRaw(t, h.addr(), h.ident, kp(t), [32]byte{}, proto.InitPayload{TimestampMs: 5, Mode: proto.ModeMember})
 	send(str.in.Datagram())
 	// Init addressed to another host key
-	other := newRaw(t, h.addr(), kp(t), kp(t), [32]byte{}, proto.InitPayload{TimestampMs: 5, Mode: proto.ModeMember, Name: "x"})
+	other := newRaw(t, h.addr(), kp(t), kp(t), [32]byte{}, proto.InitPayload{TimestampMs: 5, Mode: proto.ModeMember})
 	send(other.in.Datagram())
 	// Data for unknown and for real sessions with forged contents
 	d := make([]byte, 60)
@@ -179,7 +179,7 @@ func TestWaitingRoomIsolation(t *testing.T) {
 	opus := make([]byte, 100)
 	for i := 0; i < 30; i++ {
 		rc.send(proto.AppendPing(nil, proto.Ping{TimestampMs: uint64(i)}))
-		rc.send(proto.AppendVoiceC2S(nil, uint16(i), 0, opus))
+		rc.send(appendVoiceC2S(uint16(i), 0, opus))
 		sendFrames(t, h.cli, 1, uint16(i))
 	}
 	got := rc.drain(500 * time.Millisecond)
@@ -194,7 +194,7 @@ func TestWaitingRoomIsolation(t *testing.T) {
 	if n := h.voiceFrom(2); n != 0 || len(h.cli.Roster()) != 1 {
 		t.Fatal("waiting client's voice or presence leaked")
 	}
-	if pend := h.srv.Pending(); len(pend) != 1 || pend[0].SafetyCode != rc.ps.SafetyCode() {
+	if pend := h.srv.Pending(); len(pend) != 1 || pend[0].Key != rc.key.Public {
 		t.Fatal("pending", pend)
 	}
 }
@@ -220,7 +220,7 @@ func TestReplayedInitCannotDisplaceLiveSession(t *testing.T) {
 	voiceOK := func(c *rawClient, seq uint16, wait time.Duration) bool {
 		before := h.voiceFrom(c.uid)
 		for i := 0; i < 5; i++ {
-			c.send(proto.AppendVoiceC2S(nil, seq+uint16(i), 0, opus))
+			c.send(appendVoiceC2S(seq+uint16(i), 0, opus))
 		}
 		for dl := time.Now().Add(wait); time.Now().Before(dl); time.Sleep(5 * time.Millisecond) {
 			if h.voiceFrom(c.uid) >= before+5 {
@@ -238,7 +238,7 @@ func TestReplayedInitCannotDisplaceLiveSession(t *testing.T) {
 	thief := rawSocket(t)
 	thief.WriteToUDPAddrPort(live.in.Datagram(), h.addr())
 	// 2. an Init with an older timestamp is dropped without a reply
-	old := newRaw(t, h.addr(), h.ident, key, [32]byte{}, proto.InitPayload{TimestampMs: base - 1000, Mode: proto.ModeMember, Name: "old"})
+	old := newRaw(t, h.addr(), h.ident, key, [32]byte{}, proto.InitPayload{TimestampMs: base - 1000, Mode: proto.ModeMember})
 	old.conn.WriteToUDPAddrPort(old.in.Datagram(), h.addr())
 	if d := old.read(300 * time.Millisecond); d != nil {
 		t.Fatal("stale timestamp got a reply")
@@ -248,7 +248,7 @@ func TestReplayedInitCannotDisplaceLiveSession(t *testing.T) {
 	}
 
 	// 3. a newer Init gets a Response but replaces nothing until confirmed
-	fresh := newRaw(t, h.addr(), h.ident, key, [32]byte{}, proto.InitPayload{TimestampMs: base + 1000, Mode: proto.ModeMember, Name: "new"})
+	fresh := newRaw(t, h.addr(), h.ident, key, [32]byte{}, proto.InitPayload{TimestampMs: base + 1000, Mode: proto.ModeMember})
 	if !fresh.handshake(2 * time.Second) {
 		t.Fatal("fresh handshake")
 	}
