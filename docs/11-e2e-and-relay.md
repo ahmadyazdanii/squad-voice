@@ -1,0 +1,179 @@
+# 11. End-to-end encryption and the private relay (design)
+
+Status: **design, not implemented.** This document is the phase 0 deliverable of the roadmap in section 11.12. Wire layouts here are the intended shape; exact byte offsets are fixed in phase 1 and then moved into [02-protocol.md](02-protocol.md) as protocol v2.
+
+## 11.1 Goals
+
+1. **End-to-end encryption for everything a member sends**: voice, share video, share sound, music audio, track data, names and room state. Whoever forwards packets (the host's own forwarder or a relay server) cannot read any of it.
+2. **Each member can read only what they are entitled to.** A screen share can be read only by the members watching it. A removed member cannot read anything sent after removal. A new member cannot read anything sent before joining.
+3. **A private relay server** that a host runs on a Linux VPS, so nobody has to open a port at home, CGNAT and VPNs stop mattering, and the host's home upload is no longer multiplied by the number of members.
+4. **The relay is private to its owner.** Only the owner's device can create a room on it. Everyone else gets in only with an invite from the owner, and still needs the owner's approval. A leaked IP address or relay address gives a stranger nothing.
+5. One protocol and one code path for both ways of hosting (on the host's PC, or on a relay).
+
+Non-goals for this version: rooms that live without the host connected; more than one room per relay; several owners per relay; mixing old (v1) and new clients in one room; hiding who talks when from the forwarder.
+
+## 11.2 Roles and words
+
+| Word | Meaning |
+|---|---|
+| **Member** | A person in the room, including the host. Runs the SquadVoice app. |
+| **Host** | The member who owns the room. The **room authority**: admits, removes, mutes, sets rules, signs the member list. |
+| **Forwarder** | The component that receives packets and forwards them to other members (the SFU). Either inside the host's app (**local mode**) or a relay server (**relay mode**). It never holds content keys. |
+| **Relay** | `squadvoice-relay`, a Linux program that is a forwarder plus admission control, owned by one host. |
+| **Owner** | The device that claimed a relay (section 11.7). Only the owner can host on that relay. |
+
+## 11.3 Threat model
+
+| Party | Can | Cannot |
+|---|---|---|
+| **Relay operator / compromised relay** | See members' IP addresses, connection times, member count, pseudonymous member keys, packet sizes and timing (so who is talking when, and when a share or music runs). Drop, delay or reorder packets (availability). | Read or alter any content, names, track data or room state. Add a member, swap a member's key, or impersonate the host. Read anything without being a member. |
+| **Host (room authority)** | Everything a member can, plus admit and remove members. In local mode also what a relay sees. | Read a share it is not watching. Read anything after leaving. Forge a member's media to other members' clients beyond what any member can (see 11.11). |
+| **Member** | Read what is sent to the whole room, and shares it watches. | Read a share it does not watch. Read anything before joining or after removal. |
+| **Removed (kicked) member** | Keep what it already received. | Read anything sent after removal, even with the relay's help. |
+| **Stranger with the relay's IP address** | Send packets to it. | Get any reply, any session or any CPU-heavy work. |
+| **Stranger with a leaked relay address (`SQR1`)** | Make the relay check a MAC. | Claim the relay (claim code expired) or join a room (no invite secret). |
+| **Holder of a leaked invite** | Knock until the invite is used up, expires or is revoked. | Get in without the host's approval (unchanged from v1). |
+| **Network observer** | Same as today: sizes, timing, addresses. | Read headers or content (the transport layer stays encrypted). |
+
+Out of scope, as today: malware on a member's PC, denial of service by flooding a link.
+
+## 11.4 Architecture: two layers
+
+```
+ member A                      forwarder (host app or relay)                member B
+ ┌──────────┐   transport (Noise, per hop)   ┌───────────┐   transport   ┌──────────┐
+ │ content  │ ─────────────────────────────▶ │ sees only │ ────────────▶ │ content  │
+ │ sealed   │   [hdr][E2E sealed content]    │ the hdr   │               │ opened   │
+ └──────────┘                                └───────────┘               └──────────┘
+        └──────────────── E2E content key (sender key) ───────────────────────┘
+```
+
+1. **Transport layer (per hop, kept from v1):** each member has a Noise session with the forwarder. It authenticates the member to the forwarder, hides everything from network observers, and lets the forwarder do admission, rate limits and routing. In relay mode the host also has a transport session with the relay, like any member.
+2. **Content layer (end to end, new):** inside the transport payload, everything except a small routing header is sealed with keys that only the intended members have. The forwarder routes on the header and never sees the content.
+
+The forwarder code is shared: the host app's server and the relay use the same blind forwarding core. In local mode the host's app runs the forwarder and, separately, a normal member client, so even the host app's forwarder holds no content keys.
+
+## 11.5 Keys
+
+All primitives are already in use or in the Go standard library: X25519 and Noise (`flynn/noise`), Ed25519 (`crypto/ed25519`), AES-256-GCM, SHA-256, HKDF-SHA256 (`crypto/hkdf`). No key agreement is hand-written: pairwise channels use Noise too.
+
+| Key | Owner | Lifetime | Purpose |
+|---|---|---|---|
+| **Device X25519 key** (exists) | each device | long-term, DPAPI | Noise static key for transport and pairwise channels |
+| **Device Ed25519 key** (new) | each device | long-term, DPAPI, same file | Signs the device's own announcements; the host's one signs the member list. The host key is pinned by invites and saved rooms |
+| **Relay X25519 key** | relay | long-term, file mode 0600 | Noise static key of the relay; in the relay address |
+| **Pairwise channel** | each pair of members | per room session | Noise between device X25519 keys: `IK` from a joining member to the host (the member knows the host key from the invite; the host learns the member's), `KK` between other members (both keys known from the signed member list). Carries the join request, the member list, sender keys and other private control messages. Forward secret. Relayed by the forwarder as opaque messages |
+| **Room sender key** | each member | one epoch | Seals what this member sends to the whole room: voice, music, track data, its own state |
+| **Share key** | each sharer | one share epoch | Seals one screen share (video and share sound). Given only to its current watchers |
+
+The host's member client now uses the **device** keys (not a fresh random key per run, as in v1), because invites and saved rooms pin the host's Ed25519 key. The forwarder in local mode keeps its own transport key.
+
+Binding the two keys of a device: a device proves its Ed25519 key by sending it inside its Noise-authenticated join message, signed: `Sign(ed25519, "squadvoice id" || x25519_pub)`. Whoever checks it knows the same device holds both.
+
+## 11.6 The member list (signed roster) and epochs
+
+- The host keeps the **member list**: for each member, the user ID (u8, as today), the device X25519 and Ed25519 public keys, the name, and flags (server-muted, deafened, sharing...).
+- Every change creates a new **epoch** (u32, increasing). The host signs `(room ID, epoch, member list)` with its Ed25519 key and sends the signed list to every member through the pairwise channels (so names stay hidden from the forwarder).
+- A member accepts a list only if it is signed by the pinned host key and its epoch is higher than the last one. Members never trust the forwarder's view of who is in the room for keys; the forwarder's user IDs are used only for routing.
+- **On every epoch change that removes a member**, every remaining member creates a new room sender key and sends it, pairwise, to every member of the new list. **On a join**, the same happens (so the newcomer cannot read packets captured before). Receivers keep the previous epoch's keys for **5 seconds** so nothing breaks while keys travel. The removed member never gets a new key.
+- The forwarder in relay mode also gets the routing part of each change (user IDs and their transport keys, server mutes, removals), as a command from the host's authenticated session, and stops routing to removed members at once.
+
+## 11.7 The private relay
+
+### Claiming (owner)
+
+1. On the server: `squadvoice-relay init`. It creates the relay key and prints two things:
+   - the **relay address** `SQR1-…` (Crockford base32: relay X25519 public key, the public address and port, checksum);
+   - a **claim code**: 16 Crockford characters (80 random bits), valid for **10 minutes**, usable once.
+2. In the app: **Settings → Hosting → Add relay**, paste both. The app does a Noise handshake with the relay (pinned from the address) using a PSK derived from the claim code. The relay stores the device's X25519 and Ed25519 keys as **owner** and deletes the claim code.
+3. From then on the relay accepts the owner only by its static key (Noise `IK`, PSK zero, static key must equal the owner key).
+4. Lost device or new Windows install: `squadvoice-relay reset-owner` over SSH prints a new claim code. The old owner is forgotten.
+
+### Who can talk to the relay
+
+| Who | Proof | Gets |
+|---|---|---|
+| Owner | Noise static key = owner key | Create the room, manage invites, admit, remove, rules |
+| Invited person | Noise PSK = invite secret (an invite created by the owner on this relay) | The waiting room only, until the owner allows |
+| Remembered member | Noise static key in the owner's remembered list on the relay | Rejoin without invite (if the owner allows remembered members) |
+| Anyone else | none | **Nothing.** No reply of any kind |
+
+- **Silent by default:** every handshake carries mac1 keyed by the relay public key (as v1 does for hosts). Without the relay address, nothing is answered and no curve operation runs. With the address but without a valid PSK or a known key, the handshake fails and nothing is answered either. A port scan sees a closed UDP port.
+- **Invites on a relay:** the owner's app creates the invite (secret, ID, expiry, uses) and registers it with the relay over the owner session. The relay keeps it until it expires, is used up or revoked. The relay knows invite secrets: they only open the waiting room, never content.
+- **Approval stays with the owner:** a waiting person is shown to the host with the safety code; nothing reaches the waiting person until the host allows.
+- **One room per relay**, alive while the owner is connected. When the owner disconnects unexpectedly or restarts for an update, the relay keeps the room for **3 minutes**; members stay connected to the relay and see "Host is reconnecting".
+- **Stored on the relay** (`/var/lib/squadvoice-relay`, mode 0700): relay key, owner keys, remembered members, active invites, room rules. Never content, never names.
+- **Limits:** handshakes per IP and global (as v1), unconfirmed sessions, members per room (default 16), total forwarding bandwidth (configurable), per-member packet rates (as v1). Invalid packets are dropped before any expensive work.
+- **Logs:** start, stop, owner claimed, room opened and closed, counts. No names, no content, no IP addresses unless debug logging is turned on.
+- **Platforms:** Linux `amd64` and `arm64` binaries and a Docker image, built and signed by the release workflow. No Windows build.
+
+## 11.8 Invites (`SQ2`)
+
+`SQ2-<Crockford base32>` with:
+
+| Field | Notes |
+|---|---|
+| mode | local or relay |
+| forwarder X25519 public key | the host's forwarder key (local) or the relay key (relay) |
+| host Ed25519 public key | the room authority; pinned by the member |
+| host device X25519 public key | for the member's pairwise channel to the host (in local mode it can equal the forwarder key's owner, but is a separate field) |
+| room ID | 8 random bytes chosen by the host |
+| secret | 32 bytes, the transport PSK for the waiting room |
+| candidates | as v1 (local: the host's addresses; relay: the relay's addresses) |
+| checksum | as v1 |
+
+v1 apps cannot read `SQ2` codes and say the code is invalid. A v2 host or relay answers a mac1-valid v1 Init with a one-byte "update required" message, so an old app can say why (the reply is smaller than the request, so there is no amplification).
+
+## 11.9 Content sealing
+
+### Room content (voice, music, track data, member state)
+
+- Sealed with the sender's room sender key for the current epoch.
+- Per-packet key and nonce: `key = HKDF(sender key, "squadvoice content" || stream type)`, `nonce = stream type || 64-bit packet counter` (the counter never repeats for one key; a new epoch gives a new key).
+- **AAD = the routing header**, so the forwarder cannot change it without the receiver noticing.
+- Routing header (in the clear to the forwarder only; the transport layer hides it from the network): message type, sender user ID (set by the forwarder, checked against the key the receiver uses), epoch, key ID, stream epoch, sequence number, and the few flags the forwarder needs (end of talkspurt, retransmit, keyframe request routing).
+- Overhead per packet: about **20 bytes** (key ID, counter, 16-byte tag). For voice at 50 packets/s this is about 8 kbit/s, roughly 15 to 20% more than v1. Negligible for video.
+
+### Screen shares
+
+- A share gets its own **share key**, created by the sharer for each share epoch.
+- A member who presses Watch asks the sharer over the pairwise channel; the sharer sends the share key only to members on the signed list who asked. The forwarder still routes video only to watchers, as in v1.
+- When a watcher stops watching or leaves, the sharer rotates the share key (with a keyframe), so a former watcher cannot read further frames even if packets reach it.
+- The host cannot read a share it does not watch.
+
+### Things the forwarder still does
+
+NACK caches, retransmits, pacing, keyframe request throttling, rate limits, server mute (drop), stopping a share or music on the host's order, the data meter: all work on headers and sizes, without content.
+
+## 11.10 What changes for users
+
+- **Host on this PC** (local mode): works as today, now end to end. The app explains the risks before the first time: guests see your IP address; a port is opened on your router (with your permission, and only if UPnP is on); it does not work behind CGNAT or a full-tunnel VPN (detected and shown).
+- **Host on a relay**: pick a saved relay. Invites carry the relay's address. Members connect to the relay; nobody's home port is opened.
+- **Safety codes** now come from the device keys: first 5 bytes of SHA-256(`"squadvoice sas2"` || host Ed25519 key || member Ed25519 key || member X25519 key), shown on both sides as today. They work the same in both modes, and a relay cannot change them.
+- **Everyone must update.** v1 and v2 apps cannot share a room. The in-app updater makes this one click. Saved rooms from v1 need one new invite.
+
+## 11.11 Known limits
+
+- **Metadata:** the forwarder (and so the relay operator) sees IP addresses, timing and sizes, so who talks when, and when shares and music run. Hiding this needs padding and cover traffic, out of scope.
+- **Members can forge each other's media.** Room content uses shared symmetric sender keys (as SFrame and Discord's DAVE do). Every member who can read a sender's packets could also make packets that look like that sender's. Per-packet signatures would cost 64 bytes per voice packet; not planned. The forwarder and outsiders cannot forge.
+- **Availability:** a relay or host can drop traffic; encryption cannot prevent that.
+- **Trust in the host for identities:** members trust the host's signed list for who is who (verified once by safety code). A malicious host could add a member, but that member is visible in the list to everyone.
+- **What a member already received** stays readable to that member after removal.
+- **Denial of service by flooding** a link is not prevented.
+
+## 11.12 Roadmap
+
+Each phase is one pull request with tests; none is merged without the owner's approval.
+
+| Phase | Content | Done when |
+|---|---|---|
+| 0 | This design | Approved |
+| 1 | `internal/e2e`: device Ed25519 key, signed member list, pairwise Noise IK/KK channels, sender and share keys, sealing with header AAD, epoch and grace handling, replay protection | Test vectors, fuzzing of every parser, tests for tampering, wrong key, replay, removed member, old epoch. No change in app behaviour |
+| 2 | Protocol v2 in local mode: blind forwarder, all content end to end, watcher-only share keys, rekey on join and removal, `SQ2` invites, "update required" reply, update restart and resume with keys | All existing end-to-end tests pass on v2, plus: the forwarder holds no content key; a non-watcher cannot read a share; a removed member cannot read after removal; bandwidth and CPU measured |
+| 3 | `squadvoice-relay` (Linux only): claim code and owner, silent mode, invite registry, remembered members, one room, 3-minute host grace, limits, logs without content, Docker image, release workflow | Relay tests in-process and in a Linux container in CI; strangers get no reply |
+| 4 | App in relay mode: add relay (address and claim code), host on relay, members via relay, reconnects, host update over relay | End-to-end tests with a real relay process |
+| 5 | UI: host mode choice with risks, relays in Settings → Hosting, UPnP permission and switch, CGNAT and VPN detection, network status, docs | Screenshots reviewed; docs updated |
+| 6 | Hardening: security review of phases 1 to 4, beta release (`v2.0.0-beta.N`, installed by hand; the updater ignores prereleases), test with friends in local mode, and in relay mode once a server exists | Issues fixed |
+| 7 | Release `v2.0.0` | Everyone updated |
+
+Decisions taken (owner, 2026-12-13): the relay forwards for everyone (SFU); a room lives only while the host is connected; v1 apps cannot join v2 rooms; a beta round before the release; relay builds for Linux only; one owner per relay, others only by invite; no independent external review. No relay server exists yet: phases 3 and 4 are tested with a local Linux container, and a VPS is needed only for the real-world test in phase 6.
