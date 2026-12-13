@@ -32,7 +32,7 @@ Any member can play the sound of one application on their PC (Spotify, a browser
 | `internal/proto` | `music.go`: messages and Caps bits |
 | `internal/server` | `music.go` (policy, stream, MusicInfo), `music_relay.go` (relay, repairs, track data) |
 | `internal/engine` | `music.go`: start and stop, listener state, mixing, host controls, `MusicView` |
-| `internal/ui` | `music.go` (header action, picker), `musiccard.go` (the Music player card) |
+| `internal/ui` | `music.go` (header action, picker), `musicstrip.go` (the music strip above the voice bar) |
 
 ## 9.3 Capture and encoding
 
@@ -91,9 +91,9 @@ None of this allocates on the render thread or on the voice path; the existing a
 
 ## 9.8 UI
 
-- The room header has a music note button next to the share button (same style; dimmed when music cannot be played, a click says why; lit while you play). With the host tabs in a window narrower than 400 dp there is no room for a third icon, so the action becomes a slim "Play music for the room" row at the top of the list.
+- The room header has a music note button next to the share button (same style; dimmed when music cannot be played, a click says why; lit while you play). The host's header also has the crown, so it has four buttons; the title gives way first.
 - The picker sheet lists the apps that produce sound (icon from one of their windows, name, file, "Playing now"), a refresh button, the quality choice and **Start music**.
-- The Music player card is the first card of the list while music plays: avatar, "Playing from <player>'s <app>", the track with its cover, an equalizer that moves only while sound flows, volume and mute for listeners, and for the player the transport buttons and **Stop music**. The host sees **Stop music** for anyone's music.
+- The music strip sits above the voice bar while music plays: the cover (or a note tile), the title with a small equalizer that moves only while sound flows, and "Artist · <player>'s <app>" ("your <app>" for the player). A listener has a speaker button that opens a volume row above the strip (mute at the left, the percentage at the right) and closes it again. The player has previous, play or pause, next and stop buttons instead, and a thin accent border. The host who is not the player gets a stop button in the opened volume row, and **Stop their music** in the player's sheet. End and busy messages are notices at the top of the room list.
 - The equalizer asks for frames only while the music is playing and the window is visible; nothing redraws when it is silent or minimized.
 - Settings, Music tab (after Screen): a Music player card with "Lower music while people talk", the music quality and, for the host, who can play music. Data usage has a Music row.
 - The tray tooltip adds "Playing music" while you play, and the menu has **Stop music**.
@@ -105,12 +105,12 @@ None of this allocates on the render thread or on the voice path; the existing a
 - `internal/music`: the ducking envelope (80 ms down, 600 ms hold, 200 ms up), gap tracking, listener playout depth, NACK repair and concealment, player DTX, ring, track and cover, fallbacks; no allocations on the hot paths.
 - `internal/media`: matching, window titles, cover re-encoding limits and rejection of hostile pictures.
 - `internal/engine` (`music_test.go`): one player and three others over loopback with a synthetic source: the player does not hear the stream, a listener does (in stereo), a deafened one hears silence, ducking, volume and mute and their persistence, a second player is refused, host stop, policy, NACK repair under 5 % injected loss in both directions with voice flowing, app closed, pauses.
-- `internal/ui`: screenshots of every state, header and picker behaviour, Music player card controls, animation only while playing.
+- `internal/ui`: screenshots of every state, header and picker behaviour, music strip controls, animation only while playing.
 - Diagnostics (`SQUADVOICE_DIAG=1`) against the real system: `internal/media` lists the media sessions with title and artist, `internal/music` captures an active audio session for two seconds. They play nothing and write nothing.
 
 ## 9.10 Limits
 
 - Only Windows 10 version 2004 or newer can play (process loopback capture); anyone can listen.
 - Others have no remote control of the player's app.
-- Without a media session of the app (some players and browsers do not publish one) the title comes from the window title, or the card shows only the application name.
+- Without a media session of the app (some players and browsers do not publish one) the title comes from the window title, or the strip shows only the application name.
 - A program that is paused for a long time disappears from the picker, because Windows closes its audio session; start it first.

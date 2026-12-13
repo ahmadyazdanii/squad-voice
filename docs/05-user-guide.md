@@ -8,23 +8,26 @@
 ## 5.2 Hosting
 
 1. Start SquadVoice and click **Host**.
-2. Create an invite in the invite manager. Choose:
+2. Click the crown button at the top right of the room to open the **Hosting** page, and create an invite there. Choose:
    - expiry: 15 min, 1 h (default), or 24 h
    - uses: 1 (default) to 15
 3. Click **Copy** and send the invite privately to one friend. The invite text is not displayed in the window, because it contains your IP address.
 4. When a friend joins, compare the **safety code** with them over another channel (a call or a message). If the codes differ, click **Deny**.
-5. Choose **Allow once**, **Allow and remember**, or **Deny**.
+5. A card with the person's name and safety code appears at the top of the room list. Choose **Allow**, **Allow once**, or **Deny**. The crown button shows an amber number while people wait.
    - **Allow once** lasts until you restart the server.
-   - **Allow and remember** saves the device on your PC, so it can join later without an invite or approval.
+   - **Allow** saves the device on your PC, so it can join later without an invite or approval.
 6. Connectivity: SquadVoice tries UPnP automatically for UDP port **7788**. If UPnP fails, forward UDP 7788 to your PC on your router.
 
-Invites are kept only in memory. Restarting SquadVoice revokes all invites. You can also revoke invites individually in the invite manager.
+Invites are kept only in memory. Restarting SquadVoice revokes all invites. You can also revoke invites individually in the list of active invites on the **Hosting** page.
+
+The **Hosting** page is a full page of the room window, with a back arrow (or **Esc**) to return to the room. The voice buttons stay at the bottom. It has four cards: **Invite friends**, **Room** (the lock), **Remembered devices** and **Network**.
 
 Member management:
 
-- **Remove** a remembered member: deletes the saved entry and disconnects that member.
-- **Kick**: disconnects the friend and blocks that device until you restart the server. It also forgets a remembered device.
-- **Lock room**: no new people can join. People already admitted in this run can reconnect.
+- **Remove** a remembered member: on the **Hosting** page, under **Remembered devices**. It deletes the saved entry and disconnects that member.
+- **Remove from room** (kick): click the person's row in the room list, then **Remove from room** under **As host**, and click it again to confirm. It disconnects the friend and blocks that device until you restart the server. It also forgets a remembered device.
+- **Lock room**: the switch on the **Hosting** page. No new people can join. People already admitted in this run can reconnect.
+- **Mute for everyone**: in the same person sheet, under **As host**. The person cannot unmute themselves; their row says "Muted by you", and theirs says "Muted by host".
 
 ## 5.3 Joining
 
@@ -46,6 +49,19 @@ Messages you may see:
 Saved rooms: after you join, SquadVoice saves the room. Click a saved room to rejoin without an invite. If the host's IP address changed, use a fresh invite from the host to update the room. A remembered member is admitted without approval, and the invite is not used up.
 
 Anyone with a valid invite must still be approved by the host. Share invites only with people you trust.
+
+### The room screen
+
+From top to bottom:
+
+- **The header**: the room name and how many people are here ("6 here", and "· hosting" for the host). On the right are buttons for sharing your screen, playing music, the crown for the **Hosting** page (host only) and Settings.
+- **The room list**: one plain row per person, with their name (a star marks the host), what they do (**Speaking**, **Muted**, their ping and so on) and small signs on the right. Messages and, for the host, join requests are at the top of the list. The list scrolls when the room is long.
+- **The music strip**: while music plays, a strip with the cover, the title and who plays it sits above the voice buttons. See 5.12.
+- **The voice buttons**: **Deafen**, the big microphone button and **Leave**.
+
+Click another person's row to open their **sheet**. Under **For you** it has their volume (0-200%), **Watch screen** while they share, and **Mute for me**. The host also has **As host**: **Mute for everyone**, **Stop their screen share**, **Stop their music** and **Remove from room**. Close the sheet with **Esc**, the close button, or a click outside it.
+
+![A person's sheet](images/user-sheet.png)
 
 ## 5.4 Hotkeys
 
@@ -84,7 +100,7 @@ Tip for noisy rooms: keep noise suppression on **AI**. For a very noisy room, us
 
 **Data usage** is the first card on **Settings → General**. In a room, it shows a table with three rows: **Voice**, **Screen share**, and **Total**. Each row shows the current upload and download rate and the session totals. The Screen share row shows dashes until video is sent or received. As the host, the voice and screen you relay for others are included. Outside a room, the card asks you to join or host a room.
 
-Per-user settings in the user list: volume (0-200%) and local mute. These apply only to your own playback.
+Per-user settings in the person's sheet (click their row): volume (0-200%) and **Mute for me**. These apply only to your own playback.
 
 ## 5.6 Mic test
 
@@ -147,7 +163,7 @@ For the security design, see [07-security.md](07-security.md).
 ## 5.10 Packet loss and ping
 
 - The number beside a person is that person's own connection to the host.
-- Your own row shows upload and download loss separately.
+- Your own row shows upload and download loss separately, under your name.
 - The host's ping is about 0, because the server runs on the host's PC.
 
 To reduce loss:
@@ -202,7 +218,7 @@ The share hotkey is not set by default. You can set it in **Settings → Shortcu
 
 ### Watch a share
 
-- A sharer shows a **LIVE** chip next to their name in the user list.
+- A sharer shows a **LIVE** chip on the right of their row in the room list.
 - A small speaker next to the chip means that share has sound.
 - Click the chip to open the viewer window. Click it again to close the window and stop watching. A filled chip means you are watching.
 - An eye icon next to a name means that person is watching a share.
@@ -238,7 +254,7 @@ These settings appear under **Settings → Screen → As the host**, when you ho
 
 - **Who can share**: **Everyone** (default), **Only me**, or **Nobody**. Changing it to **Only me** or **Nobody** ends the shares of other people at once.
 - **Upload limit for video (Mbit/s)**: **Auto** (default, no fixed limit), 3, 6, 10, or 20. This limits the total video your PC sends for all viewers together. With a 10 Mbit/s limit and four viewers, each viewer gets at most 2.5 Mbit/s.
-- **Stop someone's share**: expand the row of the user in the user list. When that user is sharing, a **Stop sharing** button appears. The sharer sees "The host stopped your screen share."
+- **Stop someone's share**: click the row of the person in the room list. While they share, **Stop their screen share** appears under **As host** in their sheet. The sharer sees "The host stopped your screen share."
 
 ## 5.12 Music player
 
@@ -247,7 +263,7 @@ Play the sound of one app (Spotify, a browser tab with YouTube or SoundCloud, a 
 ### Play music
 
 1. Start the music in your app first.
-2. Click the music note button at the top of the room, next to the share button. (With the host tabs in a narrow window the button is a row, **Play music for the room**, at the top of the list.)
+2. Click the music note button at the top of the room, next to the share button.
 3. Pick the app. Apps that are playing sound now are marked "Playing now". The button with the circular arrow refreshes the list.
 4. Choose the quality: **Low** (96 kbit/s, saves data), **Normal** (128, the default, good for most music) or **High** (320, the best sound; it needs a good connection). All are stereo. The host uploads one copy of the music for each listener, so High costs the host 320 kbit/s per listener.
 5. Click **Start music**.
@@ -256,13 +272,13 @@ Only the sound of the app you picked is sent. Nothing else on your PC is capture
 
 One person plays at a time. While somebody does, the music button is dimmed and says who plays.
 
-### The Music player card
+### The music strip
 
-The Music player card is at the top of the room list while music plays. It shows who plays what, the track title and artist, and the album cover when the app gives them. The bars move while sound flows and rest when it is paused. If the app does not report a track, you see only its name.
+While music plays, a strip sits right above the voice buttons. It shows the album cover when the app gives one, the track title with small bars, and the line "Artist · Sara's Spotify" (for the player: "your Spotify"). The bars move while sound flows and rest when it is paused. If the app does not report a track, you see only the app's name.
 
-- **Listeners**: the speaker button mutes the Music player for you only, and the slider sets its volume from 0 to 200 %. Both are remembered for each host. A muted Bot also stops using your download.
-- **The player**: the buttons below the track go to the previous track, pause or play, and the next track in the app. They need an app that shows up in the Windows media controls. **Stop music** ends it. The tray menu has **Stop music** too, and the tray tooltip says "Playing music".
-- **The host** can press **Stop music** for anyone's music.
+- **Listeners**: click the speaker button to open the volume row above the strip. Its button mutes the music for you only, and the slider sets its volume from 0 to 200 %. Click the speaker again to close the row. Both settings are remembered for each host. A muted Music player also stops using your download.
+- **The player**: the strip has buttons for the previous track, pause or play, the next track, and **stop** (the red one). They need an app that shows up in the Windows media controls. The strip has a thin blue border while you play. The tray menu has **Stop music** too, and the tray tooltip says "Playing music".
+- **The host** can stop anyone's music with the red stop button in the opened volume row, or with **Stop their music** in the player's sheet.
 
 Deafening yourself silences the Music player like everyone else.
 
