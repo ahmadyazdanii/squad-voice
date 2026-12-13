@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -110,6 +111,25 @@ func (a *App) openViewer(uid uint8, name string) {
 		a.invalidate()
 		v.run()
 	}()
+}
+
+// resumeHub carries out what the engine asks after an update restart: the
+// shares the user watched before open again (the engine already watches them,
+// so this only adds the windows), and the short messages are shown.
+func (a *App) resumeHub() {
+	for _, ev := range a.be.TakeResumeEvents() {
+		switch ev.Kind {
+		case engine.ResumeViewer:
+			a.openViewer(ev.UID, ev.Name)
+		case engine.ResumeToast:
+			// Several can follow each other (share, music): keep them together.
+			msg := ev.Text
+			if cur := a.currentToast(); cur != "" && strings.HasSuffix(cur, "resumed") {
+				msg = cur + ". " + msg
+			}
+			a.showToast(msg)
+		}
+	}
 }
 
 // closeViewer closes the window of uid and stops watching.

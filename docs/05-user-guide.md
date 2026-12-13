@@ -343,8 +343,8 @@ When an update is ready:
 
 What happens to your call:
 
-- **You are a guest and press Update now.** The app restarts, shows "Updating… rejoining", and puts you back in the room by itself. The host does not have to approve you again. If you were sharing your screen or playing music, start it again.
-- **You are the host and press Update now.** The room stays: the others see "Host is updating — reconnecting…" for a few seconds, then come back without new invites and without asking you again. Invites, the lock, host mutes and the sharing and music rules are kept. Your own screen share and music stop; start them again.
+- **You are a guest and press Update now.** The app restarts, shows "Updating… rejoining", and puts you back in the room by itself. The host does not have to approve you again. Your mute and deafen are kept (if the saved state cannot be read, you come back muted). Your screen share and music come back on the same window or display and app if they are still there; otherwise a notice says they stopped, and you start them again. Windows you were watching reopen if the sharer is still sharing.
+- **You are the host and press Update now.** The room stays: the others see "Host is updating — reconnecting…" for a few seconds, then come back without new invites and without asking you again. Invites, the lock, host mutes and the sharing and music rules are kept. Your mute and deafen are kept too. Your own screen share and music come back if their targets are still there; otherwise a notice says they stopped, and you start them again. If the host's sharing rules refuse your share, the notice gives the host's reason.
 
 The update is checked against a signature that is built into the app before it is installed, and the new program is tested before it replaces the old one. If anything goes wrong, nothing is changed and the app says why. The previous program stays next to the new one as `SquadVoice.exe.old` for a minute, then it is deleted. If the new version does not start at all, rename `SquadVoice.exe.old` back to `SquadVoice.exe`.
 

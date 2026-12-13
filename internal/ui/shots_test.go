@@ -46,6 +46,8 @@ type fakeBackend struct {
 	watched map[uint8]bool
 	vsize   map[uint8]image.Point
 	vcalls  int
+	// resumeEv are the events TakeResumeEvents hands out once.
+	resumeEv []engine.ResumeEvent
 
 	// Picker previews by source id; a missing one fails.
 	thumbs, icons map[string]*image.RGBA
@@ -164,6 +166,13 @@ func (f *fakeBackend) Watch(uid uint8, on bool) error {
 	}
 	f.watched[uid] = on
 	return nil
+}
+func (f *fakeBackend) TakeResumeEvents() []engine.ResumeEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ev := f.resumeEv
+	f.resumeEv = nil
+	return ev
 }
 func (f *fakeBackend) SetViewerSize(uid uint8, w, h int) {
 	f.mu.Lock()

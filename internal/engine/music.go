@@ -67,6 +67,8 @@ type musicState struct {
 
 	mu       sync.Mutex
 	player   *music.Player
+	pid      uint32              // the app the player plays
+	quality  config.MusicQuality // the quality it was started with
 	media    music.Media
 	gen      uint64
 	endText  string
@@ -285,6 +287,11 @@ func (l musicLink) SendMusicAudioPayload(pl []byte) error {
 // the room, at the quality of the settings. It returns once the capture runs,
 // or with an error in words for the user.
 func (e *Engine) StartMusic(pid uint32) error {
+	return e.startMusic(pid, e.cfg.Get().MusicQuality)
+}
+
+// startMusic is StartMusic with the quality given.
+func (e *Engine) startMusic(pid uint32, q config.MusicQuality) error {
 	e.mus.op.Lock()
 	defer e.mus.op.Unlock()
 	sess := e.cur.Load()
@@ -338,7 +345,7 @@ func (e *Engine) StartMusic(pid uint32) error {
 
 	cfg := music.PlayerConfig{
 		Link: musicLink{sess, e.opt.VideoDropOut}, PID: app.PID, Exe: app.Exe, App: app.Name,
-		Quality: music.FromConfig(e.cfg.Get().MusicQuality), Epoch: epoch,
+		Quality: music.FromConfig(q), Epoch: epoch,
 		Capture: e.opt.MusicSource, Media: e.mediaReader(),
 		WindowTitle: func() string { return e.windowTitle(app.Exe) },
 		OnEnd:       func(err error) { go e.onMusicEnd(gen, err) },
@@ -353,6 +360,7 @@ func (e *Engine) StartMusic(pid uint32) error {
 	}
 	e.mus.mu.Lock()
 	e.mus.player, e.mus.media = p, cfg.Media
+	e.mus.pid, e.mus.quality = app.PID, q
 	e.mus.mu.Unlock()
 	e.startMusicWatch()
 	e.notify()

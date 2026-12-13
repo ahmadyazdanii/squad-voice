@@ -136,6 +136,7 @@ func (a *App) hub() {
 			a.invalidate()
 			a.viewers.invalidateAll()
 			a.shareHub(a.be.Snapshot())
+			a.resumeHub()
 			if a.onChange != nil {
 				a.onChange()
 			}

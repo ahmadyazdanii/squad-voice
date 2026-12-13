@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"squadvoice/internal/client"
 	"squadvoice/internal/resume"
 	"squadvoice/internal/server"
 )
@@ -24,11 +25,33 @@ const (
 	RestartHost  RestartKind = "host"  // the new process hosts the room again
 )
 
+// hostPayload is the payload of a host resume file: the server state, and next
+// to it (embedded, so old files stay readable and a missing "self" means
+// nothing to restore) the host user's own call state.
+type hostPayload struct {
+	server.ResumeState
+	Self json.RawMessage `json:"self,omitempty"`
+}
+
 // PrepareRestart writes the encrypted, short-lived resume file for the new
 // process, bound to token (which the new process gets on its command line).
+// Besides the room it carries the user's own call state: mute and deafen, the
+// screen share, the music and the shares being watched (see selfstate.go).
 // Call it just before starting the new program; if starting fails, call
 // CancelRestart. Outside a room it writes nothing.
 func (e *Engine) PrepareRestart(token string) (RestartKind, error) {
+	kind, err := e.writeResume(token)
+	e.mu.Lock()
+	if err == nil && kind != RestartNone {
+		e.restartToken = token
+	} else {
+		e.restartToken = ""
+	}
+	e.mu.Unlock()
+	return kind, err
+}
+
+func (e *Engine) writeResume(token string) (RestartKind, error) {
 	if e.opt.DataDir == "" {
 		return RestartNone, errors.New("engine: no data directory")
 	}
@@ -38,18 +61,25 @@ func (e *Engine) PrepareRestart(token string) (RestartKind, error) {
 	if sess == nil {
 		return RestartNone, nil
 	}
+	room := func() (client.Room, bool) { return e.rooms.Get(hostKey) }
+	if srv == nil {
+		if _, ok := room(); !ok {
+			return RestartNone, nil // not admitted yet: nothing to rejoin
+		}
+	}
+	self, err := e.selfState().Encode()
+	if err != nil {
+		return RestartNone, err
+	}
 	if srv != nil {
-		st := srv.ExportResume()
-		if err := resume.Save(e.opt.DataDir, resume.KindHost, token, resume.HostTTL, st); err != nil {
+		p := hostPayload{ResumeState: srv.ExportResume(), Self: self}
+		if err := resume.Save(e.opt.DataDir, resume.KindHost, token, resume.HostTTL, p); err != nil {
 			return RestartNone, err
 		}
 		return RestartHost, nil
 	}
-	room, ok := e.rooms.Get(hostKey)
-	if !ok {
-		return RestartNone, nil // not admitted yet: nothing to rejoin
-	}
-	if err := resume.Save(e.opt.DataDir, resume.KindGuest, token, resume.GuestTTL, resume.GuestState{RoomID: room.ID()}); err != nil {
+	r, _ := room()
+	if err := resume.Save(e.opt.DataDir, resume.KindGuest, token, resume.GuestTTL, resume.GuestState{RoomID: r.ID(), Self: self}); err != nil {
 		return RestartNone, err
 	}
 	return RestartGuest, nil
@@ -57,6 +87,9 @@ func (e *Engine) PrepareRestart(token string) (RestartKind, error) {
 
 // CancelRestart deletes a resume file written by PrepareRestart.
 func (e *Engine) CancelRestart() {
+	e.mu.Lock()
+	e.restartToken = ""
+	e.mu.Unlock()
 	if e.opt.DataDir != "" {
 		resume.Remove(e.opt.DataDir)
 	}
@@ -65,7 +98,18 @@ func (e *Engine) CancelRestart() {
 // CloseForUpdate is Close for a restart that brings the room back: a hosted
 // room is not closed but handed over (clients are told to wait), a guest
 // leaves normally.
+//
+// The resume file is written again first: PrepareRestart ran before the new
+// program was started, and the user may have muted, stopped a share or changed
+// anything else since. The new process only reads the file once this one has
+// let go of the single-instance lock, which is after this call.
 func (e *Engine) CloseForUpdate() {
+	e.mu.Lock()
+	token := e.restartToken
+	e.mu.Unlock()
+	if token != "" {
+		_, _ = e.writeResume(token) // on an error the first file stays
+	}
 	e.handoff.Store(true)
 	e.Close()
 }
@@ -84,29 +128,46 @@ func (e *Engine) ResumeAfterUpdate(token string) (RestartKind, error) {
 	}
 	switch kind {
 	case resume.KindHost:
-		var st server.ResumeState
-		if json.Unmarshal(raw, &st) != nil {
+		var p hostPayload
+		if json.Unmarshal(raw, &p) != nil {
 			return RestartNone, ErrNoResume
 		}
+		self, serr := resume.Decode(p.Self)
+		e.applySelfMute(self, serr)
 		e.setResuming("Updating… restoring the room")
-		if err := e.host(&st); err != nil {
+		if err := e.host(&p.ResumeState); err != nil {
 			e.setResuming("")
 			return RestartNone, err
 		}
+		e.startRestore(self)
 		return RestartHost, nil
 	case resume.KindGuest:
 		var g resume.GuestState
 		if json.Unmarshal(raw, &g) != nil {
 			return RestartNone, ErrNoResume
 		}
+		self, serr := resume.Decode(g.Self)
+		e.applySelfMute(self, serr)
 		e.setResuming("Updating… rejoining")
 		if err := e.JoinRoom(g.RoomID); err != nil {
 			e.setResuming("")
 			return RestartNone, err
 		}
+		e.startRestore(self)
 		return RestartGuest, nil
 	}
 	return RestartNone, ErrNoResume
+}
+
+// startRestore begins restoring the rest of the self state once the session is
+// up. Mute and deafen were applied before the session existed.
+func (e *Engine) startRestore(self *resume.SelfState) {
+	if !needsRestore(self) {
+		return
+	}
+	if sess := e.cur.Load(); sess != nil {
+		go e.restoreSelf(sess, self)
+	}
 }
 
 func (e *Engine) setResuming(s string) {
