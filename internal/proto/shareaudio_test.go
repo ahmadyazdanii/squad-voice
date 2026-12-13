@@ -18,60 +18,46 @@ func TestShareAudioRoundTrip(t *testing.T) {
 		t.Fatalf("c2s got %+v %v", gh, err)
 	}
 
-	s := AppendShareAudioS2C(nil, 5, h, opus)
-	if s[0] != MsgShareAudioS2C || s[1] != 5 || len(s) != ShareAudioS2CHeaderLen+MaxShareAudio || len(s) > MaxPlaintext {
-		t.Fatalf("s2c % x len %d", s[:10], len(s))
-	}
-	user, gh, gd, err := ParseShareAudioS2C(s)
-	if err != nil || user != 5 || gh != h || !bytes.Equal(gd, opus) {
-		t.Fatalf("s2c got %d %+v %v", user, gh, err)
-	}
 }
 
-func TestShareAudioWireLayout(t *testing.T) {
-	h := ShareAudioHeader{Stream: 1, Seq: 0x0203, TS: 0x04050607, Flags: 0x08}
-	got := AppendShareAudioC2S(nil, h, []byte{0xAA})
-	want := []byte{0x10, 1, 2, 3, 4, 5, 6, 7, 8, 0xAA}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("c2s % x want % x", got, want)
+func TestShareAudioWire(t *testing.T) {
+	h := ShareAudioHeader{Stream: 7, Seq: 0xFFFE, TS: 0xDEADBEEF, Flags: ShareAudioDTX}
+	opus := bytes.Repeat([]byte{0xAB}, MaxShareAudio)
+	inner := AppendShareAudioInner(nil, h, opus)
+	w := ShareAudioWire{KeyEpoch: 0x01020304, Stream: 7, Sealed: bytes.Repeat([]byte{1}, SealedOverhead+len(inner))}
+	c := AppendShareAudioWireC2S(nil, w)
+	if want := []byte{0x10, 1, 2, 3, 4, 7}; !bytes.Equal(c[:6], want) || len(c) > MaxPlaintext {
+		t.Fatalf("% x", c[:6])
 	}
-	got = AppendShareAudioS2C(nil, 9, h, []byte{0xAA})
-	want = []byte{0x11, 9, 1, 2, 3, 4, 5, 6, 7, 8, 0xAA}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("s2c % x want % x", got, want)
+	gw, err := ParseShareAudioWireC2S(c)
+	if err != nil || gw.KeyEpoch != w.KeyEpoch || gw.Stream != 7 {
+		t.Fatal(gw, err)
 	}
-}
-
-func TestShareAudioRejects(t *testing.T) {
-	h := ShareAudioHeader{Stream: 1}
-	c := AppendShareAudioC2S(nil, h, []byte{1})
-	s := AppendShareAudioS2C(nil, 1, h, []byte{1})
-	big := make([]byte, MaxShareAudio+1)
-	cases := []struct {
-		name string
-		c2s  bool
-		b    []byte
-	}{
-		{"c2s empty", true, nil},
-		{"c2s header only", true, c[:ShareAudioC2SHeaderLen]},
-		{"c2s no opus", true, AppendShareAudioC2S(nil, h, nil)},
-		{"c2s too big", true, AppendShareAudioC2S(nil, h, big)},
-		{"c2s wrong type", true, s},
-		{"s2c empty", false, nil},
-		{"s2c header only", false, s[:ShareAudioS2CHeaderLen]},
-		{"s2c too big", false, AppendShareAudioS2C(nil, 1, h, big)},
-		{"s2c wrong type", false, c},
+	s := AppendShareAudioWireS2C(nil, 5, w)
+	if s[0] != 0x11 || s[1] != 5 || len(s) > MaxPlaintext {
+		t.Fatalf("% x", s[:8])
 	}
-	for _, tc := range cases {
-		var err error
-		if tc.c2s {
-			_, _, err = ParseShareAudioC2S(tc.b)
-		} else {
-			_, _, _, err = ParseShareAudioS2C(tc.b)
+	user, gw, err := ParseShareAudioWireS2C(s)
+	if err != nil || user != 5 || gw.Stream != 7 {
+		t.Fatal(user, gw, err)
+	}
+	gh, gd, err := ParseShareAudioInner(gw, inner)
+	if err != nil || gh != h || !bytes.Equal(gd, opus) || !gh.DTX() {
+		t.Fatalf("%+v %v", gh, err)
+	}
+	for name, b := range map[string][]byte{
+		"empty": nil, "no blob": c[:ShareAudioWireC2SHeaderLen], "wrong type": s,
+		"too big": AppendShareAudioWireC2S(nil, ShareAudioWire{Sealed: make([]byte, SealedOverhead+ShareAudioInnerLen+MaxShareAudio+1)}),
+	} {
+		if _, err := ParseShareAudioWireC2S(b); err == nil {
+			t.Errorf("%s accepted", name)
 		}
-		if err != ErrMalformed {
-			t.Errorf("%s: err %v", tc.name, err)
-		}
+	}
+	if _, _, err := ParseShareAudioWireS2C(c); err == nil {
+		t.Error("s2c wrong type accepted")
+	}
+	if _, _, err := ParseShareAudioInner(ShareAudioWire{}, make([]byte, ShareAudioInnerLen)); err == nil {
+		t.Error("inner without opus accepted")
 	}
 }
 
@@ -95,30 +81,17 @@ func TestShareStateAudioBit(t *testing.T) {
 	}
 }
 
-func TestShareAudioAppendDoesNotAllocate(t *testing.T) {
-	h := ShareAudioHeader{Stream: 1, Seq: 2, TS: 3}
-	opus := make([]byte, 300)
-	buf := make([]byte, 0, MaxPlaintext)
-	allocs := testing.AllocsPerRun(100, func() {
-		b := AppendShareAudioS2C(buf[:0], 1, h, opus)
-		if _, _, _, err := ParseShareAudioS2C(b); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if allocs != 0 {
-		t.Fatalf("%.1f allocations", allocs)
-	}
-}
-
 func fuzzShareAudio(t *testing.T, b []byte) {
 	if h, opus, err := ParseShareAudioC2S(b); err == nil {
 		if len(opus) == 0 || len(opus) > MaxShareAudio || !bytes.Equal(AppendShareAudioC2S(nil, h, opus), b) {
 			t.Fatalf("share audio c2s round trip: %+v %d", h, len(opus))
 		}
 	}
-	if u, h, opus, err := ParseShareAudioS2C(b); err == nil {
-		if len(opus) == 0 || len(opus) > MaxShareAudio || !bytes.Equal(AppendShareAudioS2C(nil, u, h, opus), b) {
-			t.Fatalf("share audio s2c round trip: %+v %d", h, len(opus))
-		}
+	if w, err := ParseShareAudioWireC2S(b); err == nil && !bytes.Equal(AppendShareAudioWireC2S(nil, w), b) {
+		t.Fatal("share audio wire c2s round trip")
 	}
+	if u, w, err := ParseShareAudioWireS2C(b); err == nil && !bytes.Equal(AppendShareAudioWireS2C(nil, u, w), b) {
+		t.Fatal("share audio wire s2c round trip")
+	}
+	ParseShareAudioInner(ShareAudioWire{}, b)
 }

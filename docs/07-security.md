@@ -1,68 +1,75 @@
 # 7. Security
 
-This document describes the security design of SquadVoice: threat model, join flow, cryptography, hardening checklist, and known limits. Wire formats are in [02-protocol.md](02-protocol.md).
+This document describes the security design of SquadVoice (protocol version 2): threat model, join flow, cryptography, hardening checklist, and known limits. Wire formats are in [02-protocol.md](02-protocol.md); the end-to-end design and its reasons are in [11-e2e-and-relay.md](11-e2e-and-relay.md).
 
 ## 7.1 Threat model
 
-| Party | Trust |
-|-------|-------|
-| Host | Trusted to relay. The host can technically access all audio and shared screens (see 7.6). |
-| Admitted participants | Trusted to be who their approved key says. They cannot impersonate each other. |
-| Strangers on the internet | Untrusted. They can send datagrams to the UDP port; they must not get a reply or a session without a valid invite or membership. |
-| Holder of a leaked invite | Can attempt to join until the invite is used, expired, or revoked. Stopped by approval (7.2). |
-| Network observers | Can see packet sizes, timing, and the host's IP address. Cannot read content. |
+Everything a member sends (voice, share video and sound, music and its track data, names) is **sealed end to end**. The "forwarder" is the part of the host's app that receives packets and passes them on; it holds no content key.
 
-Out of scope: malware on a participant's PC (see 7.6).
+| Party | Can | Cannot |
+|-------|-----|--------|
+| **Host's forwarder** (the host's server part) | See IP addresses, timing, sizes, who is in the room, who talks, shares or plays music when. Drop, delay or reorder packets. Admit or refuse transport sessions. | Read any content, name, track data or room state. Add a member or swap a member's key (the signed list decides). Impersonate the host. Turn a changed header into other content: it only makes the packet fail. |
+| **Host (as a person)** | Everything a member can, plus admit and remove members, sign the member list. | Read a share it is not watching. Read anything sent before it joined, or after it left. |
+| **Member** | Read what is sent to the whole room (voice, music), and the shares it watches. | Read a share it does not watch. Read anything before it joined or after it was removed. |
+| **Removed member** | Keep what it already received. | Read anything sent after the removal, even if packets are still forwarded to it. |
+| **Strangers on the internet** | Send datagrams to the UDP port. | Get a reply or a session without a valid invite or membership. A stranger who knows the host key gets nothing but, for an Init of another version with a valid mac1, one 10-byte "update required" datagram. |
+| **Holder of a leaked invite** | Knock until the invite is used, expired or revoked. | Get in without the host's approval (7.3). |
+| **Network observers** | See packet sizes, timing and the host's IP address. | Read headers or content (the transport layer is encrypted too). |
+
+Out of scope: malware on a participant's PC (see 7.6), hiding who talks when, denial of service by flooding.
 
 ## 7.2 Identity
 
-- Each install has a long-term **X25519 static key** pair. This is the device identity.
-- The private key is stored in `%AppData%\SquadVoice\identity.bin`, encrypted with **Windows DPAPI** (`CryptProtectData`, current user scope).
-- Clients **pin the host's static public key** from the invite (or from a saved room).
-- The hosting user's own client uses a **fresh random keypair generated in-process per run**. It is registered with the server as the "host key". No file is written for it.
+- Each install has a long-term **device identity**: an **X25519** key (Noise static key, pairwise channels, and the forwarder's own key when hosting) and an **Ed25519** key (signs the device's announcements; the host's one signs the member list, registry and rules). Both are stored in `%AppData%\SquadVoice\identity.bin`, encrypted with **Windows DPAPI** (`CryptProtectData`, current user scope). A file from before the Ed25519 key existed is upgraded in place.
+- A device proves that its two keys belong together with a **binding**: Ed25519 over `"squadvoice e2e v2 id"` plus the X25519 key, sent inside a Noise-authenticated message (the join request). The binding alone is no proof; the authenticated channel is.
+- Members **pin the host** from the invite (or a saved room): the forwarder key, the host's Ed25519 key, the host's device key and the room ID. A saved room of version 1 pins only the device key; the host's Ed25519 key and room ID are learned over the channel to that key (HostHello) and saved, so the old room keeps its trust (02-protocol 2.12.5).
+- The hosting user's member client uses the **device identity** for its end-to-end identity and a **fresh random keypair per run** only for its Noise session with its own forwarder. The forwarder's static key stays the device X25519 key, which saved rooms and invites pin.
+- **No key is stored for content.** Sender keys and share keys exist in memory only, are made fresh on every process start, every member-list change and every share rotation, and are wiped after use.
 
 ## 7.3 Join flow
 
 1. The host creates an invite and sends it privately to one friend.
 2. The friend pastes the invite into SquadVoice.
-3. After the handshake, the friend is in the **waiting room**: not in the roster, hears nothing, and voice packets are dropped.
-4. Both sides display the same **safety code**: 8 Crockford characters in the form `XXXX-XXXX`, equal to the first 5 bytes of SHA-256(`"squadvoice sas"` || Noise handshake hash).
+3. After the transport handshake, the friend is in the **waiting room**: not in the member list, hears nothing, and voice packets are dropped. The friend opens a channel to the host (Noise IK, through the forwarder, which can only route it) and sends a **join request** with its identity and the name it asks for.
+4. Both sides display the same **safety code**: 8 Crockford characters in the form `XXXX-XXXX`, the first 5 bytes of SHA-256(`"squadvoice sas2"` || host Ed25519 key || member Ed25519 key || member X25519 key). It depends only on device keys, so no forwarder can influence it.
 5. The friends compare the safety code over another channel (a call or a message). A mismatch means interception or a stolen invite: the host denies.
 6. The host chooses one of:
-   - **Allow once**: lasts until the host restarts the server, so reconnects work.
-   - **Allow and remember**: the device is stored in `members.json` on the host (public key, name, date). Later joins need no invite and no approval.
+   - **Allow once**: lasts **until the person leaves** (Leave, closing the app, or not being back within the 2-minute reconnect window). A network drop or an update restart does not end it; after a leave the person needs a new invite and a new approval. During the run the person is pinned to the signing key it first showed.
+   - **Allow and remember**: the device is stored in `members.json` on the host (X25519 key, Ed25519 key, name, date). Later joins need no invite and no approval.
    - **Deny**.
 7. An invite with uses left is reserved to the waiting client key. A use is consumed when the host allows or denies.
+8. After Allow, the host signs a new **member list** (epoch + 1) and sends it to every member over the pairwise channels. Every member makes new sender keys for the epoch and sends them to the others. The newcomer receives only keys made after it joined, so it cannot read what was sent before.
+
+A device remembered by version 1 (no Ed25519 key known) is admitted without approval the first time it joins with version 2, shows its signing key inside its authenticated join request, and the key is saved (and pinned from then on).
 
 Member management on the host:
 
 - **Remove a remembered member**: removes the stored entry and disconnects the member.
-- **Kick**: disconnects the client and bans its key until the server restarts. Kicking also forgets a remembered device.
+- **Kick**: disconnects the client and bans its key until the server restarts. Kicking also forgets a remembered device. A new member list without the person is signed and every member makes new keys, which the removed person never gets.
 - **Lock room**: no new sessions, except reconnects of people already admitted in this run.
 
 Rejoin for clients:
 
-- The client saves **rooms** (host public key, candidates, label) for one-click rejoin as a member.
+- The client saves **rooms** (forwarder key, host Ed25519 key, host device key, room ID, candidates, label) for one-click rejoin as a member.
 - If the host's IP address changed, a fresh invite updates the room. A remembered member is admitted without approval, and the invite is not consumed.
 
 ## 7.4 Cryptography
 
 | Item | Value |
 |------|-------|
-| Handshake pattern | `Noise_IKpsk2_25519_AESGCM_SHA256` |
-| Library | `github.com/flynn/noise` v1.1.0; `golang.org/x/crypto` (current) |
-| Roles | client = initiator, host = responder |
-| Prologue | `squadvoice/1` |
-| Properties | mutual authentication, forward secrecy, encrypted client identity |
-| Transport keys | the two Noise split keys (AES-256-GCM) |
-| Transport counter | explicit counter with a 1024-entry replay window (Noise section 11.4) |
+| Transport handshake | `Noise_IKpsk2_25519_AESGCM_SHA256`, prologue `squadvoice/2`, client = initiator, host = responder |
+| Pairwise channels | Noise `IK` (member to host) and `KK` (member to member), `25519_AESGCM_SHA256`, prologue `squadvoice/2 pair` + room ID; forward secret; explicit counters and a replay window |
+| Content | AES-256-GCM; subkey = HKDF-SHA256(sender key, `"squadvoice e2e v2 content"` + stream + epoch + key ID); nonce = stream + 64-bit counter; the routing header is the additional data; 23 bytes of overhead |
+| Signatures | Ed25519: member list (`"squadvoice e2e v2 roster"`), registry, rules, identity binding |
+| Library | `github.com/flynn/noise` v1.1.0; `golang.org/x/crypto`; the Go standard library (`crypto/hkdf`, `crypto/aes`, `crypto/ed25519`) |
+| Properties | transport: mutual authentication, forward secrecy, encrypted client identity; content: confidentiality and integrity per sender key, replay protection, no cross-stream nonce reuse |
 
 Other cryptographic elements:
 
-- **mac1**: HMAC-SHA256 keyed by SHA-256(`"squadvoice mac1"` || host static public key). Checked first, in constant time, before any curve operation. See [02-protocol.md](02-protocol.md) 2.4.4.
+- **mac1**: HMAC-SHA256 keyed by SHA-256(`"squadvoice mac1"` || host static public key). Checked first, in constant time, before any curve operation. See [02-protocol.md](02-protocol.md) 2.4.4. The same check lets a v2 host tell an app of another version to update with one small datagram, without any public-key work.
 - **Invite ID**: first 8 bytes of SHA-256(`"squadvoice invite id"` || secret).
-- **Safety code**: first 5 bytes of SHA-256(`"squadvoice sas"` || Noise handshake hash), 8 Crockford characters.
-- **Key lifetime**: keys last one session. There is no mid-session rekey.
+- **Safety code**: see 7.3.
+- **Key lifetime**: a room sender key lasts one roster epoch (every join, leave, removal or restart of a member makes a new epoch, and every member makes a new key); a share key lasts until a watcher leaves. A replaced key stays usable for 5 s for packets in flight. Counters never repeat for a key and a key is never made twice; the process never reuses a sealer after a restart. The transport keys last one session.
 
 ## 7.5 Hardening checklist
 
@@ -79,13 +86,18 @@ Items to verify before a release:
 - [ ] The UI copies the invite text and never displays it (it contains the host IP address)
 - [ ] Identity private key is stored only in DPAPI-protected form
 - [ ] The server sets the sender user ID; clients cannot impersonate each other
-- [ ] Voice rate limit (100 packets/s per user) and size limit (400-byte Opus) are enforced
+- [ ] Voice rate limit (100 packets/s per user) and size limit (400-byte Opus, 423 sealed) are enforced
+- [ ] The forwarder holds no content key: `internal/server` imports no crypto of the end-to-end layer (a test checks it), and a tap of everything it sees opens no voice, music, share or track data
+- [ ] A non-watcher (the host included) cannot open a share; a former watcher cannot open frames after the key was replaced; a removed member cannot open what is sent after; a new member cannot open what was sent before
+- [ ] A forwarder that swaps sender IDs or alters a header only makes packets fail
+- [ ] Pairwise parsers (`internal/e2e`) and the sealed-content parsers (`internal/proto/sealed.go`) are strict and covered by fuzz tests
+- [ ] Every process start, epoch and share rotation makes new random keys; no key is written to disk
 - [ ] Video limits are enforced: 1500 packets/s per sharer, 300 retransmissions/s per viewer, one keyframe request per second per stream, and at most two sharers
 - [ ] Share sound limits are enforced: 100 packets/s per sharer (burst 50), 400 Opus bytes at most, nothing relayed from a non-sharer, a paused share, or another epoch; the new parsers are covered by the fuzz test
 - [ ] Video fragment, frame, and picture size bounds are enforced (1100-byte fragments, 1024 per frame, pictures from 16 x 16 to 1920 x 1088)
 - [ ] Opus is CBR at the selected quality (20, 28 or 40 kbps), so packet sizes do not reveal speech level (RFC 6562); packet sizes change only when adaptive FEC switches, which reveals network conditions only
 - [ ] Voice gate hang time uses random exponential overhang per RFC 6562
-- [ ] Names are sanitized as in 02-protocol.md 2.9.5
+- [ ] Names are sanitized as in 02-protocol.md 2.9.5, and appear only in the signed member list
 - [ ] Every parser is bounds-checked and covered by fuzz tests
 - [ ] Opus decoding is wrapped in `recover`
 - [ ] The UDP port is open only while hosting
@@ -97,27 +109,32 @@ Items to verify before a release:
 
 ## 7.6 Known limits
 
-- **The host can access all audio and shared screens.** The host relays audio and screen shares, so the host sees decrypted content. Encryption is hop-by-hop, like DTLS-SRTP SFUs. Participants do not get end-to-end encryption from each other.
+- **Metadata is visible to the forwarder, which is the host's own app.** It sees IP addresses, when someone talks, shares or plays music, packet sizes and timing, who is in the room. It cannot read content. Hiding this would need padding and cover traffic and is not planned.
+- **The host can read what any member can**: voice and music (they go to the whole room), and a share it watches. It can no longer read a share it does not watch, or anything from before it joined or after it left.
+- **Members can forge each other's media.** Room content uses shared symmetric sender keys (like SFrame): every member who can read a sender's packets could also make packets that look like that sender's, to the members who hold the key. The forwarder and outsiders cannot forge. Per-packet signatures (64 bytes a packet) are not planned.
+- **Trust in the host for identities.** Members trust the host's signed list for who is who. The safety code is how a host and a newcomer check each other once. A malicious host could add a member, but that member is then visible in the list to everyone.
+- **What a member already received stays readable to it** after it is removed or leaves. A watcher who leaves keeps the frames it got.
+- **A short overlap.** For up to 5 s the previous epoch's keys still open packets in flight; a removed member never gets a new key.
 - **Participants see the host's IP address.** The invite contains the host's candidate addresses.
-- **Metadata is visible.** Encryption hides content, not who talks when. Packet timing and sizes are observable.
 - **Malware on a participant's PC is not protected against.**
-- **No mid-session rekey.** Keys last one session.
+- **Denial of service by flooding** a link is not prevented.
 - **Unsigned executable.** Windows SmartScreen warns on first run. (The in-app updater does not rely on code signing: it verifies its own signature, section 7.9.)
+- **Everyone must update to join.** Version 1 and version 2 apps cannot share a room; a v2 host answers an app of another version with "update required".
 
 ## 7.7 Screen sharing
 
-Screen sharing runs inside the same encrypted session as voice, and the host controls it the same way. The design is in [08-screen-share.md](08-screen-share.md) section 8.8.
+Screen sharing runs inside the same encrypted session as voice, sealed end to end with a **share key**, and the host controls it the same way. The design is in [08-screen-share.md](08-screen-share.md) section 8.8.
 
 Encryption and identity:
 
-- Video uses the existing Noise session and AES-256-GCM. It adds no keys, ports, or handshakes.
+- Video uses the existing Noise session for the hop and is sealed with the sharer's share key (AES-256-GCM). It adds no ports or handshakes. The share key is made by the sharer and sent **only to the members who are watching**, over their pairwise channels (WatchRequest, ShareKey). The host and the forwarder cannot open a share they do not watch. When a watcher stops, is not heard from for 6 s, or leaves, the sharer makes a new key for those who remain and forces a keyframe, so the former watcher cannot open what follows.
 - The server sets the sender's user ID on every video packet. A client cannot send video as another user.
 
 Share sound:
 
-- Share sound rides the same session and the same keys as voice and video (payload types `0x10` and `0x11`). It adds nothing to the handshake and opens no port. The server sets the sharer's ID on every sound packet, and relays it only to the users who watch that share, never to the sharer.
+- Share sound rides the same session and is sealed with the same share key as the video (payload types `0x10` and `0x11`). It adds nothing to the handshake and opens no port. The server sets the sharer's ID on every sound packet, and relays it only to the users who watch that share, never to the sharer.
 - **Nothing is captured unless it is enabled.** The option "Share sound" is off by default. With it off, the sharer's PC opens no audio capture at all. With it on, the sound of the shared window's program is captured (a window share), or the sound of the whole computer without SquadVoice itself (a screen share, so that the voices of the room are not sent back). The status panel shows "Sound: On" while it is captured, and the roster shows a speaker next to the LIVE chip. A paused share sends no sound.
-- The host can hear a share's sound, like the picture and the voices, because it relays them (see 7.6).
+- The host can hear a share's sound only if it watches the share; it relays the sealed packets but holds no key for them (see 7.6).
 - Limits: a sharer may send 100 sound packets per second, with bursts of 50. A packet has at most 400 Opus bytes. The server drops sound from users who are not sharing, from a paused share, from a share that did not announce sound in its ShareState, and with a stale stream epoch. The viewer decodes the sound of a share only while it watches it, and the Opus decoder recovers from corrupt packets.
 
 Host control:
@@ -136,7 +153,7 @@ Decoder and parser bounds:
 - A fragment is at most 1100 bytes, and a frame has at most 1024 fragments.
 - The viewer holds at most 64 frames and 4 MiB of incomplete frames.
 - The decoder refuses pictures larger than 1920 x 1088 or smaller than 16 x 16, and rebuilds itself.
-- The server never parses H.264. It checks only the headers and the bounds.
+- The forwarder never parses H.264 (it cannot: the content is sealed). It checks only the clear headers and the bounds.
 
 Rate limits and no amplification:
 
@@ -156,12 +173,12 @@ Privacy indicators:
 
 Metadata and host access:
 
-- The host relays the picture, so the host can see it, in the same way the host can hear voice (see 7.6).
+- The host relays the picture sealed, so it can see it only when it watches (see 7.6).
 - Packet sizes and timing show that a share is running, as they do for voice.
 
 ## 7.8 Music player
 
-The music player runs inside the same encrypted session as voice and share sound (payload types `0x12` to `0x18`). It adds no keys, ports or handshakes. The design is in [09-music-player.md](09-music-player.md).
+The music player runs inside the same encrypted session as voice and share sound (payload types `0x12` to `0x18`). Audio, track data (title, artist, cover) and the application name are sealed with the player's **room key**, so every member of the room can listen and the forwarder cannot. It adds no ports or handshakes. The design is in [09-music-player.md](09-music-player.md).
 
 - **Only the chosen app is captured, and nothing else.** The player picks one application; Windows process loopback then delivers only the sound of that process tree. The microphone, other apps and the system sounds are not part of it. With no music started, no capture is open.
 - **Stop at any time.** The player stops it from the Music player card or the tray menu; closing the app ends the capture and so the music; leaving the room ends it. The server drops a stream that is not refreshed for 3 s.
@@ -169,7 +186,7 @@ The music player runs inside the same encrypted session as voice and share sound
 - **The server sets the player's ID** on every audio packet and every MusicInfo, so a client cannot play as another user. Audio and track data are accepted only from the owner of the stream with the current epoch.
 - **Limits.** A player may send 100 audio packets per second (burst 50), 2 track text messages per second and 30 cover chunks per second; a listener may send 20 NACK messages per second and is repaired at most 150 frames per second. Opus payloads are at most 1000 bytes for music (320 kbit/s needs about 800; voice and share sound stay at 400). Texts (app name, title, artist) are sanitized like user names (no control, bidi or invisible characters, bounded length). A cover is at most 12 KB; the receiver checks its announced length, that it is a JPEG and that it is at most 512 x 512 before it is decoded for display, and the player re-encodes covers to 96 x 96 locally, with a decoder that refuses pictures of more than 16 million pixels.
 - **Listening is local.** Deafened users and users who muted the Music player are not sent the audio. Volume and mute are kept on the listener's PC only.
-- **The host hears it,** like all relayed audio (see 7.6).
+- **Every member hears it** (it goes to the whole room); the forwarder only relays sealed packets. After a join the player seals the track data again with its new key, so the newcomer reads it within a few seconds.
 - **Copyright.** The music is whatever the player's app plays. SquadVoice does not store or record it; the host relays it and keeps only the last 2.5 s in memory for repairs. Players are responsible for what they play and for the terms of the service they play it from.
 
 
@@ -184,7 +201,7 @@ The design is in [10-updates.md](10-updates.md). The checklist:
 - **Hash and size bound to the signature.** The program is hashed while it downloads and again just before it is installed. It is renamed atomically, and rolled back if the new program does not start.
 - **Self-test before swapping.** The new program must be a 64-bit Windows GUI executable and must answer `--update-selftest` with the expected version within 10 seconds.
 - **User consent.** Nothing is restarted or installed without the user choosing it, and never automatically in a room. "After I leave" is also the user's choice.
-- **Resume files.** DPAPI (current user) with a purpose string, 2 or 3 minute expiry, a random token on the command line, deleted before they are trusted, refused if corrupt, expired, from the future, for another kind or with a wrong token. Invite secrets exist only in this encrypted file. A banned or unapproved key is never admitted by a resume file (bans and removals are restored with it, and win over the "admitted" list).
+- **Resume files.** DPAPI (current user) with a purpose string, 2 or 3 minute expiry, a random token on the command line, deleted before they are trusted, refused if corrupt, expired, from the future, for another kind or with a wrong token. Invite secrets exist only in this encrypted file. The host's file also carries the room ID, the epoch counter, the signed registry and rules and the signing keys of the people allowed once; **no content key is ever written**: after the restart every member makes new keys and a higher epoch. A banned or unapproved key is never admitted by a resume file (bans and removals are restored with it, and win over the "admitted" list).
 - **The signing key lives only in a GitHub Actions secret** (`SQUADVOICE_UPDATE_KEY`), is exposed to one step of the release workflow of a tag build, and is never printed. The step fails when the secret is missing. Tags are created by admins only, point to `main` and cannot be moved.
 - **No tracking.** The update check sends an ordinary HTTPS request with the `User-Agent` `SquadVoice/<version>`. No installation id or user name.
 

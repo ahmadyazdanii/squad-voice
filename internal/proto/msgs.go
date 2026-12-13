@@ -5,32 +5,58 @@ import "encoding/binary"
 // All Append* functions append to dst and never allocate when dst has room.
 // All Parse* functions are bounds-checked; slices they return alias the input.
 
+// Voice carries one sealed Opus frame. The routing header (epoch, seq, flags) is
+// in the clear and is the additional data of the seal, so the forwarder cannot
+// change it without the receiver noticing; the Opus bytes are sealed.
+type Voice struct {
+	// Epoch is the roster epoch of the sender key that sealed the frame.
+	Epoch uint32
+	Seq   uint16
+	// Flags: bit 0 = last frame of the talkspurt.
+	Flags  uint8
+	Sealed []byte
+}
+
+// Sealed voice payload bounds: SealedOverhead plus 1 to MaxOpus Opus bytes.
+const (
+	voiceC2SHeaderLen = 8 // type, epoch(4), seq(2), flags
+	VoiceS2CHeaderLen = 9 // with the sender user ID after the type
+)
+
+func voiceSealedOK(n int) bool { return n > SealedOverhead && n <= SealedOverhead+MaxOpus }
+
 // AppendVoiceC2S appends a client-to-server voice payload.
-func AppendVoiceC2S(dst []byte, seq uint16, flags byte, opus []byte) []byte {
-	dst = append(dst, MsgVoiceC2S, byte(seq>>8), byte(seq), flags)
-	return append(dst, opus...)
+func AppendVoiceC2S(dst []byte, v Voice) []byte {
+	dst = append(dst, MsgVoiceC2S)
+	dst = binary.BigEndian.AppendUint32(dst, v.Epoch)
+	dst = binary.BigEndian.AppendUint16(dst, v.Seq)
+	dst = append(dst, v.Flags)
+	return append(dst, v.Sealed...)
 }
 
 // ParseVoiceC2S parses a client-to-server voice payload.
-func ParseVoiceC2S(p []byte) (seq uint16, flags byte, opus []byte, err error) {
-	if len(p) < 4 || p[0] != MsgVoiceC2S {
-		return 0, 0, nil, ErrMalformed
+func ParseVoiceC2S(p []byte) (Voice, error) {
+	if len(p) < voiceC2SHeaderLen || p[0] != MsgVoiceC2S || !voiceSealedOK(len(p)-voiceC2SHeaderLen) {
+		return Voice{}, ErrMalformed
 	}
-	return binary.BigEndian.Uint16(p[1:]), p[3], p[4:], nil
+	return Voice{Epoch: binary.BigEndian.Uint32(p[1:]), Seq: binary.BigEndian.Uint16(p[5:]), Flags: p[7], Sealed: p[8:]}, nil
 }
 
 // AppendVoiceS2C appends a server-to-client voice payload.
-func AppendVoiceS2C(dst []byte, user uint8, seq uint16, flags byte, opus []byte) []byte {
-	dst = append(dst, MsgVoiceS2C, user, byte(seq>>8), byte(seq), flags)
-	return append(dst, opus...)
+func AppendVoiceS2C(dst []byte, user uint8, v Voice) []byte {
+	dst = append(dst, MsgVoiceS2C, user)
+	dst = binary.BigEndian.AppendUint32(dst, v.Epoch)
+	dst = binary.BigEndian.AppendUint16(dst, v.Seq)
+	dst = append(dst, v.Flags)
+	return append(dst, v.Sealed...)
 }
 
 // ParseVoiceS2C parses a server-to-client voice payload.
-func ParseVoiceS2C(p []byte) (user uint8, seq uint16, flags byte, opus []byte, err error) {
-	if len(p) < 5 || p[0] != MsgVoiceS2C {
-		return 0, 0, 0, nil, ErrMalformed
+func ParseVoiceS2C(p []byte) (user uint8, v Voice, err error) {
+	if len(p) < VoiceS2CHeaderLen || p[0] != MsgVoiceS2C || !voiceSealedOK(len(p)-VoiceS2CHeaderLen) {
+		return 0, Voice{}, ErrMalformed
 	}
-	return p[1], binary.BigEndian.Uint16(p[2:]), p[4], p[5:], nil
+	return p[1], Voice{Epoch: binary.BigEndian.Uint32(p[2:]), Seq: binary.BigEndian.Uint16(p[6:]), Flags: p[8], Sealed: p[9:]}, nil
 }
 
 // Ping state flags.
@@ -121,15 +147,22 @@ func ParseLinkStats(b []byte) (LinkStats, error) {
 	return LinkStats{LossPercent: b[1], JitterMs: binary.BigEndian.Uint16(b[2:])}, nil
 }
 
-// AppendStatus appends a Status payload.
-func AppendStatus(dst []byte, status byte) []byte { return append(dst, MsgStatus, status) }
+// StatusLen is the encoded size of a Status payload.
+const StatusLen = 3
 
-// ParseStatus returns the status value.
-func ParseStatus(b []byte) (byte, error) {
-	if len(b) != 2 || b[0] != MsgStatus {
-		return 0, ErrMalformed
+// AppendStatus appends a Status payload. host is the user ID of the host's own
+// member client (0: not known yet): a waiting member needs it to open its
+// pairwise channel to the host before it is in the room.
+func AppendStatus(dst []byte, status, host byte) []byte {
+	return append(dst, MsgStatus, status, host)
+}
+
+// ParseStatus returns the status value and the host user ID.
+func ParseStatus(b []byte) (status, host byte, err error) {
+	if len(b) != StatusLen || b[0] != MsgStatus {
+		return 0, 0, ErrMalformed
 	}
-	return b[1], nil
+	return b[1], b[2], nil
 }
 
 // AppendBye appends a Bye payload.
@@ -143,20 +176,26 @@ func ParseBye(b []byte) (byte, error) {
 	return b[1], nil
 }
 
-// RosterEntry is one user in a Roster.
+// RosterEntry is one user in a Roster. Name is never on the wire: the forwarder
+// does not know names. A receiving client fills it from the host-signed member
+// list.
 type RosterEntry struct {
 	ID    uint8
 	Flags byte
 	Ping  uint16 // milliseconds
 	Loss  uint8  // percent
-	Name  string
+	Name  string // not encoded
 }
+
+// RosterEntryLen is the encoded size of one roster entry.
+const RosterEntryLen = 5
 
 // MaxRosterUsers bounds the entries a roster may carry.
 const MaxRosterUsers = 16
 
-// AppendRoster appends a Roster payload. Entries beyond MaxRosterUsers and
-// names beyond MaxNameBytes are truncated so the result always fits a datagram.
+// AppendRoster appends a Roster payload (routing data only: user IDs, flags,
+// ping and loss). Entries beyond MaxRosterUsers are cut so the result always
+// fits a datagram.
 func AppendRoster(dst []byte, revision uint32, users []RosterEntry) []byte {
 	if len(users) > MaxRosterUsers {
 		users = users[:MaxRosterUsers]
@@ -166,51 +205,35 @@ func AppendRoster(dst []byte, revision uint32, users []RosterEntry) []byte {
 	dst = append(dst, byte(len(users)))
 	for i := range users {
 		u := &users[i]
-		n := u.Name
-		if len(n) > MaxNameBytes {
-			n = n[:MaxNameBytes]
-		}
 		dst = append(dst, u.ID, u.Flags)
 		dst = binary.BigEndian.AppendUint16(dst, u.Ping)
-		dst = append(dst, u.Loss, byte(len(n)))
-		dst = append(dst, n...)
+		dst = append(dst, u.Loss)
 	}
 	return dst
 }
 
 // ParseRoster parses a Roster payload, appending entries to users[:0] storage.
-// Trailing bytes are rejected. Names are sanitized so a hostile server cannot
-// inject control characters into the UI.
+// The length must match exactly and user IDs must be unique.
 func ParseRoster(b []byte, users []RosterEntry) (revision uint32, out []RosterEntry, err error) {
 	if len(b) < 6 || b[0] != MsgRoster {
 		return 0, nil, ErrMalformed
 	}
 	revision = binary.BigEndian.Uint32(b[1:])
 	n := int(b[5])
-	if n > MaxRosterUsers {
+	if n > MaxRosterUsers || len(b) != 6+n*RosterEntryLen {
 		return 0, nil, ErrMalformed
 	}
 	b = b[6:]
 	out = users[:0]
+	var seen [256]bool
 	for i := 0; i < n; i++ {
-		if len(b) < 6 {
+		id := b[0]
+		if seen[id] {
 			return 0, nil, ErrMalformed
 		}
-		nl := int(b[5])
-		if nl > MaxNameBytes || len(b) < 6+nl {
-			return 0, nil, ErrMalformed
-		}
-		out = append(out, RosterEntry{
-			ID:    b[0],
-			Flags: b[1],
-			Ping:  binary.BigEndian.Uint16(b[2:]),
-			Loss:  b[4],
-			Name:  SanitizeName(string(b[6 : 6+nl])),
-		})
-		b = b[6+nl:]
-	}
-	if len(b) != 0 {
-		return 0, nil, ErrMalformed
+		seen[id] = true
+		out = append(out, RosterEntry{ID: id, Flags: b[1], Ping: binary.BigEndian.Uint16(b[2:]), Loss: b[4]})
+		b = b[RosterEntryLen:]
 	}
 	return revision, out, nil
 }
@@ -232,4 +255,35 @@ func ParseHostRestarting(b []byte) (seconds int, err error) {
 		return 0, ErrMalformed
 	}
 	return min(max(int(binary.BigEndian.Uint16(b[1:])), 10), MaxHostRestartSeconds), nil
+}
+
+// AppendPairC2S appends a client-to-server pairwise message: dst is the user ID
+// of the member it is for, opaque is what the two members' pairwise channel
+// carries. The forwarder routes it without parsing opaque.
+func AppendPairC2S(dst []byte, to uint8, opaque []byte) []byte {
+	dst = append(dst, MsgPairC2S, to)
+	return append(dst, opaque...)
+}
+
+// ParsePairC2S parses a client-to-server pairwise message (1 to MaxPairOpaque
+// opaque bytes).
+func ParsePairC2S(p []byte) (to uint8, opaque []byte, err error) {
+	if len(p) < 3 || len(p) > 2+MaxPairOpaque || p[0] != MsgPairC2S {
+		return 0, nil, ErrMalformed
+	}
+	return p[1], p[2:], nil
+}
+
+// AppendPairS2C appends a server-to-client pairwise message from member from.
+func AppendPairS2C(dst []byte, from uint8, opaque []byte) []byte {
+	dst = append(dst, MsgPairS2C, from)
+	return append(dst, opaque...)
+}
+
+// ParsePairS2C parses a server-to-client pairwise message.
+func ParsePairS2C(p []byte) (from uint8, opaque []byte, err error) {
+	if len(p) < 3 || len(p) > 2+MaxPairOpaque || p[0] != MsgPairS2C {
+		return 0, nil, ErrMalformed
+	}
+	return p[1], p[2:], nil
 }

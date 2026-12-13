@@ -271,3 +271,30 @@ func TestAssemblerRepeatsDoNotResetTheCover(t *testing.T) {
 		t.Fatal("new track keeps the old cover")
 	}
 }
+
+// After the sender key changed the track data is sent again, sealed with the
+// new key, on the next polls, so that a member who just joined can read it.
+func TestPlayerRekeyedSendsTrackDataAgain(t *testing.T) {
+	p, link, fm, clk, _ := startRepeatPlayer(t)
+	art := cover(t, color.RGBA{R: 10}, 40)
+	fm.set(media.Track{Title: "Song", Artist: "Band", Art: art, Playing: true}, nil)
+	if !waitFor(func() bool { return link.countMeta(proto.MetaText, 0) == 1 }) {
+		t.Fatal("track not sent")
+	}
+	n0 := link.countMeta(proto.MetaText, 0)
+	p.Rekeyed()
+	for i := 1; i <= rekeyResends; i++ {
+		step(fm, clk, time.Second)
+		want := n0 + i
+		if !waitFor(func() bool { return link.countMeta(proto.MetaText, 0) >= want }) {
+			t.Fatalf("resend %d missing (%d texts)", i, link.countMeta(proto.MetaText, 0))
+		}
+	}
+	// then it is back to the normal schedule: nothing more at the next poll
+	n := link.countMeta(proto.MetaText, 0)
+	step(fm, clk, time.Second)
+	time.Sleep(100 * time.Millisecond)
+	if link.countMeta(proto.MetaText, 0) != n {
+		t.Fatal("resends went on after the third")
+	}
+}

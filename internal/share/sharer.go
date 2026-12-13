@@ -295,6 +295,13 @@ func (s *Sharer) Resync() {
 	s.requestAnnounce()
 }
 
+// ForceKeyframe makes the next picture a keyframe, for when the share key
+// changed hands: a new watcher or a replaced key starts a chain it can read.
+func (s *Sharer) ForceKeyframe() {
+	s.keyReq.Store(true)
+	s.poke()
+}
+
 // Abort ends the share from outside with a reason (for example when the
 // server withdrew the permission). Like a self-ended share it releases
 // everything and then calls OnEnd.

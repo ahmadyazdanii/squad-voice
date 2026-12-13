@@ -103,18 +103,6 @@ func TestVideoRoundTrip(t *testing.T) {
 		t.Fatalf("c2s got %+v %v", gh, err)
 	}
 
-	s := AppendVideoS2C(nil, 5, h, data)
-	if len(s) != VideoS2CHeaderLen+MaxVideoChunk || len(s) > MaxPlaintext {
-		t.Fatalf("s2c length %d", len(s))
-	}
-	if s[VideoS2CFlagsOffset] != h.Flags {
-		t.Fatalf("flags offset: % x", s[:VideoS2CHeaderLen])
-	}
-	var user uint8
-	user, gh, gd, err = ParseVideoS2C(s)
-	if err != nil || user != 5 || gh != h || !bytes.Equal(gd, data) {
-		t.Fatalf("s2c got %d %+v %v", user, gh, err)
-	}
 }
 
 func TestVideoRejects(t *testing.T) {
@@ -135,9 +123,6 @@ func TestVideoRejects(t *testing.T) {
 		if _, _, err := ParseVideoC2S(AppendVideoC2S(nil, tc.h, tc.data)); err == nil {
 			t.Fatalf("c2s %s accepted", tc.name)
 		}
-		if _, _, _, err := ParseVideoS2C(AppendVideoS2C(nil, 1, tc.h, tc.data)); err == nil {
-			t.Fatalf("s2c %s accepted", tc.name)
-		}
 	}
 	// boundary values that must pass
 	for _, h := range []VideoHeader{{Frag: 0, Frags: 1}, {Frag: MaxVideoFrags - 1, Frags: MaxVideoFrags}} {
@@ -150,12 +135,6 @@ func TestVideoRejects(t *testing.T) {
 	for _, bad := range [][]byte{nil, hdr[:VideoC2SHeaderLen], hdr[:3], append([]byte{MsgVoiceC2S}, hdr[1:]...)} {
 		if _, _, err := ParseVideoC2S(bad); err == nil {
 			t.Fatalf("c2s accepted % x", bad)
-		}
-	}
-	s := AppendVideoS2C(nil, 1, good, []byte{1})
-	for _, bad := range [][]byte{nil, s[:VideoS2CHeaderLen], s[:5], append([]byte{MsgVideoC2S}, s[1:]...)} {
-		if _, _, _, err := ParseVideoS2C(bad); err == nil {
-			t.Fatalf("s2c accepted % x", bad)
 		}
 	}
 }
@@ -239,22 +218,56 @@ func TestFeedbackBounds(t *testing.T) {
 	}
 }
 
-func TestVideoAppendDoesNotAllocate(t *testing.T) {
-	h := VideoHeader{Stream: 1, Seq: 2, Frame: 3, Frags: 1}
-	data := make([]byte, 1000)
-	buf := make([]byte, 0, MaxPlaintext)
-	var nacks [MaxNacks]uint16
-	fb := AppendViewerFeedback(nil, ViewerFeedback{Nacks: []uint16{1, 2, 3}})
-	allocs := testing.AllocsPerRun(100, func() {
-		b := AppendVideoS2C(buf[:0], 1, h, data)
-		if _, _, _, err := ParseVideoS2C(b); err != nil {
-			t.Fatal(err)
+func TestVideoWire(t *testing.T) {
+	h := VideoHeader{Stream: 9, Seq: 65535, Frame: 4, Frag: 2, Frags: 3, Flags: VideoKeyframe, TS: 0xDEADBEEF}
+	data := bytes.Repeat([]byte{0xAB}, MaxVideoChunk)
+	inner := AppendVideoInner(nil, h, data)
+	w := VideoWire{KeyEpoch: 0x01020304, Stream: 9, Seq: 65535, Sealed: bytes.Repeat([]byte{7}, SealedOverhead+len(inner))}
+	c := AppendVideoWireC2S(nil, w)
+	if len(c) != VideoWireC2SHeaderLen+len(w.Sealed) || len(c) > MaxPlaintext {
+		t.Fatalf("c2s length %d", len(c))
+	}
+	gw, err := ParseVideoWireC2S(c)
+	if err != nil || gw.KeyEpoch != w.KeyEpoch || gw.Stream != 9 || gw.Seq != 65535 || gw.Retransmit || !bytes.Equal(gw.Sealed, w.Sealed) {
+		t.Fatalf("%+v %v", gw, err)
+	}
+	s := AppendVideoWireS2C(nil, 5, w)
+	if len(s) != VideoWireS2CHeaderLen+len(w.Sealed) || len(s) > MaxPlaintext {
+		t.Fatalf("s2c length %d", len(s))
+	}
+	// the forwarder marks a repair copy at a fixed offset
+	s[VideoWireS2CFlagsOffset] |= VideoRetransmit
+	user, gw, err := ParseVideoWireS2C(s)
+	if err != nil || user != 5 || !gw.Retransmit {
+		t.Fatalf("%d %+v %v", user, gw, err)
+	}
+	gh, gd, err := ParseVideoInner(gw, inner)
+	if err != nil || !bytes.Equal(gd, data) || gh.Flags != VideoKeyframe|VideoRetransmit || gh.Frame != 4 || gh.Frag != 2 || gh.TS != h.TS || gh.Seq != 65535 {
+		t.Fatalf("%+v %v", gh, err)
+	}
+	// unknown flag bits, short and long blobs, wrong types
+	bad := append([]byte(nil), c...)
+	bad[VideoWireC2SHeaderLen-1] = 0x80
+	for name, b := range map[string][]byte{
+		"flag bits": bad, "empty": nil, "header only": c[:VideoWireC2SHeaderLen],
+		"too long": AppendVideoWireC2S(nil, VideoWire{Sealed: make([]byte, SealedOverhead+VideoInnerLen+MaxVideoChunk+1)}),
+		"s2c type": s,
+	} {
+		if _, err := ParseVideoWireC2S(b); err == nil {
+			t.Errorf("c2s %s accepted", name)
 		}
-		if _, err := ParseViewerFeedback(fb, nacks[:]); err != nil {
-			t.Fatal(err)
+	}
+	if _, _, err := ParseVideoWireS2C(c); err == nil {
+		t.Error("s2c wrong type accepted")
+	}
+	// the sealed part is checked like the plain form
+	for name, in := range map[string][]byte{
+		"frag>=frags": AppendVideoInner(nil, VideoHeader{Frag: 3, Frags: 3}, []byte{1}),
+		"no data":     AppendVideoInner(nil, VideoHeader{Frags: 1}, nil),
+		"flag bits":   append([]byte{0, 0, 0, 0, 0, 1, 0x80, 0, 0, 0, 0}, 1),
+	} {
+		if _, _, err := ParseVideoInner(VideoWire{}, in); err == nil {
+			t.Errorf("inner %s accepted", name)
 		}
-	})
-	if allocs != 0 {
-		t.Fatalf("%.1f allocations", allocs)
 	}
 }

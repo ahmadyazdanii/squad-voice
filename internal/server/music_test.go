@@ -2,10 +2,8 @@ package server
 
 import (
 	"net/netip"
-	"path/filepath"
 	"slices"
 	"squadvoice/internal/client"
-	"squadvoice/internal/members"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,20 +15,20 @@ import (
 // Helpers of the music tests.
 
 func musicOn(epoch uint8) []byte {
-	return proto.AppendMusicState(nil, proto.MusicState{Flags: proto.MusicActive, Epoch: epoch, Quality: proto.MusicNormal, App: "Spotify"})
+	return appendMusicState(proto.MusicState{Flags: proto.MusicActive, Epoch: epoch, Quality: proto.MusicNormal, App: "Spotify"})
 }
 
-func musicOff(epoch uint8) []byte { return proto.AppendMusicState(nil, proto.MusicState{Epoch: epoch}) }
+func musicOff(epoch uint8) []byte { return appendMusicState(proto.MusicState{Epoch: epoch}) }
 
 func (c *sclient) sendMusic(epoch uint8, seq uint16, flags uint8, opus []byte) {
-	c.send(proto.AppendMusicAudioC2S(nil, proto.MusicAudioHeader{Epoch: epoch, Seq: seq, TS: uint32(seq) * 20, Flags: flags}, opus))
+	c.send(appendMusicAudioC2S(proto.MusicAudioHeader{Epoch: epoch, Seq: seq, TS: uint32(seq) * 20, Flags: flags}, opus))
 }
 
 // musicSeqs returns the sequence numbers of the MusicAudioS2C payloads received.
 func (c *sclient) musicSeqs() []uint16 {
 	var out []uint16
 	for _, p := range c.find(proto.MsgMusicAudioS2C, nil) {
-		if _, h, _, err := proto.ParseMusicAudioS2C(p); err == nil {
+		if _, h, _, err := parseMusicAudioS2C(p); err == nil {
 			out = append(out, h.Seq)
 		}
 	}
@@ -74,7 +72,7 @@ func (c *sclient) lastInfo() (proto.MusicInfo, bool) {
 	if len(l) == 0 {
 		return proto.MusicInfo{}, false
 	}
-	in, err := proto.ParseMusicInfo(l[len(l)-1])
+	in, err := parseMusicInfo(l[len(l)-1])
 	return in, err == nil
 }
 
@@ -136,12 +134,12 @@ func TestMusicRelayRules(t *testing.T) {
 		}
 	}
 	for _, p := range b.find(proto.MsgMusicAudioS2C, nil) {
-		player, hd, opus, err := proto.ParseMusicAudioS2C(p)
+		player, hd, opus, err := parseMusicAudioS2C(p)
 		if err != nil || player != a.uid || hd.Epoch != 4 || hd.TS != uint32(hd.Seq)*20 || len(opus) != 200+int(hd.Seq) || (hd.Seq == 5) != hd.DTX() {
 			t.Fatalf("relayed %d %+v %v", player, hd, err)
 		}
 	}
-	if st := h.srv.MusicStatus(); st.Listeners != 1 || st.App != "Spotify" || st.Player != a.uid {
+	if st := h.srv.MusicStatus(); st.Listeners != 1 || st.Player != a.uid {
 		t.Fatalf("status %+v", st)
 	}
 	// A listener who is deafened later stops getting music, one who stops
@@ -180,8 +178,8 @@ func TestMusicDropRules(t *testing.T) {
 	}
 	a.sendMusic(7, 6, 0, opusOf(6, 100))
 	eventually(t, 10*time.Second, "good packet", func() bool { return slices.Equal(w.musicSeqs(), []uint16{6}) })
-	a.send(proto.AppendMusicAudioC2S(nil, proto.MusicAudioHeader{Epoch: 7, Seq: 7}, nil))
-	a.send(proto.AppendMusicAudioC2S(nil, proto.MusicAudioHeader{Epoch: 7, Seq: 8}, make([]byte, proto.MaxMusicAudio+1)))
+	a.send(appendMusicAudioC2S(proto.MusicAudioHeader{Epoch: 7, Seq: 7}, nil))
+	a.send(appendMusicAudioC2S(proto.MusicAudioHeader{Epoch: 7, Seq: 8}, make([]byte, proto.MaxMusicAudio+1)))
 	a.sendMusic(7, 6, 0, opusOf(6, 100)) // a duplicate
 	settle()
 	if n := len(w.musicSeqs()); n != 1 {
@@ -315,17 +313,17 @@ func TestMusicStopsWhenThePlayerLeaves(t *testing.T) {
 }
 
 func metaText(epoch, ver uint8, title, artist string, chunks uint8, artLen uint16) []byte {
-	return proto.AppendMusicMeta(nil, proto.MusicMeta{Epoch: epoch, Version: ver, Kind: proto.MetaText, Title: title, Artist: artist, ArtChunks: chunks, ArtLen: artLen})
+	return appendMusicMeta(proto.MusicMeta{Epoch: epoch, Version: ver, Kind: proto.MetaText, Title: title, Artist: artist, ArtChunks: chunks, ArtLen: artLen})
 }
 
 func metaArt(epoch, ver uint8, idx, count uint8, data []byte) []byte {
-	return proto.AppendMusicMeta(nil, proto.MusicMeta{Epoch: epoch, Version: ver, Kind: proto.MetaArt, ArtIdx: idx, ArtChunks: count, Data: data})
+	return appendMusicMeta(proto.MusicMeta{Epoch: epoch, Version: ver, Kind: proto.MetaArt, ArtIdx: idx, ArtChunks: count, Data: data})
 }
 
 func (c *sclient) metas() []proto.MusicMeta {
 	var out []proto.MusicMeta
 	for _, p := range c.find(proto.MsgMusicMetaS2C, nil) {
-		if m, err := proto.ParseMusicMetaS2C(p); err == nil {
+		if m, err := parseMusicMetaS2C(p); err == nil {
 			out = append(out, m)
 		}
 	}
@@ -439,7 +437,7 @@ func TestMusicNackServedToTheRequesterOnly(t *testing.T) {
 		t.Fatal("a repair reached someone who did not ask")
 	}
 	for _, p := range w1.find(proto.MsgMusicAudioS2C, nil) {
-		_, hd, opus, _ := proto.ParseMusicAudioS2C(p)
+		_, hd, opus, _ := parseMusicAudioS2C(p)
 		if string(opus) != string(opusOf(hd.Seq, 100)) {
 			t.Fatal("repaired frame differs")
 		}
@@ -562,20 +560,11 @@ func TestMusicOvertakesQueuedVideo(t *testing.T) {
 func TestMusicCountsAsMusicTrafficInTheMeter(t *testing.T) {
 	lan := lanIPv4(t)
 	sm := &udpsock.Meter{}
-	ident := kp(t)
-	mem, err := members.Open(filepath.Join(t.TempDir(), "members.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	k1, k2 := kp(t), kp(t)
-	mem.Add(k1.Public, "player", time.Now())
-	mem.Add(k2.Public, "listener", time.Now())
-	srv, err := Start(Config{Identity: ident, HostClientKey: kp(t).Public, Members: mem, Meter: sm,
-		Listen4: netip.AddrPortFrom(lan, 0).String(), DisableIPv6: true, Candidates: []netip.AddrPort{}, Timings: srvTimings()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(srv.Stop)
+	h := newHost(t, hostOpts{listen: netip.AddrPortFrom(lan, 0).String(), meter: sm})
+	h.mem.Add(k1.Public, "player", time.Now())
+	h.mem.Add(k2.Public, "listener", time.Now())
+	srv := h.srv
 	tm := cliTimings()
 	tm.PingInterval, tm.SilenceTimeout = time.Minute, time.Minute
 	var heard atomic.Int32
@@ -584,7 +573,7 @@ func TestMusicCountsAsMusicTrafficInTheMeter(t *testing.T) {
 			OnMusicAudio: func(uint8, proto.MusicAudioHeader, []byte) { heard.Add(1) }})
 		t.Cleanup(c.Close)
 		c.SetMusicListen(listen)
-		if err := c.ConnectRoom(client.Room{HostKey: ident.Public, Candidates: []netip.AddrPort{srv.Addr()}}); err != nil {
+		if err := c.ConnectRoom(h.room()); err != nil {
 			t.Fatal(err)
 		}
 		waitState(t, c, client.StateConnected)
@@ -608,8 +597,8 @@ func TestMusicCountsAsMusicTrafficInTheMeter(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	const wireIn = (proto.MusicAudioC2SHeaderLen + 200) + 25 + 28
-	const wireOut = (proto.MusicAudioS2CHeaderLen + 200) + 25 + 28
+	const wireIn = (proto.MusicAudioWireC2SHeaderLen + proto.SealedOverhead + proto.MusicAudioInnerLen + 200) + 25 + 28
+	const wireOut = (proto.MusicAudioWireS2CHeaderLen + proto.SealedOverhead + proto.MusicAudioInnerLen + 200) + 25 + 28
 	eventually(t, 10*time.Second, "server counts the music", func() bool {
 		mu, md := sm.MusicTotals()
 		return md-md0 >= n*wireIn && mu-mu0 >= n*wireOut
@@ -719,5 +708,53 @@ func TestMusicMetaRepeatScheduleStaysWithinTheLimits(t *testing.T) {
 	settle()
 	if c := len(w.metas()); c > 2*(n+1) {
 		t.Fatalf("%d meta messages for 2 sends of %d chunks", c, n)
+	}
+}
+
+func (c *sclient) textMetas() int {
+	n := 0
+	for _, m := range c.metas() {
+		if m.Kind == proto.MetaText {
+			n++
+		}
+	}
+	return n
+}
+
+// The player seals its repeats with its newest key, which a member who joined
+// since can open: the first copies of a new key epoch go on at once, not after
+// the rate limit; a copy under an older key never replaces a newer one.
+func TestMusicMetaRekeyedCopiesAreForwardedAtOnce(t *testing.T) {
+	t.Parallel()
+	h, a, ls := musicRoom(t, 1)
+	w := ls[0]
+	a.startMusic(t, h, 2)
+	txt := proto.MusicMeta{Epoch: 2, Version: 1, Kind: proto.MetaText, Title: "A Song", Artist: "The Band"}
+	a.send(appendMusicMetaKE(txt, 1))
+	eventually(t, 10*time.Second, "first copy", func() bool { return w.textMetas() == 1 })
+	for i := 0; i < 3; i++ {
+		a.send(appendMusicMetaKE(txt, 2))
+	}
+	eventually(t, 2*time.Second, "three copies of the new key epoch", func() bool { return w.textMetas() == 4 })
+	// A fourth copy of the same key epoch waits for the rate limit.
+	a.send(appendMusicMetaKE(txt, 2))
+	settle()
+	if n := w.textMetas(); n != 4 {
+		t.Fatalf("%d copies forwarded, the fourth of a key epoch should wait", n)
+	}
+	// An older key epoch does not replace the cached copy, and is not forwarded.
+	a.send(appendMusicMetaKE(txt, 1))
+	settle()
+	if n := w.textMetas(); n != 4 {
+		t.Fatalf("a copy under an older key epoch was forwarded (%d)", n)
+	}
+	// A late joiner gets the newest copy from the cache.
+	late := h.shareMember(t)
+	eventually(t, 10*time.Second, "late joiner", func() bool { return late.textMetas() >= 1 })
+	for _, p := range late.find(proto.MsgMusicMetaS2C, nil) {
+		_, wm, err := proto.ParseMusicMetaWireS2C(p)
+		if err != nil || wm.KeyEpoch != 2 {
+			t.Fatalf("the late joiner was sent a copy of key epoch %d (%v)", wm.KeyEpoch, err)
+		}
 	}
 }

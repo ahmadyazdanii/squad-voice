@@ -221,14 +221,14 @@ func (c *sclient) sendVideo(epoch uint8, seq uint16, size int, flags uint8) {
 	for i := range data {
 		data[i] = byte(seq)
 	}
-	c.send(proto.AppendVideoC2S(nil, proto.VideoHeader{Stream: epoch, Seq: seq, Frame: seq, Frag: 0, Frags: 1, Flags: flags, TS: uint32(seq)}, data))
+	c.send(appendVideoC2S(proto.VideoHeader{Stream: epoch, Seq: seq, Frame: seq, Frag: 0, Frags: 1, Flags: flags, TS: uint32(seq)}, data))
 }
 
 // videoSeqs returns the sequence numbers of the VideoS2C payloads received (optionally only retransmits).
 func (c *sclient) videoSeqs(retransmit bool) []uint16 {
 	var out []uint16
 	for _, p := range c.find(proto.MsgVideoS2C, nil) {
-		_, h, _, err := proto.ParseVideoS2C(p)
+		_, h, _, err := parseVideoS2C(p)
 		if err == nil && (h.Flags&proto.VideoRetransmit != 0) == retransmit {
 			out = append(out, h.Seq)
 		}

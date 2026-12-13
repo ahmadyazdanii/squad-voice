@@ -75,8 +75,9 @@ func (m *Manager) purgeLocked() {
 }
 
 // Create makes a new invite for the given host and candidates and returns its
-// text code.
-func (m *Manager) Create(hostKey [32]byte, cands []netip.AddrPort, o Options) (string, Info, error) {
+// text code. host carries what the invite pins (the forwarder and host keys and
+// the room ID); its secret and candidates are filled in here.
+func (m *Manager) Create(host Invite, cands []netip.AddrPort, o Options) (string, Info, error) {
 	if o.Expiry == 0 {
 		o.Expiry = DefaultExpiry
 	}
@@ -86,7 +87,8 @@ func (m *Manager) Create(hostKey [32]byte, cands []netip.AddrPort, o Options) (s
 	if o.Expiry < 0 || o.Expiry > MaxExpiry || o.Uses < 1 || o.Uses > MaxUses {
 		return "", Info{}, ErrBadOptions
 	}
-	inv := &Invite{HostKey: hostKey, Candidates: cands}
+	inv := &host
+	inv.Candidates = cands
 	if _, err := rand.Read(inv.Secret[:]); err != nil {
 		return "", Info{}, err
 	}

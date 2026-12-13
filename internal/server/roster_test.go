@@ -24,7 +24,7 @@ func newRosterRig() *rosterRig {
 func (r *rosterRig) setRoom() { r.s.room.Store(&r.room) }
 
 func (r *rosterRig) join(uid uint8, name string) *sess {
-	sc := &sess{uid: uid, name: name}
+	sc := &sess{uid: uid}
 	r.room = append(r.room, sc)
 	r.setRoom()
 	return sc
@@ -88,12 +88,11 @@ func TestRosterCadence(t *testing.T) {
 		t.Fatalf("after values %v", got)
 	}
 
-	// Each shape change is sent at once: mute, deafen, server-mute, rename, host flag, leave.
+	// Each shape change is sent at once: mute, deafen, server-mute, host flag, leave.
 	changes := []func(){
 		func() { a.muted.Store(true) },
 		func() { a.deaf.Store(true) },
 		func() { a.srvMuted.Store(true) },
-		func() { a.name = "Alex2" },
 		func() { r.room = r.room[:1]; r.setRoom() },
 	}
 	now := 30.0

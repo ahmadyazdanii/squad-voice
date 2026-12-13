@@ -255,11 +255,11 @@ func TestV100ClientLossFieldIsIgnored(t *testing.T) {
 	}
 	ping(0, 60) // v1.0.0 layout: bit 2 clear
 	time.Sleep(300 * time.Millisecond)
-	if l := lossOf(t, h.cli, r.uid); l != 0 {
+	if l := srvLoss(h, r.uid); l != 0 {
 		t.Fatalf("an old client's own figure was used: %d%%", l)
 	}
 	ping(proto.PingLinkLoss, 33)
-	eventually(t, 10*time.Second, "new-style downlink figure", func() bool { return lossOf(t, h.cli, r.uid) == 33 })
+	eventually(t, 10*time.Second, "new-style downlink figure", func() bool { return srvLoss(h, r.uid) == 33 })
 	types := r.drain(400 * time.Millisecond)
 	if types[proto.MsgLinkStats] == 0 || types[proto.MsgRoster] == 0 {
 		t.Fatalf("raw client got %v", types)

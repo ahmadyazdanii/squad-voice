@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"net/netip"
 	"testing"
@@ -29,13 +30,13 @@ func restartHost(t *testing.T, h *host) *host {
 	addr := h.srv.Addr()
 	h.cli.Close()
 	h.srv.Handoff()
-	h2 := &host{t: t, hostKey: kp(t), ident: h.ident, memPath: h.memPath}
+	h2 := &host{t: t, hostKey: kp(t), ident: h.ident, sign: h.sign, epochs: h.epochs, roomID: h.roomID, memPath: h.memPath, voiceGot: map[uint8]int{}}
 	mem, err := members.Open(h.memPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h2.mem = mem
-	h2.srv, err = Start(Config{Identity: h.ident, HostClientKey: h2.hostKey.Public, Members: mem,
+	h2.srv, err = Start(Config{Identity: h.ident, HostSign: h.sign.Public().(ed25519.PublicKey), Room: h.roomID, HostClientKey: h2.hostKey.Public, Members: mem,
 		Listen4: addr.String(), DisableIPv6: true, Timings: srvTimings(), Resume: &back})
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +45,8 @@ func restartHost(t *testing.T, h *host) *host {
 	h2.srv.netMu.Lock()
 	h2.srv.netSt.Candidates = []netip.AddrPort{addr}
 	h2.srv.netMu.Unlock()
-	h2.cli = client.New(client.Config{Key: h2.hostKey, Name: "Host", Timings: cliTimings()})
+	h2.cli = client.New(client.Config{Key: h2.hostKey, E2EKey: &h.ident, Sign: h.sign, Name: "Host", Timings: cliTimings(),
+		Host: &client.HostConfig{Room: h.roomID, Epochs: h.epochs, KeyOf: h2.srv.UserKey}})
 	if err := h2.cli.ConnectDirect(h.ident.Public, addr); err != nil {
 		t.Fatal(err)
 	}
@@ -96,15 +98,7 @@ func TestHostRestartKeepsMutesBansPolicies(t *testing.T) {
 	b := newPeer(t, "B")
 	h.join(t, a, false)
 	h.join(t, b, false)
-	var aID, bID uint8
-	for _, u := range h.srv.Users() {
-		switch u.Name {
-		case "A":
-			aID = u.ID
-		case "B":
-			bID = u.ID
-		}
-	}
+	aID, bID := a.Status().UserID, b.Status().UserID
 	if err := h.srv.SetServerMuted(aID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +114,7 @@ func TestHostRestartKeepsMutesBansPolicies(t *testing.T) {
 	var muted bool
 	eventually(t, 5*time.Second, "A muted again", func() bool {
 		for _, u := range h2.srv.Users() {
-			if u.Name == "A" {
+			if u.ID == aID {
 				muted = u.ServerMuted
 			}
 		}
@@ -132,7 +126,7 @@ func TestHostRestartKeepsMutesBansPolicies(t *testing.T) {
 	// The banned guest stays out: its session never comes back.
 	time.Sleep(600 * time.Millisecond)
 	for _, u := range h2.srv.Users() {
-		if u.Name == "B" {
+		if u.ID == bID {
 			t.Fatal("banned user is back")
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"squadvoice/internal/atomicfile"
+	"squadvoice/internal/e2e"
 )
 
 // MaxRooms bounds the saved rooms.
@@ -19,10 +20,21 @@ const MaxRooms = 64
 
 // Room is a saved host for one-click rejoin as a member.
 type Room struct {
-	HostKey    [32]byte
+	HostKey    [32]byte // the forwarder's X25519 key
 	Label      string
 	Candidates []netip.AddrPort
 	LastJoined time.Time
+	// What the member pins about the room authority, learned from the invite
+	// that first brought it here: the host's signing key and device key, and the
+	// room ID. A room saved by protocol v1 has none of them (see Pinned).
+	HostSign   [32]byte
+	HostDevice [32]byte
+	RoomID     e2e.RoomID
+}
+
+// Pinned reports whether the room carries the keys protocol v2 needs.
+func (r Room) Pinned() bool {
+	return r.HostSign != ([32]byte{}) && r.HostDevice != ([32]byte{})
 }
 
 // ID is a stable identifier for the room (the host key in hex).
@@ -38,6 +50,9 @@ type roomJSON struct {
 	Label      string    `json:"label"`
 	Candidates []string  `json:"candidates"`
 	LastJoined time.Time `json:"lastJoined"`
+	HostSign   string    `json:"hostSign,omitempty"`
+	HostDevice string    `json:"hostDevice,omitempty"`
+	RoomID     string    `json:"roomID,omitempty"`
 }
 
 // RoomStore persists rooms.json. Safe for concurrent use.
@@ -75,6 +90,9 @@ func OpenRoomStore(path string) (*RoomStore, error) {
 		}
 		r := Room{Label: j.Label, LastJoined: j.LastJoined}
 		copy(r.HostKey[:], b)
+		if !decodeHex(r.HostSign[:], j.HostSign) || !decodeHex(r.HostDevice[:], j.HostDevice) || !decodeHex(r.RoomID[:], j.RoomID) {
+			return nil, errors.New("rooms: corrupt file")
+		}
 		for _, c := range j.Candidates {
 			ap, err := netip.ParseAddrPort(c)
 			if err != nil {
@@ -158,6 +176,9 @@ func (rs *RoomStore) saveLocked() error {
 	f := roomFile{Version: 1}
 	for _, r := range rs.rooms {
 		j := roomJSON{HostKey: r.ID(), Label: r.Label, LastJoined: r.LastJoined}
+		if r.Pinned() {
+			j.HostSign, j.HostDevice, j.RoomID = hex.EncodeToString(r.HostSign[:]), hex.EncodeToString(r.HostDevice[:]), hex.EncodeToString(r.RoomID[:])
+		}
 		for _, c := range r.Candidates {
 			j.Candidates = append(j.Candidates, c.String())
 		}
@@ -169,4 +190,18 @@ func (rs *RoomStore) saveLocked() error {
 		return err
 	}
 	return atomicfile.Write(rs.path, data, 0o600)
+}
+
+// decodeHex fills dst from the hex string s; an empty s leaves dst zero (a room
+// saved by protocol v1).
+func decodeHex(dst []byte, s string) bool {
+	if s == "" {
+		return true
+	}
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != len(dst) {
+		return false
+	}
+	copy(dst, b)
+	return true
 }

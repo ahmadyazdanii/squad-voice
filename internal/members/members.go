@@ -25,15 +25,27 @@ var ErrFull = errors.New("members: store is full")
 
 // Member is a remembered device.
 type Member struct {
-	Key   [32]byte
+	Key   [32]byte // the device's X25519 key
 	Name  string
 	Added time.Time
+	// Sign is the device's Ed25519 signing key, learned when it joins with
+	// protocol v2. A member remembered by protocol v1 has none (Sign is nil)
+	// until it joins again.
+	Sign []byte
+	// NeedsOwner: this member may not join a relay room while its owner is away
+	// (the registry flag "can join without me" is off). The zero value, on, is
+	// the default, so files written before the switch existed keep working.
+	NeedsOwner bool
 }
 
 type fileEntry struct {
 	Key   string    `json:"key"`
 	Name  string    `json:"name"`
 	Added time.Time `json:"added"`
+	Sign  string    `json:"sign,omitempty"`
+	// NeedsOwner is stored inverted to the registry flag so that an entry
+	// without the field means "can join without the owner".
+	NeedsOwner bool `json:"needsOwner,omitempty"`
 }
 
 type fileFormat struct {
@@ -79,7 +91,15 @@ func Open(path string) (*Store, error) {
 		}
 		var k [32]byte
 		copy(k[:], b)
-		s.m[k] = Member{Key: k, Name: e.Name, Added: e.Added}
+		m := Member{Key: k, Name: e.Name, Added: e.Added, NeedsOwner: e.NeedsOwner}
+		if e.Sign != "" {
+			sb, err := hex.DecodeString(e.Sign)
+			if err != nil || len(sb) != 32 {
+				return nil, errors.New("members: corrupt file: bad signing key")
+			}
+			m.Sign = sb
+		}
+		s.m[k] = m
 		if len(s.m) > MaxMembers {
 			return nil, errors.New("members: too many entries")
 		}
@@ -95,9 +115,28 @@ func (s *Store) Has(key [32]byte) bool {
 	return ok
 }
 
-// Add remembers key (or updates its name) and persists the store. The disk
-// write happens without holding the lock readers use, so Has never waits on I/O.
+// Get returns the remembered member with this key.
+func (s *Store) Get(key [32]byte) (Member, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m, ok := s.m[key]
+	m.Sign = append([]byte(nil), m.Sign...)
+	return m, ok
+}
+
+// Add remembers key (or updates its name) and persists the store. The signing
+// key of an existing entry is kept. The disk write happens without holding the
+// lock readers use, so Has never waits on I/O.
 func (s *Store) Add(key [32]byte, name string, now time.Time) error {
+	return s.AddIdentity(key, name, nil, now)
+}
+
+// AddIdentity is Add that also stores the device's Ed25519 signing key (sign
+// may be nil: the entry then keeps the key it has, if any).
+func (s *Store) AddIdentity(key [32]byte, name string, sign []byte, now time.Time) error {
+	if len(sign) != 0 && len(sign) != 32 {
+		return errors.New("members: bad signing key")
+	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	s.mu.Lock()
@@ -106,7 +145,11 @@ func (s *Store) Add(key [32]byte, name string, now time.Time) error {
 		s.mu.Unlock()
 		return ErrFull
 	}
-	s.m[key] = Member{Key: key, Name: name, Added: now.UTC()}
+	nm := Member{Key: key, Name: name, Added: now.UTC(), Sign: append([]byte(nil), sign...), NeedsOwner: old.NeedsOwner}
+	if len(sign) == 0 {
+		nm.Sign = old.Sign
+	}
+	s.m[key] = nm
 	data, err := s.marshalLocked()
 	s.mu.Unlock()
 	if err == nil {
@@ -136,6 +179,34 @@ func (s *Store) Remove(key [32]byte) (bool, error) {
 		return false, nil
 	}
 	delete(s.m, key)
+	data, err := s.marshalLocked()
+	s.mu.Unlock()
+	if err == nil {
+		err = s.write(data)
+	}
+	if err != nil {
+		s.mu.Lock()
+		s.m[key] = old
+		s.mu.Unlock()
+		return false, err
+	}
+	return true, nil
+}
+
+// SetNeedsOwner sets whether a remembered member may not join without the owner
+// being there. It reports whether the member exists.
+func (s *Store) SetNeedsOwner(key [32]byte, needs bool) (bool, error) {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	s.mu.Lock()
+	old, ok := s.m[key]
+	if !ok {
+		s.mu.Unlock()
+		return false, nil
+	}
+	nm := old
+	nm.NeedsOwner = needs
+	s.m[key] = nm
 	data, err := s.marshalLocked()
 	s.mu.Unlock()
 	if err == nil {
@@ -183,7 +254,11 @@ func (s *Store) marshalLocked() ([]byte, error) {
 	sort.Slice(list, func(i, j int) bool { return string(list[i].Key[:]) < string(list[j].Key[:]) })
 	f := fileFormat{Version: 1, Members: make([]fileEntry, 0, len(list))}
 	for _, m := range list {
-		f.Members = append(f.Members, fileEntry{Key: hex.EncodeToString(m.Key[:]), Name: m.Name, Added: m.Added})
+		fe := fileEntry{Key: hex.EncodeToString(m.Key[:]), Name: m.Name, Added: m.Added, NeedsOwner: m.NeedsOwner}
+		if len(m.Sign) == 32 {
+			fe.Sign = hex.EncodeToString(m.Sign)
+		}
+		f.Members = append(f.Members, fe)
 	}
 	return json.MarshalIndent(f, "", "  ")
 }

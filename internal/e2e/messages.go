@@ -17,6 +17,8 @@ const (
 	MsgWatchRequest byte = 5 // watcher -> sharer
 	MsgWatchStop    byte = 6 // watcher -> sharer
 	// MsgRelayMove (7) is defined with the other owner-signed documents.
+	MsgHostHello    byte = 8 // host -> member: the host's signing key and room ID
+	MsgHelloRequest byte = 9 // member -> host: send me a HostHello
 )
 
 // PairMessageType returns the type byte of a pairwise plaintext.
@@ -217,4 +219,61 @@ func decodeWatch(b []byte, typ byte) (uint8, error) {
 		return 0, ErrMalformed
 	}
 	return b[1], nil
+}
+
+// HostHello is how a member that knows only the host's device key (a room saved
+// by protocol v1, docs/11 section 11.7.2) learns the host's signing key and the
+// room ID: the host sends it over the pairwise channel to its device key, and
+// the member checks the binding of the two keys against the device key it has
+// pinned. It is only ever sent on a channel whose peer key was authenticated by
+// Noise; the binding alone proves nothing about the X25519 key's holder.
+//
+//	type(1)=8 | Ed25519(32) | binding(64) | room(8)
+const hostHelloLen = 1 + 32 + BindingLen + 8
+
+// NewHostHello builds the host's hello: sign is the host's signing key, x25519
+// its device key.
+func NewHostHello(sign ed25519.PrivateKey, x25519 [32]byte, room RoomID) ([]byte, error) {
+	sig, err := Bind(sign, x25519)
+	if err != nil {
+		return nil, err
+	}
+	if room == (RoomID{}) {
+		return nil, ErrMalformed
+	}
+	b := make([]byte, 0, hostHelloLen)
+	b = append(b, MsgHostHello)
+	b = append(b, sign.Public().(ed25519.PublicKey)...)
+	b = append(b, sig...)
+	return append(b, room[:]...), nil
+}
+
+// DecodeHostHello parses a hello received on the channel of the device key
+// hostX25519 and verifies the binding of the signing key it carries to that
+// device key.
+func DecodeHostHello(b []byte, hostX25519 [32]byte) (PublicIdentity, RoomID, error) {
+	var room RoomID
+	if len(b) != hostHelloLen || b[0] != MsgHostHello {
+		return PublicIdentity{}, room, ErrMalformed
+	}
+	id := PublicIdentity{X25519: hostX25519, Ed25519: bytes.Clone(b[1:33])}
+	if !VerifyBinding(id, b[33:33+BindingLen]) {
+		return PublicIdentity{}, room, ErrMalformed
+	}
+	copy(room[:], b[33+BindingLen:])
+	if room == (RoomID{}) {
+		return PublicIdentity{}, room, ErrMalformed
+	}
+	return id, room, nil
+}
+
+// MarshalHelloRequest asks the host for a HostHello: type(1)=9.
+func MarshalHelloRequest() []byte { return []byte{MsgHelloRequest} }
+
+// DecodeHelloRequest checks a HelloRequest.
+func DecodeHelloRequest(b []byte) error {
+	if len(b) != 1 || b[0] != MsgHelloRequest {
+		return ErrMalformed
+	}
+	return nil
 }

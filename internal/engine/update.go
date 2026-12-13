@@ -31,6 +31,9 @@ const (
 type hostPayload struct {
 	server.ResumeState
 	Self json.RawMessage `json:"self,omitempty"`
+	// Carry is the room's identity and documents (see hostCarry); a file
+	// without it (written before) resumes with what the data directory holds.
+	Carry *hostCarry `json:"carry,omitempty"`
 }
 
 // PrepareRestart writes the encrypted, short-lived resume file for the new
@@ -72,7 +75,8 @@ func (e *Engine) writeResume(token string) (RestartKind, error) {
 		return RestartNone, err
 	}
 	if srv != nil {
-		p := hostPayload{ResumeState: srv.ExportResume(), Self: self}
+		rs := srv.ExportResume()
+		p := hostPayload{ResumeState: rs, Self: self, Carry: e.exportCarry(rs.Admitted)}
 		if err := resume.Save(e.opt.DataDir, resume.KindHost, token, resume.HostTTL, p); err != nil {
 			return RestartNone, err
 		}
@@ -135,7 +139,7 @@ func (e *Engine) ResumeAfterUpdate(token string) (RestartKind, error) {
 		self, serr := resume.Decode(p.Self)
 		e.applySelfMute(self, serr)
 		e.setResuming("Updating… restoring the room")
-		if err := e.host(&p.ResumeState); err != nil {
+		if err := e.host(&p.ResumeState, p.Carry); err != nil {
 			e.setResuming("")
 			return RestartNone, err
 		}

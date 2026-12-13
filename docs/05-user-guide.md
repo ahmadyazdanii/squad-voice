@@ -12,13 +12,13 @@
    - expiry: 15 min, 1 h (default), or 24 h
    - uses: 1 (default) to 15
 3. Click **Copy** and send the invite privately to one friend. The invite text is not displayed in the window, because it contains your IP address.
-4. When a friend joins, compare the **safety code** with them over another channel (a call or a message). If the codes differ, click **Deny**.
+4. When a friend joins, compare the **safety code** with them over another channel (a call or a message). The code is made from both devices' keys, so nobody on the way (not even your own program's relay part) can change it. If the codes differ, click **Deny**.
 5. A card with the person's name and safety code appears at the top of the room list. Choose **Allow**, **Allow once**, or **Deny**. The crown button shows an amber number while people wait.
-   - **Allow once** lasts until you restart the server.
+   - **Allow once** lasts **until the person leaves**: a short network drop or an update restart of either side does not end it, but after the person chooses **Leave**, closes the app, or stays away for more than 2 minutes, they need a new invite and your approval again. (Before version 2 it lasted until you restarted the server.)
    - **Allow** saves the device on your PC, so it can join later without an invite or approval.
 6. Connectivity: SquadVoice tries UPnP automatically for UDP port **7788**. If UPnP fails, forward UDP 7788 to your PC on your router.
 
-Invites are kept only in memory. Restarting SquadVoice revokes all invites. You can also revoke invites individually in the list of active invites in the host panel.
+Everything people say, share or play, and everyone's names, are encrypted end to end between the people in the room: your own program relays the packets but cannot read them. You can read a screen share only if you watch it. (You still see who talks when, and every guest sees your IP address.) Invites are kept only in memory. Restarting SquadVoice revokes all invites. You can also revoke invites individually in the list of active invites in the host panel.
 
 The **host panel** is a full page of the room window, with a back arrow (or **Esc**) to return to the room. The voice buttons stay at the bottom. It has four cards: **Invite friends**, **Room** (the lock), **Remembered devices** and **Network**. Its **Room settings** row opens **Settings → Hosting**, where the room rules are.
 
@@ -45,8 +45,10 @@ Messages you may see:
 | Full | The server has no free slot. |
 | Locked | The host locked the room. |
 | Host unreachable, or invite expired, used, or revoked | No response from the host within 5 s. |
+| "This room uses a different version of SquadVoice than yours. Update SquadVoice to join (the host may need to update too)." | You and the host run different protocol versions (everyone must run version 2 or later; older versions cannot join). Update, or ask the host to. |
+| "That invite is from an older version of SquadVoice. Ask the host to update the app and send you a new invite." | The invite starts with `SQ1-`. Invites of version 2 start with `SQ2-` and are longer. |
 
-Saved rooms: after you join, SquadVoice saves the room. Click a saved room to rejoin without an invite. If the host's IP address changed, use a fresh invite from the host to update the room. A remembered member is admitted without approval, and the invite is not used up.
+Saved rooms: after you join, SquadVoice saves the room. Click a saved room to rejoin without an invite. A room you saved with an older version still works: the host introduces itself over the saved key the first time you rejoin and the room is saved again with that, as long as the host has remembered you (a person who was only allowed once needs a new invite). If the host's IP address changed, use a fresh invite from the host to update the room. A remembered member is admitted without approval, and the invite is not used up.
 
 Anyone with a valid invite must still be approved by the host. Share invites only with people you trust.
 
@@ -235,6 +237,7 @@ The share hotkey is not set by default. You can set it in **Settings → Shortcu
 - Click the chip to open the viewer window. Click it again to close the window and stop watching. A filled chip means you are watching.
 - An eye icon next to a name means that person is watching a share.
 - Nothing is decoded until you watch a share.
+- A share is encrypted with a key that its sharer gives **only to the people who watch it**. Pressing Watch asks the sharer for the key, which takes a moment. Nobody else in the room (the host included) can see or hear a share they do not watch. When someone stops watching, the sharer changes the key and sends a new picture, so the person who left cannot see anything after that.
 
 The viewer window has these controls:
 
@@ -343,8 +346,8 @@ When an update is ready:
 
 What happens to your call:
 
-- **You are a guest and press Update now.** The app restarts, shows "Updating… rejoining", and puts you back in the room by itself. The host does not have to approve you again. Your mute and deafen are kept (if the saved state cannot be read, you come back muted). Your screen share and music come back on the same window or display and app if they are still there; otherwise a notice says they stopped, and you start them again. Windows you were watching reopen if the sharer is still sharing.
-- **You are the host and press Update now.** The room stays: the others see "Host is updating — reconnecting…" for a few seconds, then come back without new invites and without asking you again. Invites, the lock, host mutes and the sharing and music rules are kept. Your mute and deafen are kept too. Your own screen share and music come back if their targets are still there; otherwise a notice says they stopped, and you start them again. If the host's sharing rules refuse your share, the notice gives the host's reason.
+- **You are a guest and press Update now.** The app restarts, shows "Updating… rejoining", and puts you back in the room by itself. The host does not have to approve you again, also if you were only allowed once. Your mute and deafen are kept (if the saved state cannot be read, you come back muted). Your screen share and music come back on the same window or display and app if they are still there; otherwise a notice says they stopped, and you start them again. Windows you were watching reopen if the sharer is still sharing.
+- **You are the host and press Update now.** The room stays: the others see "Host is updating — reconnecting…" for a few seconds, then come back without new invites and without asking you again. Invites, the lock, host mutes, the sharing and music rules and the people allowed once who are still in the room are kept. Everybody gets new encryption keys after the restart; you do not notice it. Your mute and deafen are kept too. Your own screen share and music come back if their targets are still there; otherwise a notice says they stopped, and you start them again. If the host's sharing rules refuse your share, the notice gives the host's reason.
 
 The update is checked against a signature that is built into the app before it is installed, and the new program is tested before it replaces the old one. If anything goes wrong, nothing is changed and the app says why. The previous program stays next to the new one as `SquadVoice.exe.old` for a minute, then it is deleted. If the new version does not start at all, rename `SquadVoice.exe.old` back to `SquadVoice.exe`.
 

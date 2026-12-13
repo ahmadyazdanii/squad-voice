@@ -1,6 +1,7 @@
 package client
 
 import (
+	"squadvoice/internal/e2e"
 	"squadvoice/internal/proto"
 )
 
@@ -60,16 +61,29 @@ func (s *Session) SendShareState(st proto.ShareState) error {
 	if err != nil {
 		return err
 	}
+	if m := s.mp.Load(); m != nil {
+		if st.Active() {
+			m.startShare()
+		} else {
+			m.stopShare()
+		}
+	}
 	var b [proto.ShareStateLen]byte
 	return l.sendPayload(proto.AppendShareState(b[:0], st))
 }
 
 // SendWatch starts or stops watching the share of sharer. The server expires
-// a watch that is not refreshed within 3 s.
+// a watch that is not refreshed within 3 s. The sharer is asked for its share
+// key over the pairwise channel as well (WatchRequest), and told when the
+// watch ends (WatchStop), so that it hands the key to watchers only and
+// replaces it when one leaves.
 func (s *Session) SendWatch(sharer uint8, on bool) error {
 	l, err := s.linkOrErr()
 	if err != nil {
 		return err
+	}
+	if m := s.mp.Load(); m != nil {
+		m.watch(sharer, on)
 	}
 	var b [proto.WatchLen]byte
 	return l.sendPayload(proto.AppendWatch(b[:0], proto.Watch{Sharer: sharer, On: on}))
@@ -107,7 +121,24 @@ func (s *Session) SendVideoPayload(pl []byte) error {
 	if len(pl) < proto.VideoC2SHeaderLen+1 || len(pl) > proto.VideoC2SHeaderLen+proto.MaxVideoChunk {
 		return ErrTooLarge
 	}
-	return l.sendVideo(pl)
+	h, data, err := proto.ParseVideoC2S(pl)
+	if err != nil {
+		return err
+	}
+	m := s.mp.Load()
+	if m == nil {
+		return ErrNotConnected
+	}
+	var inner [proto.VideoInnerLen + proto.MaxVideoChunk]byte
+	epoch, sealed, err := m.sealShare(e2e.StreamShareVideo, func(ep uint32) []byte { return aadVideo(ep, h.Stream, h.Seq) },
+		proto.AppendVideoInner(inner[:0], h, data))
+	if err != nil {
+		return err
+	}
+	var b [proto.VideoWireC2SHeaderLen + proto.SealedOverhead + proto.VideoInnerLen + proto.MaxVideoChunk]byte
+	return l.sendVideo(proto.AppendVideoWireC2S(b[:0], proto.VideoWire{
+		KeyEpoch: epoch, Stream: h.Stream, Seq: h.Seq, Retransmit: h.Flags&proto.VideoRetransmit != 0, Sealed: sealed,
+	}))
 }
 
 // SendShareAudio sends one frame of this user's share sound (Opus, 1 to
@@ -131,5 +162,19 @@ func (s *Session) SendShareAudioPayload(pl []byte) error {
 	if len(pl) < proto.ShareAudioC2SHeaderLen+1 || len(pl) > proto.ShareAudioC2SHeaderLen+proto.MaxShareAudio {
 		return ErrTooLarge
 	}
-	return l.sendVideo(pl) // same accounting as video: share traffic
+	h, opus, err := proto.ParseShareAudioC2S(pl)
+	if err != nil {
+		return err
+	}
+	m := s.mp.Load()
+	if m == nil {
+		return ErrNotConnected
+	}
+	epoch, sealed, err := m.sealShare(e2e.StreamShareAudio, func(ep uint32) []byte { return aadShareAudio(ep, h.Stream) },
+		proto.AppendShareAudioInner(make([]byte, 0, proto.ShareAudioInnerLen+len(opus)), h, opus))
+	if err != nil {
+		return err
+	}
+	var b [proto.ShareAudioWireC2SHeaderLen + proto.SealedOverhead + proto.ShareAudioInnerLen + proto.MaxShareAudio]byte
+	return l.sendVideo(proto.AppendShareAudioWireC2S(b[:0], proto.ShareAudioWire{KeyEpoch: epoch, Stream: h.Stream, Sealed: sealed})) // same accounting as video: share traffic
 }

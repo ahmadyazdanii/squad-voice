@@ -1,9 +1,7 @@
 package server
 
 import (
-	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"squadvoice/internal/invite"
@@ -67,7 +65,7 @@ func (s *Server) confirm(sc *sess) bool {
 	s.byKey[key] = sc
 	var status byte
 	if approved {
-		s.admitLocked(sc, old)
+		s.admitLocked(sc)
 		status = proto.StatusAdmitted
 	} else {
 		id := keepID
@@ -88,34 +86,15 @@ func (s *Server) confirm(sc *sess) bool {
 }
 
 // admitLocked moves sc into the room.
-func (s *Server) admitLocked(sc, replaced *sess) {
+func (s *Server) admitLocked(sc *sess) {
 	s.admittedRun[sc.key] = struct{}{}
-	sc.name = s.uniqueNameLocked(sc.reqName, replaced)
 	delete(s.revoked, sc.key) // an explicit admission lifts a failed removal
+	delete(s.departed, sc.key)
 	_, muted := s.mutedKeys[sc.key]
 	sc.srvMuted.Store(muted)
 	sc.state.Store(stAdmitted)
 	s.rebuildRoomLocked()
 	s.qosNotify(sc)
-}
-
-func (s *Server) uniqueNameLocked(base string, exclude *sess) string {
-	taken := map[string]bool{}
-	for _, rc := range *s.room.Load() {
-		if rc != exclude {
-			taken[strings.ToLower(rc.name)] = true
-		}
-	}
-	if !taken[strings.ToLower(base)] {
-		return base
-	}
-	for n := 2; ; n++ {
-		suffix := fmt.Sprintf(" (%d)", n)
-		cand := proto.TruncateName(base, proto.MaxNameBytes-len(suffix)) + suffix
-		if !taken[strings.ToLower(cand)] {
-			return cand
-		}
-	}
 }
 
 func (s *Server) rebuildRoomLocked() {
@@ -163,16 +142,31 @@ func (s *Server) removeLocked(sc *sess) {
 	}
 }
 
-// leave handles a client Bye.
-func (s *Server) leave(sc *sess) {
+// leave handles a client Bye. A leave ends an "allow once" admission: coming
+// back needs a new invite and a new approval. A leave for an update restart
+// (ByeRestart) is like a network loss: the person may come back within the
+// reconnect window.
+func (s *Server) leave(sc *sess, reason byte) {
 	s.mu.Lock()
+	wasAdmitted := sc.state.Load() == stAdmitted
 	s.removeLocked(sc)
+	if wasAdmitted && !s.isHostKey(sc.key) {
+		if reason == proto.ByeRestart {
+			s.departed[sc.key] = time.Now()
+		} else {
+			delete(s.admittedRun, sc.key)
+			delete(s.departed, sc.key)
+		}
+	}
 	s.mu.Unlock()
 	s.notify()
 	s.kickMaintenance()
 }
 
-// PendingInfo describes a client in the waiting room.
+// PendingInfo describes a client in the waiting room. The forwarder knows only
+// the transport key: Name, SafetyCode and DuplicateName are not known to it and
+// stay empty; the app fills them in from the member's join request, which
+// reaches the host over the member's pairwise channel.
 type PendingInfo struct {
 	ID            uint32
 	Name          string
@@ -187,19 +181,11 @@ type PendingInfo struct {
 func (s *Server) Pending() []PendingInfo {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	names := map[string]int{}
-	for _, rc := range *s.room.Load() {
-		names[strings.ToLower(rc.name)]++
-	}
-	for _, pe := range s.pending {
-		names[strings.ToLower(pe.sess.reqName)]++
-	}
 	out := make([]PendingInfo, 0, len(s.pending))
 	for _, pe := range s.pending {
 		sc := pe.sess
 		out = append(out, PendingInfo{
-			ID: pe.id, Name: sc.reqName, Key: sc.key, Fingerprint: proto.Fingerprint(sc.key),
-			SafetyCode: sc.sas, DuplicateName: names[strings.ToLower(sc.reqName)] > 1,
+			ID: pe.id, Key: sc.key, Fingerprint: proto.Fingerprint(sc.key),
 			Since: time.Unix(0, sc.waitSince),
 		})
 	}
@@ -236,7 +222,7 @@ func (s *Server) Allow(id uint32, remember bool) error {
 	added := false
 	if remember && !wasMember {
 		// Disk I/O happens outside s.mu so voice forwarding never waits on it.
-		if err := s.members.Add(sc.key, sc.reqName, s.cfg.Clock()); err != nil {
+		if err := s.members.Add(sc.key, "", s.cfg.Clock()); err != nil {
 			return err
 		}
 		added = true
@@ -262,7 +248,7 @@ func (s *Server) Allow(id uint32, remember bool) error {
 		_ = s.invites.Consume(sc.inviteID, sc.key)
 	}
 	delete(s.pending, sc.key)
-	s.admitLocked(sc, nil)
+	s.admitLocked(sc)
 	s.mu.Unlock()
 	s.sendStatus(sc, proto.StatusAdmitted)
 	s.notify()
@@ -430,7 +416,6 @@ func (s *Server) Locked() bool {
 // User is a connected, admitted user.
 type User struct {
 	ID          uint8
-	Name        string
 	Key         [32]byte
 	Fingerprint string
 	Host        bool
@@ -462,7 +447,7 @@ func (s *Server) Users() []User {
 	out := make([]User, 0, len(room))
 	for _, sc := range room {
 		u := User{
-			ID: sc.uid, Name: sc.name, Key: sc.key, Fingerprint: proto.Fingerprint(sc.key),
+			ID: sc.uid, Key: sc.key, Fingerprint: proto.Fingerprint(sc.key),
 			Host: s.isHostKey(sc.key), Muted: sc.muted.Load(), Deafened: sc.deaf.Load(),
 			ServerMuted: sc.srvMuted.Load(), PingMs: int(sc.rttMs.Load()), LossPct: sc.linkLoss(now),
 		}
@@ -501,7 +486,13 @@ func (s *Server) CreateInvite(o invite.Options) (string, invite.Info, error) {
 	if len(cands) == 0 {
 		return "", invite.Info{}, ErrNoAddress
 	}
-	code, info, err := s.invites.Create(s.cfg.Identity.Public, cands, o)
+	hostDev := s.cfg.HostDevice
+	if hostDev == ([32]byte{}) {
+		hostDev = s.cfg.Identity.Public
+	}
+	base := invite.Invite{Mode: invite.ModeLocal, HostKey: s.cfg.Identity.Public, HostDevice: hostDev, Room: s.cfg.Room}
+	copy(base.HostSign[:], s.cfg.HostSign)
+	code, info, err := s.invites.Create(base, cands, o)
 	if err == nil {
 		s.notify()
 	}

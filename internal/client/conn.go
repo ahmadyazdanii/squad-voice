@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"squadvoice/internal/e2e"
 	"squadvoice/internal/invite"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/qos"
@@ -157,8 +158,17 @@ func isClosed(err error) bool { return errors.Is(err, net.ErrClosed) }
 func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 	ps := l.ps.Load()
 	if ps == nil {
-		if d[0] == proto.TypeResponse && l.isCandidate(from) {
-			l.accept(sk, from, d)
+		if l.isCandidate(from) {
+			switch d[0] {
+			case proto.TypeResponse:
+				l.accept(sk, from, d)
+			case proto.TypeUpdateRequired:
+				// The host speaks another protocol version. Only the answer to
+				// our own Init counts (it echoes our ephemeral key prefix).
+				if l.init.IsUpdateRequired(d) {
+					l.end(ReasonUpdateRequired)
+				}
+			}
 		}
 		return
 	}
@@ -176,56 +186,109 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		return
 	}
 	s := l.s
+	m := s.mp.Load()
+	if m == nil {
+		return
+	}
 	switch pl[0] {
 	case proto.MsgVoiceS2C:
-		uid, seq, flags, opus, err := proto.ParseVoiceS2C(pl)
-		if err != nil || len(opus) == 0 || len(opus) > proto.MaxOpus {
+		uid, v, err := proto.ParseVoiceS2C(pl)
+		if err != nil {
+			return
+		}
+		opus, ok := m.open(uid, e2e.StreamVoice, v.Epoch, aadVoice(v.Epoch, v.Seq, v.Flags), v.Sealed)
+		if !ok || len(opus) == 0 || len(opus) > proto.MaxOpus {
 			return
 		}
 		if f := s.cfg.OnVoice; f != nil {
-			f(uid, seq, flags, opus)
+			f(uid, v.Seq, v.Flags, opus)
 		}
 	case proto.MsgVideoS2C:
-		sharer, h, data, err := proto.ParseVideoS2C(pl)
+		sharer, w, err := proto.ParseVideoWireS2C(pl)
 		if err != nil {
+			return
+		}
+		if d := s.cfg.DropIn; d != nil && d() {
 			return
 		}
 		s.videoDown.Add(uint64(len(d) + udpsock.Overhead(from.Addr())))
 		s.cfg.Meter.VideoReceived(from.Addr(), len(d))
+		pt, ok := m.open(sharer, e2e.StreamShareVideo, w.KeyEpoch, aadVideo(w.KeyEpoch, w.Stream, w.Seq), w.Sealed)
+		if !ok {
+			return
+		}
+		h, data, err := proto.ParseVideoInner(w, pt)
+		if err != nil {
+			return
+		}
 		if f := s.cfg.OnVideo; f != nil {
 			f(sharer, h, data)
 		}
 	case proto.MsgShareAudioS2C:
-		sharer, h, opus, err := proto.ParseShareAudioS2C(pl)
+		sharer, w, err := proto.ParseShareAudioWireS2C(pl)
 		if err != nil {
+			return
+		}
+		if d := s.cfg.DropIn; d != nil && d() {
 			return
 		}
 		s.videoDown.Add(uint64(len(d) + udpsock.Overhead(from.Addr()))) // share traffic, like video
 		s.cfg.Meter.VideoReceived(from.Addr(), len(d))
+		pt, ok := m.open(sharer, e2e.StreamShareAudio, w.KeyEpoch, aadShareAudio(w.KeyEpoch, w.Stream), w.Sealed)
+		if !ok {
+			return
+		}
+		h, opus, err := proto.ParseShareAudioInner(w, pt)
+		if err != nil {
+			return
+		}
 		if f := s.cfg.OnShareAudio; f != nil {
 			f(sharer, h, opus)
 		}
 	case proto.MsgMusicAudioS2C:
-		player, h, opus, err := proto.ParseMusicAudioS2C(pl)
+		player, w, err := proto.ParseMusicAudioWireS2C(pl)
 		if err != nil {
 			return
 		}
+		if d := s.cfg.DropIn; d != nil && d() {
+			return
+		}
 		s.countMusicIn(from.Addr(), len(d))
+		pt, ok := m.open(player, e2e.StreamMusic, w.KeyEpoch, aadMusicAudio(w.KeyEpoch, w.Epoch, w.Seq), w.Sealed)
+		if !ok {
+			return
+		}
+		h, opus, err := proto.ParseMusicAudioInner(w, pt)
+		if err != nil {
+			return
+		}
 		if f := s.cfg.OnMusicAudio; f != nil {
 			f(player, h, opus)
 		}
 	case proto.MsgMusicInfo:
-		if m, err := proto.ParseMusicInfo(pl); err == nil {
+		if wi, err := proto.ParseMusicInfoWire(pl); err == nil {
 			if f := s.cfg.OnMusicInfo; f != nil {
-				f(m)
+				f(m.openMusicInfo(wi))
 			}
 		}
 	case proto.MsgMusicMetaS2C:
-		if m, err := proto.ParseMusicMetaS2C(pl); err == nil {
+		if player, mw, err := proto.ParseMusicMetaWireS2C(pl); err == nil {
 			s.countMusicIn(from.Addr(), len(d))
-			if f := s.cfg.OnMusicMeta; f != nil {
-				f(m)
+			pt, ok := m.open(player, e2e.StreamTrackData, mw.KeyEpoch, aadMeta(mw), mw.Sealed)
+			if !ok {
+				return
 			}
+			meta, err := proto.ParseMetaInner(mw, pt)
+			if err != nil {
+				return
+			}
+			if f := s.cfg.OnMusicMeta; f != nil {
+				f(meta)
+			}
+		}
+	case proto.MsgPairS2C:
+		if from, op, err := proto.ParsePairS2C(pl); err == nil {
+			m.onPair(from, op)
 		}
 	case proto.MsgMusicNack:
 		var sq [proto.MaxMusicNacks]uint16
@@ -263,7 +326,8 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		l.rosterTmp = users
 		s.applyRoster(rev, users)
 	case proto.MsgStatus:
-		if st, err := proto.ParseStatus(pl); err == nil {
+		if st, host, err := proto.ParseStatus(pl); err == nil {
+			m.onStatus(host)
 			l.applyStatus(st)
 		}
 	case proto.MsgBye:
@@ -371,19 +435,45 @@ func (l *link) applyStatus(st byte) {
 	}
 }
 
+// admitted records that the forwarder admitted this link. The session is
+// connected once it is also in the host's signed member list (see maybeConnected).
 func (l *link) admitted() {
 	s := l.s
-	first := false
 	s.mu.Lock()
-	if !s.admittedOne {
+	s.fwdAdmitted = true
+	s.mu.Unlock()
+	s.maybeConnected()
+}
+
+// maybeConnected moves the session to connected when the forwarder has admitted
+// it and the host's signed member list holds this device.
+func (s *Session) maybeConnected() {
+	m := s.mp.Load()
+	if m == nil {
+		return
+	}
+	s.mu.Lock()
+	ready := s.fwdAdmitted && m.inRoster.Load() && s.state != StateEnded
+	first := false
+	if ready && !s.admittedOne {
 		s.admittedOne, first = true, true
 	}
 	s.mu.Unlock()
+	if !ready {
+		return
+	}
 	s.restartUntil.Store(0)
 	s.setState(StateConnected, ReasonNone)
 	if first {
 		s.saveRoom()
 	}
+}
+
+// e2eChanged is called (without any lock held) when the member list or the keys
+// changed.
+func (s *Session) e2eChanged() {
+	s.maybeConnected()
+	s.notify()
 }
 
 // applyRoster stores a roster at least as new as the held revision. A Roster
@@ -395,12 +485,17 @@ func (s *Session) applyRoster(rev uint32, users []proto.RosterEntry) {
 		return
 	}
 	s.haveRoster, s.rosterRev = true, rev
-	s.roster = append(s.roster[:0], users...)
+	s.fwdRoster = append(s.fwdRoster[:0], users...)
 	s.mu.Unlock()
-	if s.State() != StateConnected {
-		if l := s.link.Load(); l != nil {
-			l.admitted()
+	if m := s.mp.Load(); m != nil {
+		uids := make([]uint8, len(users))
+		for i, u := range users {
+			uids[i] = u.ID
 		}
+		m.onForwarderRoster(uids)
+	}
+	if l := s.link.Load(); l != nil {
+		l.admitted()
 	}
 	s.notify()
 }
@@ -409,8 +504,18 @@ func (s *Session) saveRoom() {
 	if s.cfg.Rooms == nil || !s.tgt.save {
 		return
 	}
-	err := s.cfg.Rooms.Upsert(Room{HostKey: s.tgt.host, Label: s.cfg.Label,
-		Candidates: s.tgt.cands, LastJoined: time.Now()})
+	hostID, room := s.tgt.hostID, s.tgt.room
+	if m := s.mp.Load(); m != nil {
+		// A room saved by protocol v1 had no keys to pin: what the host told us
+		// is saved now.
+		if id, rid, ok := m.hostInfo(); ok {
+			hostID, room = id, rid
+		}
+	}
+	r := Room{HostKey: s.tgt.host, Label: s.cfg.Label, Candidates: s.tgt.cands, LastJoined: time.Now(), RoomID: room}
+	copy(r.HostSign[:], hostID.Ed25519)
+	r.HostDevice = hostID.X25519
+	err := s.cfg.Rooms.Upsert(r)
 	if err != nil {
 		s.log.Warn("saving room failed", "err", err)
 	}
@@ -437,9 +542,12 @@ func (l *link) accept(sk *sock, from netip.AddrPort, d []byte) {
 	l.lastRecv.Store(time.Now().UnixNano())
 	s := l.s
 	s.mu.Lock()
-	s.sas, s.uid = ps.SafetyCode(), uid
+	s.uid = uid
 	s.mu.Unlock()
 	l.ps.Store(ps)
+	if m := s.mp.Load(); m != nil {
+		m.onLinkUp(uid)
+	}
 	close(l.ready)
 	go l.dropOthers(sk)
 	s.notify()
@@ -486,7 +594,7 @@ func (l *link) sendVideo(pl []byte) error {
 	return err
 }
 
-func (l *link) sendVoice(seq uint16, flags byte, opus []byte) error {
+func (l *link) sendVoice(v proto.Voice) error {
 	ps := l.ps.Load()
 	ep := l.server.Load()
 	if ps == nil || ep == nil {
@@ -494,7 +602,7 @@ func (l *link) sendVoice(seq uint16, flags byte, opus []byte) error {
 	}
 	l.sendMu.Lock()
 	defer l.sendMu.Unlock()
-	pl := proto.AppendVoiceC2S(l.pbuf[:0], seq, flags, opus)
+	pl := proto.AppendVoiceC2S(l.pbuf[:0], v)
 	dg, err := ps.AppendData(l.dbuf[:0], pl)
 	if err != nil {
 		return err
@@ -536,7 +644,19 @@ func (l *link) sendPing() {
 	_ = l.sendPayload(pl)
 }
 
+// sendPair sends one opaque pairwise message for user to.
+func (l *link) sendPair(to uint8, opaque []byte) error {
+	if len(opaque) == 0 || len(opaque) > proto.MaxPairOpaque {
+		return ErrTooLarge
+	}
+	var b [2 + proto.MaxPairOpaque]byte
+	return l.sendPayload(proto.AppendPairC2S(b[:0], to, opaque))
+}
+
 func (l *link) sendBye(reason byte) {
+	if reason == noBye {
+		return
+	}
 	var b [2]byte
 	pl := proto.AppendBye(b[:0], reason)
 	for i := 0; i < 3; i++ {
@@ -600,6 +720,9 @@ func (s *Session) run() {
 
 func (s *Session) finish(r Reason) {
 	s.setState(StateEnded, r)
+	if m := s.mp.Load(); m != nil {
+		m.close() // no key outlives the session
+	}
 }
 
 func (s *Session) nextTimestamp() uint64 {
@@ -621,7 +744,7 @@ func (s *Session) attempt(everEstablished *bool) (res attemptResult, reason Reas
 	useInvite := s.tgt.secret != nil && !s.admittedOne
 	s.mu.Unlock()
 	var psk [32]byte
-	p := proto.InitPayload{TimestampMs: s.nextTimestamp(), Mode: proto.ModeMember, Name: s.cfg.Name}
+	p := proto.InitPayload{TimestampMs: s.nextTimestamp(), Mode: proto.ModeMember}
 	if useInvite {
 		psk = *s.tgt.secret
 		p.Mode = proto.ModeInvite
@@ -645,6 +768,9 @@ func (s *Session) attempt(everEstablished *bool) (res attemptResult, reason Reas
 	defer func() {
 		s.link.Store(nil)
 		s.connected.Store(false)
+		if m := s.mp.Load(); m != nil {
+			m.onLinkDown()
+		}
 		l.close()
 	}()
 	s.upLoss.Store(0)
@@ -660,6 +786,8 @@ wait:
 		select {
 		case <-l.ready:
 			break wait
+		case e := <-l.ended:
+			return resEnded, e.reason, false // for instance: the host speaks another protocol version
 		case <-retrans.C:
 			l.sendInit()
 		case <-timeout.C:
@@ -671,6 +799,7 @@ wait:
 	*everEstablished = true
 	s.mu.Lock()
 	s.haveRoster = false
+	s.fwdAdmitted = false
 	s.mu.Unlock()
 	if s.State() == StateReconnecting {
 		s.setState(StateConnecting, ReasonNone)
@@ -691,7 +820,7 @@ wait:
 		case <-s.pingNow:
 			l.sendPing()
 		case <-s.ctx.Done():
-			l.sendBye(proto.ByeLeave)
+			l.sendBye(byte(s.leaveReason.Load()))
 			return resCancelled, 0, true
 		}
 	}

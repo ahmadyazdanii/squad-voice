@@ -379,6 +379,18 @@ func (e *Engine) windowTitle(exe string) string {
 	return ""
 }
 
+// onRoomRekey runs when this client made a new room key: the player sends its
+// track data again, sealed with it (a member who joined cannot open what was
+// sealed before).
+func (e *Engine) onRoomRekey() {
+	e.mus.mu.Lock()
+	p := e.mus.player
+	e.mus.mu.Unlock()
+	if p != nil {
+		p.Rekeyed()
+	}
+}
+
 // onMusicEnd runs after the capture of the player ended by itself (the app was
 // closed).
 func (e *Engine) onMusicEnd(gen uint64, err error) {
@@ -523,9 +535,6 @@ func (e *Engine) onMusicMeta(m proto.MusicMeta) {
 
 // onMusicAudio runs on the client's receive goroutine for each relayed frame.
 func (e *Engine) onMusicAudio(player uint8, h proto.MusicAudioHeader, opus []byte) {
-	if d := e.opt.VideoDropIn; d != nil && d() {
-		return // loss injection in tests drops music like video
-	}
 	e.mus.lis.Push(h, opus)
 	sess := e.cur.Load()
 	if sess == nil {

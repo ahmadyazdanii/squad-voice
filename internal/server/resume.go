@@ -85,3 +85,12 @@ func (s *Server) restore(r *ResumeState) {
 	s.vp.limitBps.Store(int64(s.sh.limit) * 125)
 	s.invites.Restore(s.cfg.Identity.Public, r.Invites)
 }
+
+// IsAdmittedOnce reports whether key is admitted for this run (allow once or
+// remembered) and has not left since.
+func (s *Server) IsAdmittedOnce(key [32]byte) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.admittedRun[key]
+	return ok
+}

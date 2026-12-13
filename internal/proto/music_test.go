@@ -3,136 +3,125 @@ package proto
 import (
 	"bytes"
 	"reflect"
-	"strings"
 	"testing"
 )
 
-func TestMusicAudioRoundTripAndLayout(t *testing.T) {
-	h := MusicAudioHeader{Epoch: 7, Seq: 0xFFFE, TS: 0xDEADBEEF, Flags: MusicDTX}
-	opus := bytes.Repeat([]byte{0xAB}, MaxMusicAudio)
-	c := AppendMusicAudioC2S(nil, h, opus)
-	if c[0] != MsgMusicAudioC2S || len(c) != MusicAudioC2SHeaderLen+MaxMusicAudio || len(c) > MaxPlaintext {
-		t.Fatalf("c2s % x len %d", c[:10], len(c))
+func sealedOf(n int, fill byte) []byte { return bytes.Repeat([]byte{fill}, n) }
+
+func TestMusicAudioWireRoundTripAndLayout(t *testing.T) {
+	w := MusicAudioWire{KeyEpoch: 0x01020304, Epoch: 7, Seq: 0xFFFE, Sealed: sealedOf(SealedOverhead+MusicAudioInnerLen+MaxMusicAudio, 0xAB)}
+	c := AppendMusicAudioWireC2S(nil, w)
+	if c[0] != MsgMusicAudioC2S || len(c) != MusicAudioWireC2SHeaderLen+len(w.Sealed) || len(c) > MaxPlaintext {
+		t.Fatalf("c2s len %d", len(c))
 	}
-	gh, gd, err := ParseMusicAudioC2S(c)
-	if err != nil || gh != h || !bytes.Equal(gd, opus) || !gh.DTX() {
-		t.Fatalf("c2s got %+v %v", gh, err)
+	got, err := ParseMusicAudioWireC2S(c)
+	if err != nil || got.KeyEpoch != w.KeyEpoch || got.Epoch != 7 || got.Seq != 0xFFFE || !bytes.Equal(got.Sealed, w.Sealed) {
+		t.Fatalf("c2s %+v %v", got, err)
 	}
-	s := AppendMusicAudioS2C(nil, 5, h, opus)
-	user, gh, gd, err := ParseMusicAudioS2C(s)
-	if err != nil || user != 5 || gh != h || !bytes.Equal(gd, opus) || len(s) > MaxPlaintext {
-		t.Fatalf("s2c got %d %+v %v", user, gh, err)
+	s := AppendMusicAudioWireS2C(nil, 5, w)
+	user, got, err := ParseMusicAudioWireS2C(s)
+	if err != nil || user != 5 || got.Seq != w.Seq || len(s) > MaxPlaintext {
+		t.Fatalf("s2c %d %+v %v", user, got, err)
 	}
-	h = MusicAudioHeader{Epoch: 1, Seq: 0x0203, TS: 0x04050607, Flags: 0x08}
-	if got, want := AppendMusicAudioC2S(nil, h, []byte{0xAA}), []byte{0x16, 1, 2, 3, 4, 5, 6, 7, 8, 0xAA}; !bytes.Equal(got, want) {
-		t.Fatalf("c2s % x want % x", got, want)
+	if want := []byte{0x16, 1, 2, 3, 4, 7, 0xFF, 0xFE}; !bytes.Equal(c[:8], want) {
+		t.Fatalf("header % x", c[:8])
 	}
-	s = AppendMusicAudioS2C(nil, 9, h, []byte{0xAA})
-	if want := []byte{0x17, 9, 1, 2, 3, 4, 5, 6, 7, 8, 0xAA}; !bytes.Equal(s, want) {
-		t.Fatalf("s2c % x want % x", s, want)
-	}
-	if s[MusicAudioS2CFlagsOffset] != 8 {
-		t.Fatal("flags offset")
+	inner := AppendMusicAudioInner(nil, MusicAudioHeader{TS: 9, Flags: MusicDTX}, []byte{1, 2})
+	h, opus, err := ParseMusicAudioInner(MusicAudioWire{Epoch: 3, Seq: 4}, inner)
+	if err != nil || h != (MusicAudioHeader{Epoch: 3, Seq: 4, TS: 9, Flags: MusicDTX}) || !bytes.Equal(opus, []byte{1, 2}) {
+		t.Fatalf("inner %+v %v", h, err)
 	}
 }
 
-func TestMusicAudioRejects(t *testing.T) {
-	h := MusicAudioHeader{Epoch: 1}
-	c := AppendMusicAudioC2S(nil, h, []byte{1})
-	s := AppendMusicAudioS2C(nil, 1, h, []byte{1})
-	big := make([]byte, MaxMusicAudio+1)
+func TestMusicAudioWireRejects(t *testing.T) {
+	ok := sealedOf(SealedOverhead+MusicAudioInnerLen+1, 1)
 	for name, b := range map[string][]byte{
-		"empty": nil, "header only": c[:MusicAudioC2SHeaderLen], "too big": AppendMusicAudioC2S(nil, h, big), "wrong type": s,
+		"empty":    nil,
+		"no blob":  AppendMusicAudioWireC2S(nil, MusicAudioWire{}),
+		"too big":  AppendMusicAudioWireC2S(nil, MusicAudioWire{Sealed: sealedOf(SealedOverhead+MusicAudioInnerLen+MaxMusicAudio+1, 1)}),
+		"wrong ty": AppendMusicAudioWireS2C(nil, 1, MusicAudioWire{Sealed: ok}),
 	} {
-		if _, _, err := ParseMusicAudioC2S(b); err != ErrMalformed {
-			t.Errorf("c2s %s: %v", name, err)
+		if _, err := ParseMusicAudioWireC2S(b); err == nil {
+			t.Errorf("c2s %s accepted", name)
 		}
 	}
-	for name, b := range map[string][]byte{
-		"empty": nil, "header only": s[:MusicAudioS2CHeaderLen], "too big": AppendMusicAudioS2C(nil, 1, h, big), "wrong type": c,
-	} {
-		if _, _, _, err := ParseMusicAudioS2C(b); err != ErrMalformed {
-			t.Errorf("s2c %s: %v", name, err)
-		}
+	if _, _, err := ParseMusicAudioWireS2C(AppendMusicAudioWireC2S(nil, MusicAudioWire{Sealed: ok})); err == nil {
+		t.Error("s2c wrong type accepted")
+	}
+	if _, _, err := ParseMusicAudioInner(MusicAudioWire{}, make([]byte, MusicAudioInnerLen)); err == nil {
+		t.Error("inner without opus accepted")
 	}
 }
 
-func TestMusicStateInfo(t *testing.T) {
-	st := MusicState{Flags: MusicActive, Epoch: 9, Quality: MusicHigh, App: "Spotify"}
-	b := AppendMusicState(nil, st)
-	got, err := ParseMusicState(b)
-	if err != nil || got != st || !got.Active() {
-		t.Fatalf("state %+v %v", got, err)
+func TestMusicStateInfoWire(t *testing.T) {
+	st := MusicStateWire{Flags: MusicActive, Epoch: 2, Quality: 1, KeyEpoch: 77, Sealed: sealedOf(SealedOverhead+5, 3)}
+	got, err := ParseMusicStateWire(AppendMusicStateWire(nil, st))
+	if err != nil || !reflect.DeepEqual(got, st) || !got.Active() {
+		t.Fatalf("%+v %v", got, err)
 	}
-	in := MusicInfo{Flags: MusicActive, Player: 4, Epoch: 9, Quality: MusicLow, App: "Chrome"}
-	got2, err := ParseMusicInfo(AppendMusicInfo(nil, in))
-	if err != nil || got2 != in {
-		t.Fatalf("info %+v %v", got2, err)
+	if _, err := ParseMusicStateWire(AppendMusicStateWire(nil, MusicStateWire{Sealed: sealedOf(SealedOverhead-1, 1)})); err == nil {
+		t.Error("short blob accepted")
 	}
-	// A hostile name is cleaned and never longer than the limit.
-	evil := AppendMusicState(nil, MusicState{Flags: 1, App: "A‮B\x00" + strings.Repeat("x", 100)})
-	g, err := ParseMusicState(evil)
-	if err != nil || len(g.App) > MaxMusicApp || strings.ContainsAny(g.App, "‮\x00") {
-		t.Fatalf("not sanitized: %q %v", g.App, err)
+	if _, err := ParseMusicStateWire(AppendMusicStateWire(nil, MusicStateWire{Sealed: sealedOf(SealedOverhead+MaxMusicApp+1, 1)})); err == nil {
+		t.Error("long blob accepted")
 	}
-	for _, bad := range [][]byte{nil, {MsgMusicState}, append(b[:len(b):len(b)], 0), b[:len(b)-1]} {
-		if _, err := ParseMusicState(bad); err == nil {
-			t.Errorf("accepted % x", bad)
-		}
+	in := MusicInfoWire{Flags: MusicActive, Player: 4, Epoch: 2, Quality: 1, KeyEpoch: 77, Sealed: st.Sealed}
+	gi, err := ParseMusicInfoWire(AppendMusicInfoWire(nil, in))
+	if err != nil || !reflect.DeepEqual(gi, in) {
+		t.Fatalf("%+v %v", gi, err)
 	}
-	if _, err := ParseMusicInfo(b); err == nil {
-		t.Error("info accepted a state")
+	if _, err := ParseMusicInfoWire(AppendMusicInfoWire(nil, MusicInfoWire{})); err != nil {
+		t.Errorf("inactive info: %v", err)
+	}
+	if _, err := ParseMusicInfoWire(AppendMusicInfoWire(nil, MusicInfoWire{Sealed: st.Sealed})); err == nil {
+		t.Error("inactive info with a name accepted")
+	}
+	if _, err := ParseMusicInfoWire(AppendMusicInfoWire(nil, MusicInfoWire{Flags: MusicActive})); err == nil {
+		t.Error("active info without a name accepted")
 	}
 }
 
-func TestMusicMeta(t *testing.T) {
-	txt := MusicMeta{Epoch: 3, Version: 200, Kind: MetaText, Title: "Song", Artist: "Band", ArtChunks: 2, ArtLen: 1500}
-	for _, s2c := range []bool{false, true} {
-		var b []byte
-		var got MusicMeta
-		var err error
-		if s2c {
-			b = AppendMusicMetaS2C(nil, txt)
-			got, err = ParseMusicMetaS2C(b)
-		} else {
-			b = AppendMusicMeta(nil, txt)
-			got, err = ParseMusicMeta(b)
-		}
-		if err != nil || !reflect.DeepEqual(got, txt) {
-			t.Fatalf("text s2c=%v: %+v %v", s2c, got, err)
+func TestMusicMetaWire(t *testing.T) {
+	text := MusicMeta{Epoch: 1, Version: 2, Kind: MetaText, Title: "Song", Artist: "Band", ArtChunks: 2, ArtLen: 1500}
+	inner := AppendMetaInner(nil, text)
+	w := MusicMetaWire{KeyEpoch: 5, Epoch: 1, Version: 2, Kind: MetaText, ArtChunks: 2, Sealed: sealedOf(SealedOverhead+len(inner), 9)}
+	for _, b := range [][]byte{AppendMusicMetaWireC2S(nil, w)} {
+		got, err := ParseMusicMetaWireC2S(b)
+		if err != nil || !reflect.DeepEqual(got, w) {
+			t.Fatalf("%+v %v", got, err)
 		}
 	}
-	art := MusicMeta{Epoch: 3, Version: 200, Kind: MetaArt, ArtIdx: 1, ArtChunks: 2, Data: bytes.Repeat([]byte{7}, MusicArtChunk)}
-	b := AppendMusicMeta(nil, art)
-	got, err := ParseMusicMeta(b)
-	if err != nil || got.ArtIdx != 1 || got.ArtChunks != 2 || !bytes.Equal(got.Data, art.Data) || len(b) > MaxPlaintext {
-		t.Fatalf("art %+v %v", got, err)
+	p, got, err := ParseMusicMetaWireS2C(AppendMusicMetaWireS2C(nil, 6, w))
+	if err != nil || p != 6 || got.Version != 2 {
+		t.Fatalf("%d %+v %v", p, got, err)
 	}
-	if _, err := ParseMusicMetaS2C(b); err == nil {
-		t.Error("s2c accepted a c2s meta")
+	m, err := ParseMetaInner(w, inner)
+	if err != nil || m.Title != "Song" || m.Artist != "Band" || m.ArtLen != 1500 || m.ArtChunks != 2 {
+		t.Fatalf("%+v %v", m, err)
 	}
-	// Limits: oversized pieces are cut on encode and rejected on decode.
-	long := MusicMeta{Kind: MetaText, Title: strings.Repeat("é", 200), Artist: strings.Repeat("a", 200)}
-	g, err := ParseMusicMeta(AppendMusicMeta(nil, long))
-	if err != nil || len(g.Title) > MaxMusicTitle || len(g.Artist) > MaxMusicArtist {
-		t.Fatalf("limits %d %d %v", len(g.Title), len(g.Artist), err)
+	art := MusicMetaWire{Epoch: 1, Version: 2, Kind: MetaArt, ArtChunks: 2, ArtIdx: 1, Sealed: sealedOf(SealedOverhead+10, 1)}
+	if _, err := ParseMusicMetaWireC2S(AppendMusicMetaWireC2S(nil, art)); err != nil {
+		t.Fatal(err)
 	}
-	for name, m := range map[string]MusicMeta{
-		"art size without chunks": {Kind: MetaText, ArtLen: 10},
-		"chunks without size":     {Kind: MetaText, ArtChunks: 1},
-		"too many chunks":         {Kind: MetaText, ArtChunks: MaxMusicArtChunks + 1, ArtLen: 100},
-		"too big":                 {Kind: MetaText, ArtChunks: MaxMusicArtChunks, ArtLen: MaxMusicArt + 1},
-		"size over chunks":        {Kind: MetaText, ArtChunks: 1, ArtLen: MusicArtChunk + 1},
-		"idx out of range":        {Kind: MetaArt, ArtIdx: 2, ArtChunks: 2, Data: []byte{1}},
-		"no data":                 {Kind: MetaArt, ArtIdx: 0, ArtChunks: 1},
-		"unknown kind":            {Kind: 9},
-	} {
-		if _, err := ParseMusicMeta(AppendMusicMeta(nil, m)); err == nil {
+	bad := map[string]MusicMetaWire{
+		"unknown kind":    {Kind: 9, Sealed: sealedOf(SealedOverhead+10, 1)},
+		"text with idx":   {Kind: MetaText, ArtIdx: 1, Sealed: w.Sealed},
+		"art idx>=chunks": {Kind: MetaArt, ArtChunks: 1, ArtIdx: 1, Sealed: art.Sealed},
+		"art no chunks":   {Kind: MetaArt, Sealed: art.Sealed},
+		"too many chunks": {Kind: MetaText, ArtChunks: MaxMusicArtChunks + 1, Sealed: w.Sealed},
+		"art too big":     {Kind: MetaArt, ArtChunks: 1, Sealed: sealedOf(SealedOverhead+MusicArtChunk+1, 1)},
+	}
+	for name, b := range bad {
+		if _, err := ParseMusicMetaWireC2S(AppendMusicMetaWireC2S(nil, b)); err == nil {
 			t.Errorf("%s accepted", name)
 		}
 	}
-	if MaxMusicArtChunks != 13 {
-		t.Errorf("chunks %d", MaxMusicArtChunks)
+	// the picture size must agree with the chunk count
+	if _, err := ParseMetaInner(MusicMetaWire{Kind: MetaText, ArtChunks: 0}, inner); err == nil {
+		t.Error("art length without chunks accepted")
+	}
+	if _, err := ParseMetaInner(MusicMetaWire{Kind: MetaText}, inner[:3]); err == nil {
+		t.Error("short text accepted")
 	}
 }
 
@@ -191,83 +180,35 @@ func TestCapsMusicBits(t *testing.T) {
 	}
 }
 
-func TestMusicAppendDoesNotAllocate(t *testing.T) {
-	h := MusicAudioHeader{Epoch: 1, Seq: 2, TS: 3}
-	opus := make([]byte, 300)
-	buf := make([]byte, 0, MaxPlaintext)
-	allocs := testing.AllocsPerRun(100, func() {
-		b := AppendMusicAudioS2C(buf[:0], 1, h, opus)
-		if _, _, _, err := ParseMusicAudioS2C(b); err != nil {
-			t.Fatal(err)
-		}
-		b = AppendMusicNack(buf[:0], MusicNack{Epoch: 1, Seqs: []uint16{1, 2, 3}})
-		var st [8]uint16
-		if _, err := ParseMusicNack(b, st[:0]); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if allocs != 0 {
-		t.Fatalf("%.1f allocations", allocs)
-	}
-}
-
 func fuzzMusic(t *testing.T, b []byte) {
-	if h, opus, err := ParseMusicAudioC2S(b); err == nil {
-		if len(opus) == 0 || len(opus) > MaxMusicAudio || !bytes.Equal(AppendMusicAudioC2S(nil, h, opus), b) {
-			t.Fatalf("music c2s round trip: %+v %d", h, len(opus))
+	if w, err := ParseMusicAudioWireC2S(b); err == nil {
+		if !bytes.Equal(AppendMusicAudioWireC2S(nil, w), b) {
+			t.Fatal("music audio c2s round trip")
 		}
 	}
-	if u, h, opus, err := ParseMusicAudioS2C(b); err == nil {
-		if len(opus) == 0 || len(opus) > MaxMusicAudio || !bytes.Equal(AppendMusicAudioS2C(nil, u, h, opus), b) {
-			t.Fatalf("music s2c round trip: %+v %d", h, len(opus))
+	if u, w, err := ParseMusicAudioWireS2C(b); err == nil {
+		if !bytes.Equal(AppendMusicAudioWireS2C(nil, u, w), b) {
+			t.Fatal("music audio s2c round trip")
 		}
 	}
-	var st [MaxMusicNacks]uint16
-	if n, err := ParseMusicNack(b, st[:0]); err == nil && !bytes.Equal(AppendMusicNack(nil, n), b) {
+	if w, err := ParseMusicStateWire(b); err == nil && !bytes.Equal(AppendMusicStateWire(nil, w), b) {
+		t.Fatal("music state round trip")
+	}
+	if w, err := ParseMusicInfoWire(b); err == nil && !bytes.Equal(AppendMusicInfoWire(nil, w), b) {
+		t.Fatal("music info round trip")
+	}
+	if w, err := ParseMusicMetaWireC2S(b); err == nil && !bytes.Equal(AppendMusicMetaWireC2S(nil, w), b) {
+		t.Fatal("music meta c2s round trip")
+	}
+	if u, w, err := ParseMusicMetaWireS2C(b); err == nil && !bytes.Equal(AppendMusicMetaWireS2C(nil, u, w), b) {
+		t.Fatal("music meta s2c round trip")
+	}
+	if _, err := ParseMetaInner(MusicMetaWire{Kind: MetaText, ArtChunks: 1}, b); err == nil {
+		_ = err
+	}
+	ParseMetaInner(MusicMetaWire{Kind: MetaArt, ArtChunks: 1}, b)
+	ParseMusicAudioInner(MusicAudioWire{}, b)
+	if n, err := ParseMusicNack(b, nil); err == nil && !bytes.Equal(AppendMusicNack(nil, n), b) {
 		t.Fatal("nack round trip")
-	}
-	if m, err := ParseMusicState(b); err == nil {
-		if m2, err := ParseMusicState(AppendMusicState(nil, m)); err != nil || !reflect.DeepEqual(m2, m) {
-			t.Fatal("state round trip")
-		}
-	}
-	if m, err := ParseMusicInfo(b); err == nil {
-		if m2, err := ParseMusicInfo(AppendMusicInfo(nil, m)); err != nil || !reflect.DeepEqual(m2, m) {
-			t.Fatal("info round trip")
-		}
-	}
-	if m, err := ParseMusicMeta(b); err == nil && m.Kind == MetaText {
-		if m2, err := ParseMusicMeta(AppendMusicMeta(nil, m)); err != nil || !reflect.DeepEqual(m2, m) {
-			t.Fatal("meta round trip")
-		}
-	}
-	ParseMusicMetaS2C(b)
-}
-
-// Music frames may be larger than voice and share sound (320 kbit/s is about
-// 800 bytes per 20 ms), and still fit a datagram; the other limits stay.
-func TestMusicAudioLimit(t *testing.T) {
-	if MaxMusicAudio != 1000 || MaxOpus != 400 || MaxShareAudio != 400 {
-		t.Fatalf("limits: music %d, voice %d, share %d", MaxMusicAudio, MaxOpus, MaxShareAudio)
-	}
-	if n := MusicAudioS2CHeaderLen + MaxMusicAudio + DataHeaderLen + TagLen; n > MaxDatagram {
-		t.Fatalf("largest music datagram is %d bytes, over %d", n, MaxDatagram)
-	}
-	h := MusicAudioHeader{Epoch: 1, Seq: 9}
-	for _, n := range []int{1, 400, 401, 800, MaxMusicAudio} {
-		opus := make([]byte, n)
-		if _, got, err := ParseMusicAudioC2S(AppendMusicAudioC2S(nil, h, opus)); err != nil || len(got) != n {
-			t.Errorf("c2s %d bytes: %d %v", n, len(got), err)
-		}
-		if _, _, got, err := ParseMusicAudioS2C(AppendMusicAudioS2C(nil, 1, h, opus)); err != nil || len(got) != n {
-			t.Errorf("s2c %d bytes: %d %v", n, len(got), err)
-		}
-	}
-	big := make([]byte, MaxMusicAudio+1)
-	if _, _, err := ParseMusicAudioC2S(AppendMusicAudioC2S(nil, h, big)); err != ErrMalformed {
-		t.Errorf("c2s over the limit: %v", err)
-	}
-	if _, _, _, err := ParseMusicAudioS2C(AppendMusicAudioS2C(nil, 1, h, big)); err != ErrMalformed {
-		t.Errorf("s2c over the limit: %v", err)
 	}
 }

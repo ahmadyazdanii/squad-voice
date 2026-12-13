@@ -533,3 +533,41 @@ func TestMusicDataView(t *testing.T) {
 func rates(up, down, vup, vdn, mup, mdn float64) udpsock.Rates {
 	return udpsock.Rates{Up: up, Down: down, VideoUp: vup, VideoDown: vdn, MusicUp: mup, MusicDown: mdn}
 }
+
+// A member who joins while music plays reads the track and cover within a few
+// seconds: the player seals the track data again with its new sender key.
+func TestMusicLateJoinerReadsTrackData(t *testing.T) {
+	m := newMusicRoom(t)
+	m.play(t)
+	waitFor(t, "track data", func() bool {
+		v := m.alice.e.Snapshot().Music
+		return v.Title == "Blue Monday" && len(v.Art) > 0
+	})
+	eve := musicNode(t, "Eve", &synthMusic{}, &fakeSMTC{}, nil)
+	code, err := m.alice.e.CreateInvite(time.Hour, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eve.e.Join(code); err != nil {
+		t.Fatal(err)
+	}
+	eve.waitPhase(PhaseWaiting)
+	waitFor(t, "pending", func() bool { return len(m.alice.e.Snapshot().Host.Pending) == 1 })
+	if err := m.alice.e.Allow(m.alice.e.Snapshot().Host.Pending[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	eve.waitPhase(PhaseConnected)
+	t0 := time.Now()
+	deadline := t0.Add(7 * time.Second)
+	for {
+		v := eve.e.Snapshot().Music
+		if v.Title == "Blue Monday" && v.Artist == "New Order" && len(v.Art) > 0 && v.App == "Spotify" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the late joiner does not read the track after 7 s: %+v", v)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Logf("late joiner read the track data after %v", time.Since(t0))
+}

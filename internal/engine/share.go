@@ -432,13 +432,26 @@ func (e *Engine) onSharerFeedback(f proto.SharerFeedback) {
 	}
 }
 
+// onShareKeyframe: a watcher got our share key, or the key was replaced, so the
+// next picture must be a keyframe the current watchers can open.
+func (e *Engine) onShareKeyframe() {
+	if sh := e.sh.cur.Load(); sh != nil {
+		sh.ForceKeyframe()
+	}
+}
+
+// onShareKeyIn: the share key of sharer arrived; ask for a keyframe, as the
+// pictures sent before it could not be opened.
+func (e *Engine) onShareKeyIn(sharer uint8) {
+	if v := e.sh.arr[sharer].Load(); v != nil {
+		v.RequestKeyframe()
+	}
+}
+
 // onVideo runs on the client's receive goroutine.
 func (e *Engine) onVideo(sharer uint8, h proto.VideoHeader, data []byte) {
 	v := e.sh.arr[sharer].Load()
 	if v == nil {
-		return
-	}
-	if d := e.opt.VideoDropIn; d != nil && d() {
 		return
 	}
 	v.Push(h, data)
@@ -701,6 +714,7 @@ func (e *Engine) applyShareHost() {
 	if want := policyOf(s.MusicPolicy); srv.MusicPolicy() != want {
 		srv.SetMusicPolicy(want)
 	}
+	e.refreshDocs()
 }
 
 // Hotkey.

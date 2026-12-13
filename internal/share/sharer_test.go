@@ -398,10 +398,18 @@ func TestSharerLowersBitrateOnLossAndHonoursBudget(t *testing.T) {
 	if n == 0 {
 		t.Fatal("encoder bitrate never changed")
 	}
-	// A host budget caps the target.
-	r.clk.Advance(1100 * time.Millisecond)
-	r.sh.Feedback(proto.SharerFeedback{Stream: stream, Viewers: 1, WorstLoss: 0, BudgetKbps: 300})
-	waitUntil(t, "budget applied", func() bool { return r.sh.Stats().TargetKbps <= 300 })
+	// A host budget caps the target. The heavy loss may have made the sharer
+	// start a new stream (a smaller picture), so the feedback names the stream
+	// that is current now; feedback about a replaced stream is ignored.
+	waitUntil(t, "budget applied", func() bool {
+		if r.sh.Stats().TargetKbps <= 300 {
+			return true
+		}
+		r.clk.Advance(1100 * time.Millisecond)
+		r.sh.Feedback(proto.SharerFeedback{Stream: r.link.mustStream(t), Viewers: 1, WorstLoss: 0, BudgetKbps: 300})
+		time.Sleep(25 * time.Millisecond)
+		return false
+	})
 }
 
 func TestSharerIdlesWithoutViewers(t *testing.T) {

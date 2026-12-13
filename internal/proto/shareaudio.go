@@ -20,8 +20,7 @@ const (
 
 // Sizes of the fixed part of a share audio payload; the Opus bytes follow.
 const (
-	ShareAudioC2SHeaderLen = 9  // type, stream, seq(2), ts(4), flags
-	ShareAudioS2CHeaderLen = 10 // type, sharer, stream, seq(2), ts(4), flags
+	ShareAudioC2SHeaderLen = 9 // type, stream, seq(2), ts(4), flags
 	// MaxShareAudio is the most Opus bytes of one frame (same as voice).
 	MaxShareAudio = MaxOpus
 )
@@ -69,19 +68,4 @@ func ParseShareAudioC2S(p []byte) (h ShareAudioHeader, opus []byte, err error) {
 		return ShareAudioHeader{}, nil, ErrMalformed
 	}
 	return parseShareAudioHeader(p[1:]), p[ShareAudioC2SHeaderLen:], nil
-}
-
-// AppendShareAudioS2C appends a server-to-client share audio payload of sharer.
-func AppendShareAudioS2C(dst []byte, sharer uint8, h ShareAudioHeader, opus []byte) []byte {
-	dst = append(dst, MsgShareAudioS2C, sharer)
-	dst = appendShareAudioHeader(dst, h)
-	return append(dst, opus...)
-}
-
-// ParseShareAudioS2C parses a server-to-client share audio payload.
-func ParseShareAudioS2C(p []byte) (sharer uint8, h ShareAudioHeader, opus []byte, err error) {
-	if len(p) < ShareAudioS2CHeaderLen+1 || len(p) > ShareAudioS2CHeaderLen+MaxShareAudio || p[0] != MsgShareAudioS2C {
-		return 0, ShareAudioHeader{}, nil, ErrMalformed
-	}
-	return p[1], parseShareAudioHeader(p[2:]), p[ShareAudioS2CHeaderLen:], nil
 }

@@ -52,7 +52,6 @@ type sess struct {
 	uid  uint8
 	key  [32]byte
 	ps   *proto.Session
-	sas  string
 	init [proto.InitLen]byte
 	resp []byte
 
@@ -85,6 +84,7 @@ type sess struct {
 	mml      voiceLimiter // track text from the player
 	mal      voiceLimiter // album art chunks from the player
 	msl      voiceLimiter // MusicState messages (stop and refresh of the stream)
+	pairl    voiceLimiter // pairwise messages between members
 	mnl      voiceLimiter // MusicNack messages from a listener
 	mrl      voiceLimiter // music frames repaired for a listener
 	nackl    voiceLimiter // video retransmissions served to this viewer
@@ -101,8 +101,6 @@ type sess struct {
 	musicListen  atomic.Bool
 	metaKey      atomic.Uint32
 
-	name       string // sanitized requested name until admitted, then the unique display name
-	reqName    string
 	waitSince  int64 // guarded by Server.mu
 	lastStatus int64 // maintenance goroutine only
 }
@@ -160,6 +158,10 @@ type Server struct {
 	banned      map[[32]byte]struct{}
 	stamps      map[[32]byte]tsEntry
 	locked      bool
+	// departed is when an admitted key was last seen leaving without saying
+	// goodbye (a network loss, or a leave for an update restart): an "allow
+	// once" admission lapses ReconnectWindow after that.
+	departed    map[[32]byte]time.Time
 	revoked     map[[32]byte]struct{} // removal not persisted: unapproved this run
 	mutedKeys   map[[32]byte]struct{} // server-mute outlives reconnects
 	rosterSends atomic.Uint64
@@ -229,6 +231,7 @@ func Start(cfg Config) (*Server, error) {
 		mutedKeys:   map[[32]byte]struct{}{},
 		revoked:     map[[32]byte]struct{}{},
 		stamps:      map[[32]byte]tsEntry{},
+		departed:    map[[32]byte]time.Time{},
 	}
 	s.sh.policy = cfg.SharePolicy
 	if s.sh.policy > SharePolicyNobody {
@@ -449,6 +452,9 @@ func (s *Server) sendPayloadKind(sc *sess, payload []byte, kind trafficKind) {
 	if ep == nil {
 		return
 	}
+	if t := s.cfg.Tap; t != nil {
+		t(false, sc.uid, payload)
+	}
 	bp := bufPool.Get().(*[]byte)
 	dg, err := sc.ps.AppendData((*bp)[:0], payload)
 	if err == nil {
@@ -475,9 +481,35 @@ func (s *Server) sendBye(sc *sess, reason byte) {
 	}
 }
 
+// hostUID is the user ID of the host's own member client (0 while it has not
+// connected yet).
+func (s *Server) hostUID() uint8 {
+	if s.hostKey == ([32]byte{}) {
+		return 0
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if h := s.byKey[s.hostKey]; h != nil && h.confirmed.Load() {
+		return h.uid
+	}
+	return 0
+}
+
 func (s *Server) sendStatus(sc *sess, status byte) {
-	var p [2]byte
-	s.sendPayload(sc, proto.AppendStatus(p[:0], status))
+	var p [proto.StatusLen]byte
+	s.sendPayload(sc, proto.AppendStatus(p[:0], status, s.hostUID()))
+}
+
+// UserKey returns the transport key of the admitted user with this ID. The
+// host's authority uses it to check that the device that opened a pairwise
+// channel is the one the forwarder admitted.
+func (s *Server) UserKey(uid uint8) ([32]byte, bool) {
+	for _, rc := range *s.room.Load() {
+		if rc.uid == uid {
+			return rc.key, true
+		}
+	}
+	return [32]byte{}, false
 }
 
 func randUint32() uint32 {
