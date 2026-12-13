@@ -121,9 +121,6 @@ func (e *Engine) onShareAudio(sharer uint8, h proto.ShareAudioHeader, opus []byt
 	if a == nil {
 		return
 	}
-	if d := e.opt.VideoDropIn; d != nil && d() {
-		return // loss injection in tests drops sound like video
-	}
 	a.rcv.Push(h, opus)
 }
 

@@ -438,9 +438,6 @@ func (e *Engine) onVideo(sharer uint8, h proto.VideoHeader, data []byte) {
 	if v == nil {
 		return
 	}
-	if d := e.opt.VideoDropIn; d != nil && d() {
-		return
-	}
 	v.Push(h, data)
 	if h.Frag == 0 {
 		if a := e.sh.aud[sharer].Load(); a != nil {

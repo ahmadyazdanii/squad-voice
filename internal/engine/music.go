@@ -523,9 +523,6 @@ func (e *Engine) onMusicMeta(m proto.MusicMeta) {
 
 // onMusicAudio runs on the client's receive goroutine for each relayed frame.
 func (e *Engine) onMusicAudio(player uint8, h proto.MusicAudioHeader, opus []byte) {
-	if d := e.opt.VideoDropIn; d != nil && d() {
-		return // loss injection in tests drops music like video
-	}
 	e.mus.lis.Push(h, opus)
 	sess := e.cur.Load()
 	if sess == nil {

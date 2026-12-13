@@ -184,6 +184,8 @@ func ReasonText(r client.Reason) string {
 		return "The host has locked the room."
 	case client.ReasonInvalidInvite:
 		return "That invite is not valid."
+	case client.ReasonUpdateRequired:
+		return "The host uses an older or newer version of SquadVoice. Update to join."
 	}
 	return ""
 }
@@ -282,7 +284,7 @@ func (e *Engine) Snapshot() Snapshot {
 	s.Music = e.musicView(sess, s.Users, int(st.UserID))
 	if srv != nil {
 		s.Host = &HostView{
-			Pending: srv.Pending(), Invites: srv.Invites(), Members: srv.Members(),
+			Pending: e.pendingViews(sess, srv), Invites: srv.Invites(), Members: srv.Members(),
 			Locked: srv.Locked(), Network: srv.Status(),
 			SharePolicy: policyName(srv.SharePolicy()), ShareUploadLimitKbps: srv.ShareUploadLimit(),
 			MusicPolicy: musicHostPolicy(srv),

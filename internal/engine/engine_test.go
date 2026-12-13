@@ -380,6 +380,11 @@ func room(t *testing.T, host *node, guests ...*node) {
 		}
 		return true
 	})
+	// The audio streams start a moment after the phase changes.
+	for _, n := range append([]*node{host}, guests...) {
+		n := n
+		waitFor(t, "audio streams", func() bool { return n.fac.r() != nil && n.fac.c() != nil })
+	}
 }
 
 func TestVoiceFanOutAndNoEcho(t *testing.T) {
