@@ -450,6 +450,10 @@ func TestGuestUpdateRestartDoesNotResumeAChangedTarget(t *testing.T) {
 			if bob2.e.Snapshot().MyShare.Active || started != 0 {
 				t.Fatal("a share of an unproven target was started")
 			}
+			// The host may still list the old session's share for a moment
+			// after Bob left; it must go away and not come back.
+			waitFor(t, "host sees no share", func() bool { u, _ := alice.userByName("Bob"); return !u.Sharing })
+			time.Sleep(300 * time.Millisecond)
 			if u, _ := alice.userByName("Bob"); u.Sharing {
 				t.Fatal("host sees a share")
 			}
