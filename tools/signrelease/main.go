@@ -40,6 +40,9 @@ func main() {
 	}
 }
 
+// trusted is replaced in tests, which sign with throwaway keys.
+var trusted = update.IsTrusted
+
 func run(args []string, keyB64 string, stdout io.Writer, now time.Time) error {
 	fs := flag.NewFlagSet("signrelease", flag.ContinueOnError)
 	keygen := fs.String("keygen", "", "write a new private seed to this file and print the public key")
@@ -62,6 +65,9 @@ func run(args []string, keyB64 string, stdout io.Writer, now time.Time) error {
 	}
 	priv := ed25519.NewKeyFromSeed(seed)
 	clear(seed)
+	if !trusted(priv.Public().(ed25519.PublicKey)) {
+		return errors.New(keyEnv + " does not match any public key embedded in internal/update/keys.go; clients would reject this release")
+	}
 	m, err := buildManifest(*exe, *version, *minVersion, now)
 	if err != nil {
 		return err

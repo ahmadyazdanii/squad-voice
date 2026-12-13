@@ -21,6 +21,7 @@ func TestSignThenVerifyWithUpdater(t *testing.T) {
 	seed := make([]byte, 32)
 	rand.Read(seed)
 	pub := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+	trustOnly(t, pub)
 	out := filepath.Join(dir, "dist")
 	var buf bytes.Buffer
 	if err := run([]string{"-exe", exe, "-version", "1.4.0", "-out", out}, base64.StdEncoding.EncodeToString(seed), &buf, time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)); err != nil {
@@ -94,5 +95,37 @@ func TestKeygen(t *testing.T) {
 	}
 	if run([]string{"-keygen", p}, "", &buf, time.Now()) == nil {
 		t.Fatal("overwrote an existing key")
+	}
+}
+
+// trustOnly makes the signer accept exactly pub for the duration of the test.
+func trustOnly(t *testing.T, pub ed25519.PublicKey) {
+	t.Helper()
+	prev := trusted
+	trusted = func(k ed25519.PublicKey) bool { return k.Equal(pub) }
+	t.Cleanup(func() { trusted = prev })
+}
+
+func TestRefusesASeedTheAppDoesNotTrust(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "SquadVoice.exe")
+	os.WriteFile(exe, []byte("program bytes"), 0o600)
+	seed := make([]byte, 32)
+	rand.Read(seed)
+	// The real embedded list: a fresh random seed can never be in it.
+	var buf bytes.Buffer
+	err := run([]string{"-exe", exe, "-version", "1.4.0", "-out", filepath.Join(dir, "dist")}, base64.StdEncoding.EncodeToString(seed), &buf, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("want a mismatch error, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "dist", "update.json")); statErr == nil {
+		t.Fatal("manifest written for an untrusted key")
+	}
+}
+
+func TestEmbeddedKeyIsTrusted(t *testing.T) {
+	b, _ := base64.StdEncoding.DecodeString("UwmQsyfqpx1hDMRYFg3Er0vPZSZOMlp8KaBRR5EaBSU=")
+	if !update.IsTrusted(ed25519.PublicKey(b)) {
+		t.Fatal("the release public key is not trusted")
 	}
 }

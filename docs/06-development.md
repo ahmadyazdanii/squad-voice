@@ -126,7 +126,7 @@ The in-app updater ([10-updates.md](10-updates.md)) accepts only releases signed
    ```
 
 3. Create the repository secret **`SQUADVOICE_UPDATE_KEY`** (Settings > Secrets and variables > Actions) with the content of the seed file: **one line, the base64 of the 32-byte seed** (44 characters), nothing else. Then delete the seed file, or keep it only in a password manager. Never commit it.
-4. Release as usual. A stable tag build fails if the secret is missing.
+4. Release as usual. A stable tag build fails if the secret is missing, or if its seed does not match a public key embedded in `internal/update/keys.go` (so a wrong secret can never publish a release that no client would accept).
 
 The workflow builds `tools/signrelease` in its own step (without the secret) and runs it in one step that has the secret in its environment. It writes `dist/update.json` and `dist/update.json.sig` (included in `SHA256SUMS.txt` and the provenance attestation).
 

@@ -39,3 +39,14 @@ func parseKeys(in []string) []ed25519.PublicKey {
 	}
 	return out
 }
+
+// IsTrusted reports whether pub is one of the public keys this build accepts.
+// The release signer uses it to refuse a seed that no client would trust.
+func IsTrusted(pub ed25519.PublicKey) bool {
+	for _, k := range trustedKeys {
+		if k.Equal(pub) {
+			return true
+		}
+	}
+	return false
+}
