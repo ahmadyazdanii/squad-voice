@@ -64,6 +64,15 @@ type Source struct {
 	Monitor uintptr
 	// PID is the owning process of a window.
 	PID uint32
+
+	// What proves later that a source is still the same one (an update
+	// restart resumes a share): Class is the window class and Image the full
+	// path of the owning program (windows), Device the display device name
+	// such as \\.\DISPLAY1 and Rect its desktop rectangle {left, top, right,
+	// bottom} (monitors).
+	Class, Image string
+	Device       string
+	Rect         [4]int32
 }
 
 // Options configure a capture.

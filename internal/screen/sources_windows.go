@@ -85,6 +85,7 @@ func initCallbacks() {
 		enumMonitors = append(enumMonitors, Source{
 			ID: "mon:" + dev, Kind: KindMonitor, Name: dev, Monitor: hmon,
 			Primary: mi.Flags&monitorInfoPrimary != 0, Width: w, Height: h,
+			Device: dev, Rect: [4]int32{mi.Monitor.Left, mi.Monitor.Top, mi.Monitor.Right, mi.Monitor.Bottom},
 		})
 		return 1
 	})
@@ -175,18 +176,24 @@ func windowSource(hwnd uintptr) (Source, bool) {
 	if strings.TrimSpace(title) == "" {
 		return Source{}, false
 	}
-	var cls [64]uint16
-	procGetClassName.Call(hwnd, uintptr(unsafe.Pointer(&cls[0])), 64)
-	if c := windows.UTF16ToString(cls[:]); c == "Progman" || c == "WorkerW" {
+	var cls [256]uint16
+	procGetClassName.Call(hwnd, uintptr(unsafe.Pointer(&cls[0])), 256)
+	class := windows.UTF16ToString(cls[:])
+	if class == "Progman" || class == "WorkerW" {
 		return Source{}, false
 	}
 	w, h := windowSize(hwnd)
 	if w <= 1 || h <= 1 {
 		return Source{}, false
 	}
+	image := imagePath(pid)
+	exe := ""
+	if image != "" {
+		exe = filepath.Base(image)
+	}
 	return Source{
-		ID: fmt.Sprintf("win:%x:%d", hwnd, pid), Kind: KindWindow, Name: title, Exe: exeName(pid),
-		Width: w, Height: h, HWND: hwnd, PID: pid,
+		ID: fmt.Sprintf("win:%x:%d", hwnd, pid), Kind: KindWindow, Name: title, Exe: exe,
+		Width: w, Height: h, HWND: hwnd, PID: pid, Class: class, Image: image,
 	}, true
 }
 
@@ -200,18 +207,26 @@ func windowSize(hwnd uintptr) (int, int) {
 	return int(rc.Right - rc.Left), int(rc.Bottom - rc.Top)
 }
 
-func exeName(pid uint32) string {
+// imagePath is the full path of the program file of a process ("" if it
+// cannot be read).
+func imagePath(pid uint32) string {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		return ""
 	}
 	defer windows.CloseHandle(h)
-	buf := make([]uint16, windows.MAX_PATH)
-	n := uint32(len(buf))
-	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &n); err != nil {
-		return ""
+	return imagePathOf(h)
+}
+
+func imagePathOf(h windows.Handle) string {
+	for _, size := range []int{windows.MAX_PATH * 2, 32768} {
+		buf := make([]uint16, size)
+		n := uint32(len(buf))
+		if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &n); err == nil {
+			return windows.UTF16ToString(buf[:n])
+		}
 	}
-	return filepath.Base(windows.UTF16ToString(buf[:n]))
+	return ""
 }
 
 // monitorOf returns the monitor a source is on (for adapter selection).

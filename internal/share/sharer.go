@@ -50,7 +50,10 @@ type SharerConfig struct {
 	// Quality is the preset: 0 auto, 1 low, 2 medium, 3 high.
 	Quality uint8
 	Cursor  bool
-	Logger  *slog.Logger
+	// StartPaused starts the share paused: viewers see "paused" and no
+	// picture leaves until SetPaused(false).
+	StartPaused bool
+	Logger      *slog.Logger
 	// Audio, if set, adds the sound of Audio.PID (or everything but it, with
 	// Exclude) to the share. A sound that cannot be started never stops the
 	// video: the share runs without it and Stats says why.
@@ -198,6 +201,7 @@ func StartSharer(cfg SharerConfig) (*Sharer, error) {
 		fbCh: make(chan feedbackMsg, 8), kick: make(chan struct{}, 1), wake: make(chan struct{}, 1),
 	}
 	s.t0 = s.now()
+	s.paused.Store(cfg.StartPaused)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 
 	sw, sh := cfg.Source.Size()

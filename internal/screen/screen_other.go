@@ -76,3 +76,9 @@ func (c *Capturer) OutputSize() (int, int) { return 0, 0 }
 
 // Stats returns zero counters.
 func (c *Capturer) Stats() Stats { return Stats{} }
+
+// ProcessIdentity is not supported here.
+func ProcessIdentity(uint32) (string, uint64, error) { return "", 0, ErrUnsupported }
+
+// WindowAlive is always false here.
+func WindowAlive(uintptr) bool { return false }
