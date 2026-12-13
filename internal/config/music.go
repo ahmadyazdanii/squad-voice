@@ -27,6 +27,9 @@ func (q *MusicQuality) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// Valid reports whether q is one of the known qualities.
+func (q MusicQuality) Valid() bool { return q.valid() }
+
 func (q MusicQuality) valid() bool { return q == MusicLow || q == MusicNormal || q == MusicHigh }
 
 // Kbps is the bitrate of the quality.

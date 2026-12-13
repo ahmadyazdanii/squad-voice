@@ -45,6 +45,9 @@ var (
 // GuestState is what a guest needs to rejoin.
 type GuestState struct {
 	RoomID string `json:"roomId"` // hex host key of the saved room
+	// Self is the user's own call state (see SelfState); absent in files
+	// written by older versions, which means nothing to restore.
+	Self json.RawMessage `json:"self,omitempty"`
 }
 
 type envelope struct {
