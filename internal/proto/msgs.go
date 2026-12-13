@@ -214,3 +214,22 @@ func ParseRoster(b []byte, users []RosterEntry) (revision uint32, out []RosterEn
 	}
 	return revision, out, nil
 }
+
+// MaxHostRestartSeconds bounds how long a client keeps waiting for a host
+// that said it is restarting.
+const MaxHostRestartSeconds = 180
+
+// AppendHostRestarting appends a HostRestarting payload: the host restarts to
+// update and expects to be back within seconds.
+func AppendHostRestarting(dst []byte, seconds uint16) []byte {
+	return binary.BigEndian.AppendUint16(append(dst, MsgHostRestarting), seconds)
+}
+
+// ParseHostRestarting returns the announced wait, clamped to
+// [10, MaxHostRestartSeconds] so a hostile value cannot hold a client forever.
+func ParseHostRestarting(b []byte) (seconds int, err error) {
+	if len(b) != 3 || b[0] != MsgHostRestarting {
+		return 0, ErrMalformed
+	}
+	return min(max(int(binary.BigEndian.Uint16(b[1:])), 10), MaxHostRestartSeconds), nil
+}

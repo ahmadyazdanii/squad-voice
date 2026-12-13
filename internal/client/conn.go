@@ -270,6 +270,13 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		if r, err := proto.ParseBye(pl); err == nil {
 			l.end(byeReason(r))
 		}
+	case proto.MsgHostRestarting:
+		// The host restarts for an update and brings the room back: keep
+		// reconnecting for that long instead of giving up.
+		if sec, err := proto.ParseHostRestarting(pl); err == nil {
+			s.restartUntil.Store(time.Now().Add(time.Duration(sec) * time.Second).UnixNano())
+			s.notify()
+		}
 	}
 }
 
@@ -372,6 +379,7 @@ func (l *link) admitted() {
 		s.admittedOne, first = true, true
 	}
 	s.mu.Unlock()
+	s.restartUntil.Store(0)
 	s.setState(StateConnected, ReasonNone)
 	if first {
 		s.saveRoom()
@@ -571,7 +579,7 @@ func (s *Session) run() {
 		if failingSince.IsZero() {
 			failingSince = time.Now()
 		}
-		if time.Since(failingSince) > s.cfg.Timings.ReconnectGiveUp {
+		if time.Since(failingSince) > s.cfg.Timings.ReconnectGiveUp && !s.hostRestarting() {
 			s.finish(ReasonUnreachable)
 			return
 		}

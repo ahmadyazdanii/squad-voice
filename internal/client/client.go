@@ -160,6 +160,9 @@ type Status struct {
 	// UpJitterMs is the interarrival jitter of this client's voice at the
 	// server (0 if unknown).
 	UpJitterMs int
+	// HostRestarting: the host said it restarts for an update and the session
+	// waits for it (up to 3 minutes) instead of giving up.
+	HostRestarting bool
 }
 
 // Session is one connection to a host. Create with New, start with one of
@@ -190,6 +193,9 @@ type Session struct {
 	haveRoster  bool
 	admittedOne bool // reconnect in member mode from now on
 	lastTS      uint64
+
+	// restartUntil is when the wait for a restarting host ends (unix nanos; 0 none).
+	restartUntil atomic.Int64
 
 	connected atomic.Bool
 	muted     atomic.Bool
@@ -315,7 +321,7 @@ func (s *Session) Status() Status {
 		State: s.state, Reason: s.reason, SafetyCode: s.sas, UserID: s.uid,
 		Roster:    append([]proto.RosterEntry(nil), s.roster...),
 		RTT:       time.Duration(s.rttMs.Load()) * time.Millisecond,
-		UpLossPct: int(s.upLoss.Load()) - 1, DownLossPct: s.downLoss(), UpJitterMs: int(s.upJitter.Load()),
+		UpLossPct: int(s.upLoss.Load()) - 1, DownLossPct: s.downLoss(), UpJitterMs: int(s.upJitter.Load()), HostRestarting: s.hostRestarting() && s.state != StateConnected,
 	}
 }
 
@@ -407,3 +413,10 @@ func (s *Session) setState(st State, r Reason) {
 }
 
 func (s *Session) nowMs() uint64 { return uint64(time.Since(s.t0).Milliseconds()) }
+
+// hostRestarting reports whether the host announced a restart that has not
+// run out yet.
+func (s *Session) hostRestarting() bool {
+	u := s.restartUntil.Load()
+	return u != 0 && time.Now().UnixNano() < u
+}

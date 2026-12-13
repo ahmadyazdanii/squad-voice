@@ -267,3 +267,48 @@ func FuzzDecode(f *testing.F) {
 }
 
 func proto32(b []byte) string { return protoEncode(b) }
+
+func TestExportRestore(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	m := NewManager(func() time.Time { return now })
+	host := [32]byte{1}
+	cands := []netip.AddrPort{netip.MustParseAddrPort("203.0.113.5:7788")}
+	code, info, err := m.Create(host, cands, Options{Uses: 3, Expiry: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := [32]byte{9}
+	if _, err := m.Reserve(info.ID, holder); err != nil {
+		t.Fatal(err)
+	}
+	states := m.Export()
+
+	m2 := NewManager(func() time.Time { return now.Add(10 * time.Minute) })
+	if n := m2.Restore(host, states); n != 1 {
+		t.Fatalf("restored %d", n)
+	}
+	if c, ok := m2.Code(info.ID); !ok || c != code {
+		t.Fatal("code lost")
+	}
+	if _, err := m2.Reserve(info.ID, [32]byte{8}); err != ErrReserved {
+		t.Fatal("reservation lost")
+	}
+	if _, err := m2.Reserve(info.ID, holder); err != nil {
+		t.Fatal(err)
+	}
+	if l := m2.List(); l[0].UsesLeft != 3 {
+		t.Fatalf("%+v", l)
+	}
+	// Expired, wrong host, and garbage are dropped.
+	if NewManager(func() time.Time { return now.Add(2 * time.Hour) }).Restore(host, states) != 0 {
+		t.Fatal("expired restored")
+	}
+	if NewManager(func() time.Time { return now }).Restore([32]byte{2}, states) != 0 {
+		t.Fatal("other host restored")
+	}
+	bad := states[0]
+	bad.UsesLeft = 99
+	if NewManager(func() time.Time { return now }).Restore(host, []State{bad, {Code: "x"}}) != 0 {
+		t.Fatal("bad state restored")
+	}
+}
