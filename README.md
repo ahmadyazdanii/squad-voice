@@ -88,6 +88,7 @@ A secondary feature. Share one window or monitor with the room.
 - Runs in the system tray. Closing the window keeps SquadVoice running; right-click the tray icon and choose **Quit** to exit.
 - The tray icon shows your state: muted, deafened or talking.
 - Automatic reconnect.
+- Signed in-app updates that never restart you during a call without asking, and keep the room alive when the host updates.
 - One portable `.exe`. No installation and no administrator rights needed.
 
 ### 🛡️ Host controls
@@ -190,6 +191,7 @@ All documentation is in [docs/](docs/):
 - [07-security.md](docs/07-security.md): threat model, cryptography, known limits
 - [08-screen-share.md](docs/08-screen-share.md): screen sharing design, quality control, relay, and UI
 - [09-music-player.md](docs/09-music-player.md): music player design, capture, relay, repair, ducking, and UI
+- [10-updates.md](docs/10-updates.md): signed in-app updates and how a call survives one
 
 ## 🤝 Contributing
 

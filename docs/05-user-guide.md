@@ -316,4 +316,24 @@ While you share your screen, a small red dot appears in the top-left corner. It 
 
 The talking frame appears after you have talked for about 0.15 s and goes away after about 0.4 s of silence, so the icon does not flicker.
 
-Right-click the icon for the menu. **Mute** and **Deafen** show a checkmark while they are on. **Stop sharing** appears while you share, and **Stop music** while you play music. While you play music the tooltip ends with "Playing music".
+Right-click the icon for the menu. **Restart to update** appears when an update is ready (see section 5.14). **Mute** and **Deafen** show a checkmark while they are on. **Stop sharing** appears while you share, and **Stop music** while you play music. While you play music the tooltip ends with "Playing music".
+
+
+## 5.14 Updates
+
+SquadVoice checks GitHub for a new version about every 6 hours (30 seconds after it starts, the first time). You can turn this off, or check by hand, in **Settings > General > Updates**. Only github.com is contacted. Nothing is installed without you.
+
+When an update is ready:
+
+- **Not in a room**: a banner on the home screen says "SquadVoice 1.4.0 is ready". Press **Restart to update**.
+- **In a room**: a dot appears on the settings gear and the room shows "Update ready". Press **Update now** to restart at once, or **After I leave** to install it when you leave the room (or, if you quit from the tray, the next start is the new version).
+- The tray menu has **Restart to update**.
+
+What happens to your call:
+
+- **You are a guest and press Update now.** The app restarts, shows "Updating… rejoining", and puts you back in the room by itself. The host does not have to approve you again. If you were sharing your screen or playing music, start it again.
+- **You are the host and press Update now.** The room stays: the others see "Host is updating — reconnecting…" for a few seconds, then come back without new invites and without asking you again. Invites, the lock, host mutes and the sharing and music rules are kept. Your own screen share and music stop; start them again.
+
+The update is checked against a signature that is built into the app before it is installed, and the new program is tested before it replaces the old one. If anything goes wrong, nothing is changed and the app says why. The previous program stays next to the new one as `SquadVoice.exe.old` for a minute, then it is deleted. If the new version does not start at all, rename `SquadVoice.exe.old` back to `SquadVoice.exe`.
+
+If SquadVoice lives in a folder you cannot write to (for example Program Files), it cannot replace itself. It then shows **Open page**, which opens the release page so you can download the new version yourself.

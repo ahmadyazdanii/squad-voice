@@ -102,7 +102,7 @@ Items to verify before a release:
 - **Metadata is visible.** Encryption hides content, not who talks when. Packet timing and sizes are observable.
 - **Malware on a participant's PC is not protected against.**
 - **No mid-session rekey.** Keys last one session.
-- **Unsigned executable.** Windows SmartScreen warns on first run.
+- **Unsigned executable.** Windows SmartScreen warns on first run. (The in-app updater does not rely on code signing: it verifies its own signature, section 7.9.)
 
 ## 7.7 Screen sharing
 
@@ -171,3 +171,29 @@ The music player runs inside the same encrypted session as voice and share sound
 - **Listening is local.** Deafened users and users who muted the Music player are not sent the audio. Volume and mute are kept on the listener's PC only.
 - **The host hears it,** like all relayed audio (see 7.6).
 - **Copyright.** The music is whatever the player's app plays. SquadVoice does not store or record it; the host relays it and keeps only the last 2.5 s in memory for repairs. Players are responsible for what they play and for the terms of the service they play it from.
+
+
+## 7.9 Updates
+
+The design is in [10-updates.md](10-updates.md). The checklist:
+
+- **Signed, versioned, domain-separated manifest.** `update.json` is signed with Ed25519 over `"squadvoice-update-v1\n"` plus its exact bytes. The signature is verified before any field is read. The manifest must be byte-for-byte the canonical encoding.
+- **Embedded keys, rotation list.** The public keys are in the executable (`internal/update/keys.go`). Any key of the list is accepted, so a key can be replaced without stranding old installs. A build without a key does not update.
+- **Strict network rules.** HTTPS only; the first request only to `api.github.com` or `github.com`; every redirect hop only to `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`; at most 5 redirects; normal certificate checks; timeouts; size limits (16 KB manifest, 64-byte signature, 64 MB program). Asset URLs are rebuilt from the tag, not taken from the answer.
+- **No downgrade, no replay.** The manifest version must be a stable version strictly greater than the running one, and the tag must match. An old signed manifest is therefore useless.
+- **Hash and size bound to the signature.** The program is hashed while it downloads and again just before it is installed. It is renamed atomically, and rolled back if the new program does not start.
+- **Self-test before swapping.** The new program must be a 64-bit Windows GUI executable and must answer `--update-selftest` with the expected version within 10 seconds.
+- **User consent.** Nothing is restarted or installed without the user choosing it, and never automatically in a room. "After I leave" is also the user's choice.
+- **Resume files.** DPAPI (current user) with a purpose string, 2 or 3 minute expiry, a random token on the command line, deleted before they are trusted, refused if corrupt, expired, from the future, for another kind or with a wrong token. Invite secrets exist only in this encrypted file. A banned or unapproved key is never admitted by a resume file (bans and removals are restored with it, and win over the "admitted" list).
+- **The signing key lives only in a GitHub Actions secret** (`SQUADVOICE_UPDATE_KEY`), is exposed to one step of the release workflow of a tag build, and is never printed. The step fails when the secret is missing. Tags are created by admins only, point to `main` and cannot be moved.
+- **No tracking.** The update check sends an ordinary HTTPS request with the `User-Agent` `SquadVoice/<version>`. No installation id or user name.
+
+Threat notes:
+
+| Attacker | Result |
+|----------|--------|
+| Network (Wi-Fi, ISP, a proxy with another certificate authority) | Cannot change an update: the certificate check fails, and a changed file fails the signature or the hash. |
+| Someone who controls only the GitHub account or repository | Can publish a release, but it has no valid signature, so no one installs it. They can only stop updates (deny of service) or show an old release, which the version check ignores. |
+| Someone who controls the GitHub account **and** the signing secret | **Can push any program to every user. This is the one failure that is not covered.** Keep the secret in the repository secrets only, limit who can change the workflow and the tags, and rotate the key if in doubt (6.9). |
+| Someone with write access to the program folder on the PC | Can replace the program directly; the updater adds no new risk. |
+| Someone without your Windows account | Cannot read the resume file (DPAPI) and so cannot learn invites or rejoin a room with it. |
