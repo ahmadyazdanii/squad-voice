@@ -41,7 +41,7 @@
 </tr>
 <tr>
 <td align="center" width="240"><img src="docs/images/settings.png" alt="Settings window" width="240"><br><sub><b>Settings</b><br>Voice, audio and screen options</sub></td>
-<td align="center" width="240"><img src="docs/images/settings-tabs.png" alt="Settings window showing its tabs" width="240"><br><sub><b>Settings tabs</b><br>General, Audio, Voice, Screen, Music, Shortcuts, Hosting</sub></td>
+<td align="center" width="240"><img src="docs/images/settings-microphone.png" alt="Settings window showing its tabs" width="240"><br><sub><b>Settings tabs</b><br>General, Audio, Voice, Screen, Music, Shortcuts, Hosting</sub></td>
 <td></td>
 </tr>
 </table>
