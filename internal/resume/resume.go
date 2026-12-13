@@ -98,42 +98,56 @@ func save(dir, kind, token string, ttl time.Duration, payload any, now time.Time
 func Load(dir, kind, token string, out any) error { return load(dir, kind, token, out, time.Now()) }
 
 func load(dir, kind, token string, out any, now time.Time) error {
-	path := Path(dir)
-	st, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return ErrNone
-	}
-	if err != nil || st.Size() > maxSize {
-		_ = os.Remove(path)
-		return ErrInvalid
-	}
-	blob, err := os.ReadFile(path)
+	got, raw, err := loadAny(dir, token, now)
 	if err != nil {
-		return ErrInvalid
+		return err
 	}
-	if err := os.Remove(path); err != nil {
-		return ErrInvalid
-	}
-	plain, err := identity.Unprotect(purpose, blob)
-	if err != nil {
-		return ErrInvalid
-	}
-	defer clear(plain)
-	var env envelope
-	if json.Unmarshal(plain, &env) != nil || env.Version != 1 || env.Kind != kind {
-		return ErrInvalid
-	}
-	if subtle.ConstantTimeCompare([]byte(env.Token), []byte(token)) != 1 || token == "" {
-		return ErrInvalid
-	}
-	// Expired, or made in the future (clock changed): refuse.
-	if now.Unix() > env.Expires || env.Created > now.Add(time.Minute).Unix() || env.Expires-env.Created > int64((10*time.Minute)/time.Second) {
-		return ErrInvalid
-	}
-	if json.Unmarshal(env.Payload, out) != nil {
+	if got != kind || json.Unmarshal(raw, out) != nil {
 		return ErrInvalid
 	}
 	return nil
+}
+
+// LoadAny is Load for a caller that does not know the kind yet: it returns
+// the kind and the raw payload. The same checks and the same deletion apply.
+func LoadAny(dir, token string) (kind string, payload json.RawMessage, err error) {
+	return loadAny(dir, token, time.Now())
+}
+
+func loadAny(dir, token string, now time.Time) (string, json.RawMessage, error) {
+	path := Path(dir)
+	st, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil, ErrNone
+	}
+	if err != nil || st.Size() > maxSize {
+		_ = os.Remove(path)
+		return "", nil, ErrInvalid
+	}
+	blob, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, ErrInvalid
+	}
+	if err := os.Remove(path); err != nil {
+		return "", nil, ErrInvalid
+	}
+	plain, err := identity.Unprotect(purpose, blob)
+	if err != nil {
+		return "", nil, ErrInvalid
+	}
+	defer clear(plain)
+	var env envelope
+	if json.Unmarshal(plain, &env) != nil || env.Version != 1 || env.Kind == "" {
+		return "", nil, ErrInvalid
+	}
+	if subtle.ConstantTimeCompare([]byte(env.Token), []byte(token)) != 1 || token == "" {
+		return "", nil, ErrInvalid
+	}
+	// Expired, or made in the future (clock changed): refuse.
+	if now.Unix() > env.Expires || env.Created > now.Add(time.Minute).Unix() || env.Expires-env.Created > int64((10*time.Minute)/time.Second) {
+		return "", nil, ErrInvalid
+	}
+	return env.Kind, env.Payload, nil
 }
 
 // Remove deletes the resume file, if any.

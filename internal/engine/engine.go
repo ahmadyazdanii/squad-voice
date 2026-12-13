@@ -136,6 +136,7 @@ type Engine struct {
 	labelSaved  bool
 	closed      bool
 	lastCfgDev  [2]string
+	resuming    string // "Updating... " text while a session resumes after an update
 
 	// Audio lifecycle, guarded by audioMu.
 	audioMu  sync.Mutex
@@ -171,6 +172,8 @@ type Engine struct {
 	loop        loopRing
 	cap         captureState
 	ren         renderState
+
+	handoff atomic.Bool // the next teardown is an update restart (see CloseForUpdate)
 
 	sh  shareState
 	mus musicState
@@ -389,7 +392,11 @@ func (e *Engine) newSession(key proto.Keypair, rooms *client.RoomStore, m *udpso
 }
 
 // Host starts a server and joins it as the hosting user.
-func (e *Engine) Host() error {
+func (e *Engine) Host() error { return e.host(nil) }
+
+// host is Host; resume, if set, restores the room state of the previous run
+// (an update restart).
+func (e *Engine) host(resume *server.ResumeState) error {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
 	e.mu.Lock()
@@ -425,11 +432,17 @@ func (e *Engine) Host() error {
 		OnChange: e.onServerChange, Logger: e.log, Meter: m,
 		SharePolicy: policyOf(st.SharePolicy), ShareUploadLimitKbps: st.ShareUploadLimitKbps,
 		MusicPolicy: policyOf(st.MusicPolicy),
+		Resume:      resume,
 	}
 	if e.opt.ServerHook != nil {
 		e.opt.ServerHook(&sc)
 	}
 	srv, err := server.Start(sc)
+	for try := 0; err != nil && resume != nil && try < 20; try++ {
+		// The previous process may still be closing its socket.
+		time.Sleep(250 * time.Millisecond)
+		srv, err = server.Start(sc)
+	}
 	if err != nil {
 		return fmt.Errorf("Could not start hosting on UDP port %d. Is another program using it? (%w)", st.Port, err)
 	}
@@ -583,6 +596,7 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 	}
 	sess, srv := e.sess, e.srv
 	e.sess, e.srv = nil, nil
+	e.resuming = ""
 	e.meter.Store(nil)
 	e.peerLoss.Store(0)
 	if e.dismissGen == e.gen {
@@ -597,10 +611,17 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 	// Stop sharing and watching first, while the session can still say so.
 	e.shutdownShare()
 	e.shutdownMusic()
-	// Close sends Bye; the server stops last so it can tell the others.
-	sess.Close()
-	if srv != nil {
-		srv.Stop()
+	// Close sends Bye; the server stops last so it can tell the others. For an
+	// update restart the server instead tells everyone it will be back, first,
+	// so the others do not see the host leave.
+	if srv != nil && e.handoff.Load() {
+		srv.Handoff()
+		sess.Close()
+	} else {
+		sess.Close()
+		if srv != nil {
+			srv.Stop()
+		}
 	}
 	e.clearRemotes()
 	e.ptt.Store(false)
@@ -647,6 +668,9 @@ func (e *Engine) onClientChange(s *client.Session) {
 	}
 	st := s.Status()
 	e.mu.Lock()
+	if st.State == client.StateConnected {
+		e.resuming = ""
+	}
 	gen := e.gen
 	if e.sess != s {
 		e.mu.Unlock()
