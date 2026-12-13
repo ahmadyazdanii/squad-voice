@@ -43,6 +43,7 @@ type vectors struct {
 	Registry  string `json:"signed_registry_owner1_members2_3_version6"`
 	Rules     string `json:"signed_rules_owner1_version3"`
 	RelayMove string `json:"relay_move_owner1_version2"`
+	GuestPass string `json:"guest_pass_owner1_guest2"`
 }
 
 func computeVectors(t *testing.T) vectors {
@@ -121,6 +122,11 @@ func computeVectors(t *testing.T) vectors {
 		t.Fatal(err)
 	}
 	v.RelayMove = h(mv)
+	gp, err := testPass(t, d2).Sign(d1.sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.GuestPass = h(gp)
 	return v
 }
 
@@ -178,12 +184,16 @@ func TestVectors(t *testing.T) {
 	for name, check := range map[string]func([]byte) error{
 		"registry": func(b []byte) error { _, err := ParseSignedRegistry(b, d1.pub()); return err },
 		"rules":    func(b []byte) error { _, err := ParseSignedRules(b, d1.pub()); return err },
+		"pass": func(b []byte) error {
+			_, err := VerifyGuestPass(b, testRoom, d1.pub().Ed25519)
+			return err
+		},
 		"move": func(b []byte) error {
 			_, err := VerifyRelayMove(b, testRoom, d1.pub().Ed25519)
 			return err
 		},
 	} {
-		raw := map[string]string{"registry": want.Registry, "rules": want.Rules, "move": want.RelayMove}[name]
+		raw := map[string]string{"registry": want.Registry, "rules": want.Rules, "move": want.RelayMove, "pass": want.GuestPass}[name]
 		b, _ := hex.DecodeString(raw)
 		if err := check(b); err != nil {
 			t.Fatalf("stored %s: %v", name, err)

@@ -203,3 +203,22 @@ func FuzzRelayMove(f *testing.F) {
 		NewRelayMoveTracker(testRoom, o.pub().Ed25519).Accept(b)
 	})
 }
+
+// FuzzGuestPass: a pass decodes only from its one canonical encoding.
+func FuzzGuestPass(f *testing.F) {
+	o, g := newTestDevice(f, 1), newTestDevice(f, 2)
+	signed, _ := testPass(f, g).Sign(o.sign)
+	f.Add(signed)
+	f.Add(signed[:len(signed)-1])
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if p, body, _, err := parseGuestPassStructure(b); err == nil {
+			re, err := p.marshalBody()
+			if err != nil || !bytes.Equal(re, body) {
+				t.Fatal("guest pass not canonical")
+			}
+		}
+		VerifyGuestPass(b, testRoom, o.pub().Ed25519)
+		NewPassSet().Admit(b, testRoom, o.pub().Ed25519, g.pub())
+	})
+}
