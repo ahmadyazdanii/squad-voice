@@ -61,7 +61,7 @@ If any step fails, the steps before it are undone and the reason is shown. The n
 
 ## 10.6 A call survives an update
 
-**Guest, Update now.** The app saves a resume file (the room id and the time) and restarts. The new process rejoins that saved room as a remembered member. This works even if the host admitted you "once", because the host still runs and keeps you admitted for this run. The screen shows "Updating… rejoining". Your own screen share and music do not resume (you restart them); the room itself is untouched.
+**Guest, Update now.** The app saves a resume file (the room id and the time) and restarts. The new process rejoins that saved room as a remembered member. This works even if the host admitted you "once", because the host still runs and keeps you admitted for this run. The screen shows "Updating… rejoining". The room itself is untouched. Your own mute, deafen, screen share and music come back too (see "What comes back for you" below).
 
 **Host, Update now.** The room is kept alive:
 
@@ -69,9 +69,18 @@ If any step fails, the steps before it are undone and the reason is shown. The n
 2. The server sends a `HostRestarting` message (`0x19`, see [02-protocol.md](02-protocol.md)) three times and stops **without** the normal "host closed" goodbye.
 3. The new process hosts again, on the same port and with the same device identity, and restores the state. Clients reconnect within seconds, without new invites and without being approved again.
 4. Guests on this version show "Host is updating — reconnecting…" and keep trying for up to 3 minutes (the normal limit is 2 minutes). Guests on an older version see silence and use their normal reconnect, which gives up after 2 minutes; the new host is normally back well before that.
-5. The host's own screen share and music stop at the restart. The share and music of guests resume by themselves after they reconnect.
+5. The host's own mute, deafen, screen share and music come back the same way as for a guest (see below). The share and music of guests resume by themselves after they reconnect.
 
-**The resume file.** `resume.bin` in the settings folder is encrypted with DPAPI for the current Windows user (with its own purpose string, so it is not readable as another file). It holds an expiry (2 minutes for a guest, 3 for a host), the kind, and the random token that is also on the command line of the new process. It is read once and **deleted before it is trusted**, also when it is expired, corrupted or for another kind; a wrong token, an expired file, a file dated in the future and a file that cannot be deleted are all refused. A start without `--resume` deletes any leftover file. The invite secrets are only inside this encrypted file. Someone without your Windows account cannot read it.
+**What comes back for you.** This applies to a guest and to a host who press **Update now**:
+
+- **Mute and deafen** are restored exactly. They are applied before the new process joins or hosts the room, so no audio is sent while you were muted. If the saved state cannot be read, you come back muted (the safe side). A mute you change during the restart itself is kept too.
+- **Your screen share** resumes on the same window or display, with the same quality, cursor and paused state. Share sound and hide-from-capture are normal settings and stay as you set them. It resumes only if the target is proven to be the same: for a window, the same window handle, owner process id, window class, program path and process start time; for a display, the same display device name and position. Otherwise it does not resume, and the notice "Your screen share stopped during the update." is shown. The host's sharing rules still apply: if the host refuses, the notice includes the host's reason.
+- **Your music** resumes from the same app at the same quality, only if the same process (id, program path and start time) still runs and still plays audio. Otherwise the notice "Music stopped during the update." is shown.
+- **Windows you were watching** reopen, matched by the sharer's name, if that person is still sharing.
+- A short toast says "Screen share resumed" or "Music resumed".
+- Restoring waits up to 60 seconds for the room to come back, then up to 10 seconds for the room to be ready. Viewers see the share freeze for a few seconds.
+
+**The resume file.** `resume.bin` in the settings folder is encrypted with DPAPI for the current Windows user (with its own purpose string, so it is not readable as another file). It holds an expiry (2 minutes for a guest, 3 for a host), the kind, and the random token that is also on the command line of the new process. It also holds your own call state: mute and deafen, the share target and options, the music app, and the names of the sharers you watch. Every field is size-checked when read. It is read once and **deleted before it is trusted**, also when it is expired, corrupted or for another kind; a wrong token, an expired file, a file dated in the future and a file that cannot be deleted are all refused. A start without `--resume` deletes any leftover file. The invite secrets are only inside this encrypted file. Someone without your Windows account cannot read it.
 
 ## 10.7 Packages and files
 
@@ -87,4 +96,4 @@ If any step fails, the steps before it are undone and the reason is shown. The n
 
 ## 10.8 Tests
 
-Manifest encoding and strictness; signature (tampered, wrong key, wrong domain, short signature); semantic version order; the redirect rules, size limits, hash mismatch and slow server with a local TLS server; swap and rollback with a failure at each step; the real program built and run with `--update-selftest`; the DPAPI resume file (round trip, expiry, deleted after load, corrupt file); host restart (guests come back without approval, "allow once" stays admitted, invites, lock, mutes and bans kept, guests wait longer than the normal limit, a guest's music and share come back); guest rejoin; the UI; the tray menu; `tools/signrelease` signing and the updater verifying the result.
+Manifest encoding and strictness; signature (tampered, wrong key, wrong domain, short signature); semantic version order; the redirect rules, size limits, hash mismatch and slow server with a local TLS server; swap and rollback with a failure at each step; the real program built and run with `--update-selftest`; the DPAPI resume file (round trip, expiry, deleted after load, corrupt file); host restart (guests come back without approval, "allow once" stays admitted, invites, lock, mutes and bans kept, guests wait longer than the normal limit, a guest's music and share come back); guest rejoin; the UI; the tray menu; `tools/signrelease` signing and the updater verifying the result. Own call state across a restart: muted guests and hosts send no voice after the restart; share and music resume, or are refused with a notice when the target changed (window closed, other program, reused process id, other display); watched shares come back by the sharer's name; old resume files without the self state still load.
