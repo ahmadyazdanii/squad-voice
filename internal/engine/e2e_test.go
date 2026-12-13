@@ -3,7 +3,6 @@ package engine
 import (
 	"bytes"
 	"errors"
-	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -85,18 +84,71 @@ func TestRememberedV1MemberMigratesWithoutApproval(t *testing.T) {
 	}
 }
 
-// A saved room of protocol v1 carries no keys to pin: the host has to send a
-// new invite (step B moves such rooms over without one).
-func TestOldSavedRoomNeedsAnInvite(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	r := client.Room{HostKey: [32]byte{1}, Label: "Old", Candidates: []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:9")}, LastJoined: time.Now()}
-	if err := a.e.rooms.Upsert(r); err != nil {
+// A saved room of protocol v1 pins the host's device key only. The v2 app joins
+// it without a new invite: the host tells it its signing key and room ID over
+// the channel of the pinned key, and the room is saved with them.
+func TestOldSavedRoomJoinsAndLearnsTheHostKeys(t *testing.T) {
+	host := newNode(t, "Alice", nil)
+	bob := newNode(t, "Bob", nil)
+	if err := host.e.Host(); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.e.JoinRoom(r.ID()); !errors.Is(err, ErrOldRoom) {
-		t.Fatalf("got %v", err)
+	host.waitPhase(PhaseConnected)
+	joinMore(t, host, bob, true) // remembered: may come back without approval
+	var saved client.Room
+	waitFor(t, "room saved", func() bool {
+		rs := bob.e.Rooms()
+		if len(rs) != 1 || !rs[0].Pinned() {
+			return false
+		}
+		saved = rs[0]
+		return true
+	})
+	bob.e.Leave()
+	waitFor(t, "bob gone", func() bool { return len(host.e.Snapshot().Users) == 1 })
+	// Make it a v1 room: the device key only.
+	v1 := saved
+	v1.HostSign, v1.HostDevice, v1.RoomID = [32]byte{}, [32]byte{}, [8]byte{}
+	if err := bob.e.rooms.Upsert(v1); err != nil {
+		t.Fatal(err)
 	}
-	if err := a.e.JoinRoom("nonexistent"); !errors.Is(err, ErrNoRoom) {
+	if r := bob.e.Rooms()[0]; r.Pinned() {
+		t.Fatal("setup: still pinned")
+	}
+	if err := bob.e.JoinRoom(saved.ID()); err != nil {
+		t.Fatal(err)
+	}
+	bob.waitPhase(PhaseConnected)
+	if n := len(host.e.Snapshot().Host.Pending); n != 0 {
+		t.Fatalf("%d waiting: the old room needed an approval", n)
+	}
+	waitFor(t, "room pinned", func() bool { return bob.e.Rooms()[0].Pinned() })
+	got := bob.e.Rooms()[0]
+	if got.HostSign != saved.HostSign || got.HostDevice != saved.HostDevice || got.RoomID != saved.RoomID {
+		t.Fatalf("learned %x %x %x, want %x %x %x", got.HostSign, got.HostDevice, got.RoomID, saved.HostSign, saved.HostDevice, saved.RoomID)
+	}
+	if got.HostDevice != host.e.identKey() || got.HostSign != [32]byte(host.e.ident.SignPublic()) {
+		t.Fatal("the learned keys are not the host's")
+	}
+	// The saved room now works like any other, and the call works.
+	bob.e.Leave()
+	waitFor(t, "bob gone again", func() bool { return len(host.e.Snapshot().Users) == 1 })
+	if err := bob.e.JoinRoom(saved.ID()); err != nil {
+		t.Fatal(err)
+	}
+	bob.waitPhase(PhaseConnected)
+	// A room that pins half of the keys cannot be used.
+	half := saved
+	half.RoomID = [8]byte{}
+	half.HostDevice = [32]byte{}
+	if err := bob.e.rooms.Upsert(half); err != nil {
+		t.Fatal(err)
+	}
+	bob.e.Leave()
+	if err := bob.e.JoinRoom(saved.ID()); !errors.Is(err, ErrOldRoom) {
+		t.Fatalf("half pinned room: %v", err)
+	}
+	if err := bob.e.JoinRoom("nonexistent"); !errors.Is(err, ErrNoRoom) {
 		t.Fatal(err)
 	}
 }

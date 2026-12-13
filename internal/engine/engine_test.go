@@ -453,6 +453,9 @@ func TestDeafen(t *testing.T) {
 	if !b.e.Snapshot().Muted || !b.e.Snapshot().Deafened {
 		t.Fatal("deafen must also mute")
 	}
+	// Audio that was already queued for the speaker when the switch was thrown
+	// may still play out for a moment; after that it must stay silent.
+	waitFor(t, "silence after the queue ran out", func() bool { return b.fac.r().avg(60*time.Millisecond) == 0 })
 	if v := b.fac.r().avg(300 * time.Millisecond); v != 0 {
 		t.Fatalf("deafened output must be silence, got %v", v)
 	}

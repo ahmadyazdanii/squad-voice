@@ -108,3 +108,10 @@ func parseMusicMetaS2C(p []byte) (proto.MusicMeta, error) {
 	}
 	return proto.ParseMetaInner(w, fakeOpen(w.Sealed))
 }
+
+// appendMusicMetaKE is appendMusicMeta sealed under key epoch ke.
+func appendMusicMetaKE(m proto.MusicMeta, ke uint32) []byte {
+	w := metaWire(m)
+	w.KeyEpoch = ke
+	return proto.AppendMusicMetaWireC2S(nil, w)
+}

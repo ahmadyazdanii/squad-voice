@@ -49,7 +49,8 @@ func (a *App) roomNotices(snap engine.Snapshot) []W {
 
 // requestCards is the card of the person who waits to be let in (the first
 // one; the others queue behind it). Allow remembers the device, Allow once
-// lets the person in for this session only.
+// lets the person in until they leave: after a Leave (or more than two minutes
+// of absence) they need a new invite, and a new approval.
 func (a *App) requestCards(gtx C, snap engine.Snapshot) []W {
 	var items []W
 	for _, p := range snap.Host.Pending {

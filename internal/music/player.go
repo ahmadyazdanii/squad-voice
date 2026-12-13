@@ -39,6 +39,9 @@ const (
 	repeatSecond = 6 * time.Second
 	textEvery    = 10 * time.Second
 	artEvery     = 30 * time.Second
+	// rekeyResends is how many polls in a row send all the track data again
+	// after the sender key changed.
+	rekeyResends = 3
 )
 
 // ErrNoCapture is returned when no capture could be opened.
@@ -102,6 +105,7 @@ type Player struct {
 	encErrs    atomic.Uint64
 	sending    atomic.Bool // sound is going out now (not in DTX)
 	lastSend   atomic.Int64
+	rekeyN     atomic.Int32 // full track data resends still to do after a new key
 
 	mu    sync.Mutex
 	track Track
@@ -167,6 +171,12 @@ func (p *Player) sendState(active bool) {
 		_ = p.cfg.Link.SendMusicState(p.state(active))
 	}
 }
+
+// Rekeyed tells the player that its sender key changed (a member joined or
+// left): the track data the forwarder holds is sealed with a key the newest
+// member does not have, so it is sent again, sealed with the new one, on the
+// next three polls.
+func (p *Player) Rekeyed() { p.rekeyN.Store(rekeyResends) }
 
 // Stop ends the music. The server is told three times, so it ends even if a
 // packet is lost. Stop waits for the player's goroutine.
@@ -362,9 +372,14 @@ func (p *Player) poll(ps *pollState) {
 	if !cur.Known {
 		return
 	}
-	if newTrack {
+	switch {
+	case newTrack:
 		p.sendTrack(cur, true)
-	} else {
+	case p.rekeyN.Load() > 0:
+		p.rekeyN.Add(-1)
+		ps.textAt, ps.artAt = now, now
+		p.sendTrack(cur, true)
+	default:
 		p.repeat(ps, cur, now)
 	}
 }

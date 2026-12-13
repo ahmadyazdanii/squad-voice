@@ -44,8 +44,12 @@ type member struct {
 	name   string
 	hostCf *HostConfig
 
-	kr      *e2e.Keyring
-	tracker *e2e.RosterTracker
+	kr *e2e.Keyring
+	// tracker accepts the host's member lists; nil while a member that knows only
+	// the host's device key (a room saved by protocol v1) has not learned the
+	// host's signing key yet (learn).
+	tracker atomic.Pointer[e2e.RosterTracker]
+	learn   bool
 
 	// Seal keys, read on the send paths without m.mu.
 	room_  atomic.Pointer[sealState]
@@ -72,6 +76,21 @@ type member struct {
 	shareKID uint8
 	joinReq  []byte // a guest's marshalled join request
 	out      bucket
+
+	// Watching (docs/11 11.9): a share key goes only to the members who asked
+	// for it. watching is what this member asks; watchers is who asked this
+	// member, which holds a share key while it shares.
+	watching map[uint8]*watchOut
+	stops    map[uint8]*stopOut
+	watchers map[uint8]*watcherIn
+	// rotateWant: a watcher left, so the share key must be replaced; lastRot
+	// spaces replacements so a member who flaps cannot force a keyframe storm.
+	rotateWant bool
+	lastRot    time.Time
+	// Hooks to run after m.mu is released (see flush).
+	fireKeyframe bool
+	fireRekey    bool
+	keyedIn      []uint8
 
 	// Host authority.
 	joins    map[uint8]*joinEntry
@@ -129,9 +148,47 @@ type peer struct {
 	acked bool
 
 	hello, join, roster, key, share sched
-	hsLimit                         bucket
-	seen                            time.Time
+	helloReq                        sched // a learning member asks the host for its HostHello
+	// boot is the host's end of a bootstrap channel (see onHS1Locked): it only
+	// answers HelloRequests.
+	boot    *pairLink
+	hsLimit bucket
+	seen    time.Time
 }
+
+// watchOut is a share this member watches: it asks the sharer for the key until
+// it has it, then keeps asking so the sharer knows it is still there.
+type watchOut struct {
+	touched time.Time // last SendWatch: a watch nobody refreshes ends
+	next    time.Time
+	keyed   bool
+}
+
+// stopOut is a WatchStop on its way (sent a few times, the datagram can be lost).
+type stopOut struct {
+	left int
+	next time.Time
+	end  time.Time
+}
+
+// watcherIn is a member who asked this member for its share key.
+type watcherIn struct {
+	id   e2e.PublicIdentity
+	seen time.Time
+}
+
+const (
+	// watchAsk is how often a watcher repeats its request while it has no key,
+	// and watchKeep how often afterwards. watchExpire is how long the sharer
+	// keeps a watcher it has not heard from (a lost WatchStop must not keep a
+	// former watcher on the key for long). watchLife ends a watch nobody refreshes.
+	watchAsk    = 500 * time.Millisecond
+	watchKeep   = 2 * time.Second
+	watchExpire = 6 * time.Second
+	watchLife   = 4 * time.Second
+	// rotateGap is the least time between two share key replacements.
+	rotateGap = 400 * time.Millisecond
+)
 
 // joinEntry is a join request the host holds for a user ID.
 type joinEntry struct {
@@ -147,9 +204,15 @@ func newMember(s *Session, x proto.Keypair, sign ed25519.PrivateKey, room e2e.Ro
 		s: s, log: s.log, x: x, sign: sign, room: room, host: host, isHost: isHost, name: s.cfg.Name,
 		hostCf: s.cfg.Host,
 		self:   e2e.PublicIdentity{X25519: x.Public, Ed25519: bytes.Clone(sign.Public().(ed25519.PublicKey))},
-		kr:     e2e.NewKeyring(nil), tracker: e2e.NewRosterTracker(room, host),
-		peers: map[uint8]*peer{}, pend: map[pendKey]pendingKey{}, joins: map[uint8]*joinEntry{},
+		kr:     e2e.NewKeyring(nil),
+		peers:  map[uint8]*peer{}, pend: map[pendKey]pendingKey{}, joins: map[uint8]*joinEntry{},
+		watching: map[uint8]*watchOut{}, stops: map[uint8]*stopOut{}, watchers: map[uint8]*watcherIn{},
 		kick: make(chan struct{}, 1),
+	}
+	if len(host.Ed25519) == 0 {
+		m.learn = true // room saved by protocol v1: see learnHostLocked
+	} else {
+		m.tracker.Store(e2e.NewRosterTracker(room, host))
 	}
 	if !isHost {
 		if jr, err := e2e.NewJoinRequest(sign, x.Public, s.cfg.Name); err == nil {
@@ -160,7 +223,19 @@ func newMember(s *Session, x proto.Keypair, sign ed25519.PrivateKey, room e2e.Ro
 }
 
 // SafetyCode is the code a member and the host compare by voice.
-func (m *member) safetyCode() string { return e2e.SafetyCode(m.host, m.self) }
+func (m *member) safetyCode() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return e2e.SafetyCode(m.host, m.self)
+}
+
+// hostInfo returns what this member pins about the room authority (after a
+// learning member has learned it).
+func (m *member) hostInfo() (e2e.PublicIdentity, e2e.RoomID, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.host, m.room, !m.learn
+}
 
 func (m *member) wake() {
 	select {
@@ -218,6 +293,9 @@ func (m *member) onLinkUp(uid uint8) {
 		p.key.reset()
 		p.roster.reset()
 		p.share.reset()
+	}
+	for _, w := range m.watching {
+		w.next = time.Time{}
 	}
 	m.fwdKnown = false
 	m.mu.Unlock()
@@ -292,7 +370,11 @@ func (m *member) updateInRosterLocked() {
 // acceptRoster verifies a signed member list and, if it is the newest from the
 // pinned host, adopts it.
 func (m *member) acceptRoster(signed []byte) bool {
-	r, err := m.tracker.Accept(signed)
+	t := m.tracker.Load()
+	if t == nil {
+		return false
+	}
+	r, err := t.Accept(signed)
 	if err != nil {
 		return false
 	}
@@ -339,12 +421,25 @@ func (m *member) applyRosterLocked(r *e2e.Roster) {
 				old.wipe()
 			}
 			_ = m.kr.Add(uint8(m.selfUID.Load()), k) // so our own MusicInfo opens
+			m.fireRekey = true
 		}
-		if m.share_.Load() != nil {
-			m.rotateShareLocked(r.Epoch)
+	} else {
+		if old := m.room_.Swap(nil); old != nil {
+			old.wipe()
 		}
-	} else if old := m.room_.Swap(nil); old != nil {
-		old.wipe()
+		if old := m.share_.Swap(nil); old != nil {
+			old.wipe()
+		}
+		clear(m.watchers)
+	}
+	// A watcher who is no longer in the list loses the share key: a new one
+	// goes to those who remain. Members who are added get no share key until
+	// they ask for it.
+	for uid, w := range m.watchers {
+		if mb := memberByUID(r, uid); mb == nil || !mb.Identity.Equal(w.id) {
+			delete(m.watchers, uid)
+			m.rotateWant = true
+		}
 	}
 	self := uint8(m.selfUID.Load())
 	for i := range r.Members {
@@ -375,9 +470,21 @@ func (m *member) applyRosterLocked(r *e2e.Roster) {
 	}
 	// Keys that arrived before this list and now qualify.
 	for k, pk := range m.pend {
-		if pk.key.Class == e2e.ClassRoom && pk.key.Epoch == r.Epoch && memberByUID(r, k.uid) != nil {
+		if memberByUID(r, k.uid) == nil {
+			continue
+		}
+		switch {
+		case pk.key.Class == e2e.ClassRoom && pk.key.Epoch == r.Epoch:
 			if m.kr.Add(k.uid, pk.key) == nil {
 				delete(m.pend, k)
+			}
+		case pk.key.Class == e2e.ClassShare && pk.key.Epoch <= r.Epoch:
+			if w := m.watching[k.uid]; w != nil && m.kr.Add(k.uid, pk.key) == nil {
+				delete(m.pend, k)
+				if !w.keyed {
+					w.keyed = true
+					m.keyedIn = append(m.keyedIn, k.uid)
+				}
 			}
 		}
 	}
@@ -393,9 +500,10 @@ func memberByUID(r *e2e.Roster, uid uint8) *e2e.Member {
 	return nil
 }
 
-// rotateShareLocked makes a new share key (the share's key is replaced every
-// time the member list changes, so a removed member cannot read on).
-func (m *member) rotateShareLocked(epoch uint32) {
+// rotateShareLocked makes a new share key: the same share with a new key ID.
+// The sealer is new, so its counters start again under the new key, and the key
+// goes to the current watchers only (their p.share is reset).
+func (m *member) rotateShareLocked(epoch uint32, now time.Time) {
 	m.shareKID++
 	k, err := e2e.NewSenderKey(e2e.ClassShare, epoch, m.shareKID)
 	if err != nil {
@@ -404,19 +512,23 @@ func (m *member) rotateShareLocked(epoch uint32) {
 	if old := m.share_.Swap(newSealState(k)); old != nil {
 		old.wipe()
 	}
-	for _, p := range m.peers {
-		p.share.reset()
+	m.lastRot, m.rotateWant = now, false
+	for uid, p := range m.peers {
+		if m.watchers[uid] != nil {
+			p.share.reset()
+		}
 	}
 }
 
-// startShare makes the share key when a share begins.
+// startShare makes the share key when a share begins. Nobody has it yet: it
+// goes to a member when that member asks.
 func (m *member) startShare() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.share_.Load() != nil || m.roster == nil || !m.inRoster.Load() {
 		return
 	}
-	m.rotateShareLocked(m.roster.Epoch)
+	m.rotateShareLocked(m.roster.Epoch, time.Now())
 	m.wake()
 }
 
@@ -426,6 +538,124 @@ func (m *member) stopShare() {
 	defer m.mu.Unlock()
 	if old := m.share_.Swap(nil); old != nil {
 		old.wipe()
+	}
+	clear(m.watchers)
+	m.rotateWant = false
+}
+
+// watch starts, refreshes or ends this member's watching of sharer's share
+// (called with every Watch the session sends). Ending it wipes the share key
+// held for that sharer at once and tells the sharer, who then replaces the key.
+func (m *member) watch(sharer uint8, on bool) {
+	now := time.Now()
+	m.mu.Lock()
+	if on {
+		w := m.watching[sharer]
+		if w == nil {
+			if len(m.watching) >= e2e.MaxMembers {
+				m.mu.Unlock()
+				return
+			}
+			w = &watchOut{}
+			m.watching[sharer] = w
+			delete(m.stops, sharer)
+		}
+		w.touched = now
+	} else if m.watching[sharer] != nil {
+		delete(m.watching, sharer)
+		m.dropShareLocked(sharer)
+		m.stops[sharer] = &stopOut{left: 3, end: now.Add(3 * time.Second)}
+	}
+	m.mu.Unlock()
+	m.wake()
+}
+
+// dropShareLocked forgets every share key of sharer.
+func (m *member) dropShareLocked(sharer uint8) {
+	m.kr.RemoveShare(sharer)
+	delete(m.pend, pendKey{sharer, e2e.ClassShare})
+}
+
+// pumpWatchLocked sends what is due towards one sharer p (this member watches
+// it) or, if p is a watcher of ours, the share key.
+func (m *member) pumpWatchLocked(p *peer, now time.Time) {
+	if w := m.watching[p.uid]; w != nil {
+		if !now.Before(w.next) {
+			if m.sendPlainLocked(p, e2e.MarshalWatchRequest(p.uid), now) {
+				w.next = now.Add(watchKeep)
+				if !w.keyed {
+					w.next = now.Add(watchAsk)
+				}
+			}
+		}
+	}
+	if st := m.stops[p.uid]; st != nil {
+		switch {
+		case st.left <= 0 || now.After(st.end):
+			delete(m.stops, p.uid)
+		case !now.Before(st.next):
+			if m.sendPlainLocked(p, e2e.MarshalWatchStop(p.uid), now) {
+				st.left--
+				st.next = now.Add(150 * time.Millisecond)
+			}
+		}
+	}
+	if m.watchers[p.uid] != nil {
+		if ss := m.share_.Load(); ss != nil && p.share.due(now) {
+			if msg, err := e2e.MarshalShareKey(uint8(m.selfUID.Load()), ss.key); err == nil && m.sendPlainLocked(p, msg, now) {
+				p.share.sent(now)
+			}
+		}
+	}
+}
+
+// housekeepLocked expires watchers that went quiet and replaces the share key
+// when the set of watchers shrank.
+func (m *member) housekeepLocked(now time.Time) {
+	for uid, w := range m.watchers {
+		if now.Sub(w.seen) > watchExpire {
+			delete(m.watchers, uid)
+			m.rotateWant = true
+		}
+	}
+	for uid, w := range m.watching {
+		if now.Sub(w.touched) > watchLife {
+			delete(m.watching, uid)
+			m.dropShareLocked(uid)
+			m.stops[uid] = &stopOut{left: 3, end: now.Add(3 * time.Second)}
+		}
+	}
+	for uid, st := range m.stops {
+		if m.peers[uid] == nil || now.After(st.end) {
+			delete(m.stops, uid)
+		}
+	}
+	if m.rotateWant && m.share_.Load() != nil && m.roster != nil && now.Sub(m.lastRot) >= rotateGap {
+		m.rotateShareLocked(m.roster.Epoch, now)
+		m.fireKeyframe = true
+	}
+}
+
+// flush runs the hooks the last locked step asked for. Call it without m.mu.
+func (m *member) flush() {
+	m.mu.Lock()
+	kf, keyed, rk := m.fireKeyframe, m.keyedIn, m.fireRekey
+	m.fireKeyframe, m.keyedIn, m.fireRekey = false, nil, false
+	m.mu.Unlock()
+	if rk {
+		if f := m.s.cfg.OnRoomRekey; f != nil {
+			f()
+		}
+	}
+	if kf {
+		if f := m.s.cfg.OnShareKeyframe; f != nil {
+			f()
+		}
+	}
+	if f := m.s.cfg.OnShareKeyIn; f != nil {
+		for _, u := range keyed {
+			f(u)
+		}
 	}
 }
 
@@ -444,7 +674,12 @@ func (m *member) names() map[uint8]string {
 }
 
 // rosterEpoch is the epoch of the accepted member list (0: none).
-func (m *member) rosterEpoch() uint32 { return m.tracker.Epoch() }
+func (m *member) rosterEpoch() uint32 {
+	if t := m.tracker.Load(); t != nil {
+		return t.Epoch()
+	}
+	return 0
+}
 
 // ---- sending ----------------------------------------------------------------
 
@@ -464,10 +699,15 @@ func (m *member) sendOpaque(to uint8, op []byte, now time.Time) bool {
 // sendPlainLocked seals plain on p's channel and sends it, in as many datagrams
 // as it takes. It reports whether all went out.
 func (m *member) sendPlainLocked(p *peer, plain []byte, now time.Time) bool {
-	if p.ch == nil || !p.ch.ch.Done() {
+	return m.sendOnLocked(p, p.ch, plain, now)
+}
+
+// sendOnLocked is sendPlainLocked on a given link of p.
+func (m *member) sendOnLocked(p *peer, l *pairLink, plain []byte, now time.Time) bool {
+	if l == nil || !l.ch.Done() {
 		return false
 	}
-	frags, err := p.ch.fragments(plain)
+	frags, err := l.fragments(plain)
 	if err != nil {
 		return false
 	}
@@ -484,6 +724,7 @@ func (m *member) pump(now time.Time) {
 	m.mu.Lock()
 	if m.link && m.selfUID.Load() > 0 {
 		m.expireLocked(now)
+		m.housekeepLocked(now)
 		if m.isHost {
 			m.reconcileLocked(now)
 		}
@@ -497,6 +738,7 @@ func (m *member) pump(now time.Time) {
 	if dirty {
 		m.s.e2eChanged()
 	}
+	m.flush()
 }
 
 // initiates says whether this device opens the channel to p.
@@ -552,6 +794,14 @@ func (m *member) pumpPeerLocked(p *peer, now time.Time) {
 		}
 		return
 	}
+	if m.learn {
+		// Only the host's device key is pinned: ask it who it is, on this
+		// bootstrap channel, and do nothing else until it answered.
+		if !m.isHost && p.uid == m.hostUID && p.helloReq.due(now) && m.sendPlainLocked(p, e2e.MarshalHelloRequest(), now) {
+			p.helloReq.sent(now)
+		}
+		return
+	}
 	// A guest asks to join until the host's list has it.
 	if !m.isHost && p.uid == m.hostUID && !p.acked && p.join.due(now) && m.joinReq != nil {
 		if m.sendPlainLocked(p, m.joinReq, now) {
@@ -575,11 +825,7 @@ func (m *member) pumpPeerLocked(p *peer, now time.Time) {
 			p.key.sent(now)
 		}
 	}
-	if ss := m.share_.Load(); ss != nil && p.share.due(now) {
-		if msg, err := e2e.MarshalShareKey(uint8(m.selfUID.Load()), ss.key); err == nil && m.sendPlainLocked(p, msg, now) {
-			p.share.sent(now)
-		}
-	}
+	m.pumpWatchLocked(p, now)
 }
 
 // expireLocked forgets users who never made it into the list.
@@ -615,6 +861,7 @@ func (m *member) onPair(from uint8, op []byte) {
 	if changed {
 		m.s.e2eChanged()
 	}
+	m.flush()
 }
 
 func (m *member) onPairLocked(from uint8, op []byte, now time.Time) (changed bool) {
@@ -694,7 +941,7 @@ func (m *member) onHS1Locked(from uint8, msg []byte, now time.Time) bool {
 		return false
 	}
 	// A retransmitted first message: repeat the answer, no new work.
-	for _, l := range []*pairLink{p.next, p.ch} {
+	for _, l := range []*pairLink{p.next, p.ch, p.boot} {
 		if l != nil && !l.initiator && bytes.Equal(l.hs1, msg) && l.hs2 != nil {
 			m.sendOpaque(from, l.hs2, now)
 			return false
@@ -715,11 +962,34 @@ func (m *member) onHS1Locked(from uint8, msg []byte, now time.Time) bool {
 		return false
 	}
 	reply, done, err := ch.Handshake(msg)
+	boot := false
 	if err != nil || !done {
-		return false
+		// A member that knows only the host's device key (a room saved by
+		// protocol v1) does not know the room ID: it opens a bootstrap channel
+		// with an empty one, good for nothing but asking the host's HostHello.
+		if !m.isHost || kind != e2e.PairIK {
+			return false
+		}
+		if ch, err = e2e.NewPairResponder(kind, e2e.RoomID{}, m.x, remote); err != nil {
+			return false
+		}
+		if reply, done, err = ch.Handshake(msg); err != nil || !done {
+			return false
+		}
+		boot = true
 	}
 	rs, ok := ch.RemoteStatic()
 	if !ok {
+		return false
+	}
+	if boot {
+		l := newPairLink(ch, kind, false)
+		l.hs1 = append([]byte(nil), msg...)
+		l.hs2 = framePair(kindHS2, reply)
+		l.boot = true
+		p.boot = l
+		p.seen = now
+		m.sendOpaque(from, l.hs2, now)
 		return false
 	}
 	if mb := memberByUID(m.rosterOrEmpty(), from); mb != nil && mb.Identity.X25519 != rs {
@@ -752,7 +1022,7 @@ func (m *member) rosterOrEmpty() *e2e.Roster {
 func (m *member) onDataLocked(p *peer, b []byte, now time.Time) bool {
 	var plain []byte
 	var via *pairLink
-	for _, l := range []*pairLink{p.ch, p.next} {
+	for _, l := range []*pairLink{p.ch, p.next, p.boot} {
 		if l == nil {
 			continue
 		}
@@ -771,6 +1041,9 @@ func (m *member) onDataLocked(p *peer, b []byte, now time.Time) bool {
 	}
 	if via == nil {
 		return false
+	}
+	if via == p.boot {
+		return m.onBootLocked(p, plain, now)
 	}
 	if via == p.next {
 		// The message opened on the new channel: the peer completed it.
@@ -815,15 +1088,29 @@ func (m *member) onPlainLocked(p *peer, pt []byte, now time.Time) bool {
 			return false
 		}
 		signed, err := e2e.DecodeRosterUpdate(pt)
-		if err != nil {
+		t := m.tracker.Load()
+		if err != nil || t == nil {
 			return false
 		}
 		p.acked = true
-		r, err := m.tracker.Accept(signed)
+		r, err := t.Accept(signed)
 		if err != nil {
 			return false
 		}
 		m.applyRosterLocked(r)
+		return true
+	case e2e.MsgHostHello:
+		if m.isHost || !m.learn || p.uid != m.hostUID || p.ch == nil {
+			return false
+		}
+		if rs, ok := p.ch.ch.RemoteStatic(); !ok || rs != m.host.X25519 {
+			return false
+		}
+		id, room, err := e2e.DecodeHostHello(pt, m.host.X25519)
+		if err != nil {
+			return false
+		}
+		m.learnHostLocked(p, id, room)
 		return true
 	case e2e.MsgSenderKey:
 		k, err := e2e.DecodeSenderKey(pt, p.uid)
@@ -837,8 +1124,77 @@ func (m *member) onPlainLocked(p *peer, pt []byte, now time.Time) bool {
 			return false
 		}
 		return m.acceptKeyLocked(p, k)
+	case e2e.MsgWatchRequest:
+		sharer, err := e2e.DecodeWatchRequest(pt)
+		if err != nil || sharer != uint8(m.selfUID.Load()) || !m.peerIsMemberLocked(p) {
+			return false
+		}
+		if m.share_.Load() == nil {
+			return false // not sharing: the watcher asks again until we are
+		}
+		if w := m.watchers[p.uid]; w != nil {
+			w.seen = now
+			return false
+		}
+		if len(m.watchers) >= e2e.MaxMembers {
+			return false
+		}
+		m.watchers[p.uid] = &watcherIn{id: p.id, seen: now}
+		p.share.reset()
+		m.fireKeyframe = true
+		m.wake()
+	case e2e.MsgWatchStop:
+		sharer, err := e2e.DecodeWatchStop(pt)
+		if err != nil || sharer != uint8(m.selfUID.Load()) || !m.peerIsMemberLocked(p) {
+			return false
+		}
+		if m.watchers[p.uid] != nil {
+			delete(m.watchers, p.uid)
+			m.rotateWant = true
+			m.wake()
+		}
 	}
 	return false
+}
+
+// peerIsMemberLocked reports whether p's established channel is the one of the
+// device the member list holds under p's user ID.
+func (m *member) peerIsMemberLocked(p *peer) bool {
+	if m.roster == nil || p.ch == nil {
+		return false
+	}
+	mb := memberByUID(m.roster, p.uid)
+	rs, ok := p.ch.ch.RemoteStatic()
+	if mb == nil || !ok || mb.Identity.X25519 != rs {
+		return false
+	}
+	p.id = mb.Identity
+	return true
+}
+
+// onBootLocked handles a message on a bootstrap channel: the host answers a
+// HelloRequest with its HostHello, nothing else is taken.
+func (m *member) onBootLocked(p *peer, pt []byte, now time.Time) bool {
+	if !m.isHost || e2e.DecodeHelloRequest(pt) != nil {
+		return false
+	}
+	hello, err := e2e.NewHostHello(m.sign, m.self.X25519, m.room)
+	if err != nil {
+		return false
+	}
+	m.sendOnLocked(p, p.boot, hello, now)
+	return false
+}
+
+// learnHostLocked completes a member's pins: the host's signing key and the room
+// ID, from the host's HostHello on the channel of the pinned device key. The
+// bootstrap channel is dropped; the member opens the real one at once.
+func (m *member) learnHostLocked(p *peer, id e2e.PublicIdentity, room e2e.RoomID) {
+	m.host, m.room, m.learn = id, room, false
+	m.tracker.Store(e2e.NewRosterTracker(room, id))
+	p.ch, p.next, p.init, p.acked = nil, nil, nil, false
+	p.join.reset()
+	m.wake()
 }
 
 // acceptKeyLocked stores a key a member sent over its channel. The sender must
@@ -859,8 +1215,23 @@ func (m *member) acceptKeyLocked(p *peer, k e2e.SenderKey) bool {
 		return false
 	case k.Class == e2e.ClassRoom && k.Epoch < m.roster.Epoch:
 		return false
-	case k.Class == e2e.ClassShare && k.Epoch > m.roster.Epoch:
-		m.pend[pendKey{p.uid, k.Class}] = pendingKey{k}
+	case k.Class == e2e.ClassShare:
+		// A share key is only taken from a sharer this member asked.
+		w := m.watching[p.uid]
+		if w == nil {
+			return false
+		}
+		if k.Epoch > m.roster.Epoch {
+			m.pend[pendKey{p.uid, k.Class}] = pendingKey{k}
+			return false
+		}
+		if m.kr.Add(p.uid, k) != nil {
+			return false
+		}
+		if !w.keyed {
+			w.keyed = true
+			m.keyedIn = append(m.keyedIn, p.uid)
+		}
 		return false
 	}
 	return m.kr.Add(p.uid, k) == nil
@@ -964,7 +1335,7 @@ func (m *member) reconcileLocked(now time.Time) {
 		m.log.Warn("signing the member list failed", "err", err)
 		return
 	}
-	acc, err := m.tracker.Accept(signed)
+	acc, err := m.tracker.Load().Accept(signed)
 	if err != nil {
 		m.log.Warn("own member list not accepted", "err", err)
 		return

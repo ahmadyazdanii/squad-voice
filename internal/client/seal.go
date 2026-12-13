@@ -1,6 +1,7 @@
 package client
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 
 	"squadvoice/internal/e2e"
@@ -110,6 +111,26 @@ type E2EStats struct {
 	OpenFailed uint64
 	// Epoch is the epoch of the member list this session holds (0: none).
 	Epoch uint32
+	// RoomKey and ShareKey identify the keys this session seals with now (zero
+	// when there is none): the epoch, the key ID and a fingerprint, a hash of
+	// the key that does not reveal it. Tests use them to check that no key is
+	// ever used twice (for example across a restart).
+	RoomKey, ShareKey KeyInfo
+}
+
+// KeyInfo identifies a sender key without giving it away.
+type KeyInfo struct {
+	Epoch       uint32
+	KeyID       uint8
+	Fingerprint uint64
+}
+
+func infoOf(ss *sealState) KeyInfo {
+	if ss == nil {
+		return KeyInfo{}
+	}
+	h := sha256.Sum256(append([]byte("squadvoice key fingerprint"), ss.key.Secret[:]...))
+	return KeyInfo{Epoch: ss.key.Epoch, KeyID: ss.key.KeyID, Fingerprint: binary.BigEndian.Uint64(h[:8])}
 }
 
 // E2EStats returns the counters.
@@ -118,7 +139,8 @@ func (s *Session) E2EStats() E2EStats {
 	if m == nil {
 		return E2EStats{}
 	}
-	return E2EStats{NoKey: m.noKey.Load(), OpenFailed: m.openFail.Load(), Epoch: m.rosterEpoch()}
+	return E2EStats{NoKey: m.noKey.Load(), OpenFailed: m.openFail.Load(), Epoch: m.rosterEpoch(),
+		RoomKey: infoOf(m.room_.Load()), ShareKey: infoOf(m.share_.Load())}
 }
 
 // openMusicInfo turns the forwarder's MusicInfo into the opened form: the

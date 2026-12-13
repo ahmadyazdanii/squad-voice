@@ -379,6 +379,18 @@ func (e *Engine) windowTitle(exe string) string {
 	return ""
 }
 
+// onRoomRekey runs when this client made a new room key: the player sends its
+// track data again, sealed with it (a member who joined cannot open what was
+// sealed before).
+func (e *Engine) onRoomRekey() {
+	e.mus.mu.Lock()
+	p := e.mus.player
+	e.mus.mu.Unlock()
+	if p != nil {
+		p.Rekeyed()
+	}
+}
+
 // onMusicEnd runs after the capture of the player ended by itself (the app was
 // closed).
 func (e *Engine) onMusicEnd(gen uint64, err error) {

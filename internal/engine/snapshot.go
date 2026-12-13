@@ -185,7 +185,7 @@ func ReasonText(r client.Reason) string {
 	case client.ReasonInvalidInvite:
 		return "That invite is not valid."
 	case client.ReasonUpdateRequired:
-		return "The host uses an older or newer version of SquadVoice. Update to join."
+		return "This room uses a different version of SquadVoice than yours. Update SquadVoice to join (the host may need to update too)."
 	}
 	return ""
 }

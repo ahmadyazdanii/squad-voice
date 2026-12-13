@@ -504,9 +504,17 @@ func (s *Session) saveRoom() {
 	if s.cfg.Rooms == nil || !s.tgt.save {
 		return
 	}
-	r := Room{HostKey: s.tgt.host, Label: s.cfg.Label, Candidates: s.tgt.cands, LastJoined: time.Now(), RoomID: s.tgt.room}
-	copy(r.HostSign[:], s.tgt.hostID.Ed25519)
-	r.HostDevice = s.tgt.hostID.X25519
+	hostID, room := s.tgt.hostID, s.tgt.room
+	if m := s.mp.Load(); m != nil {
+		// A room saved by protocol v1 had no keys to pin: what the host told us
+		// is saved now.
+		if id, rid, ok := m.hostInfo(); ok {
+			hostID, room = id, rid
+		}
+	}
+	r := Room{HostKey: s.tgt.host, Label: s.cfg.Label, Candidates: s.tgt.cands, LastJoined: time.Now(), RoomID: room}
+	copy(r.HostSign[:], hostID.Ed25519)
+	r.HostDevice = hostID.X25519
 	err := s.cfg.Rooms.Upsert(r)
 	if err != nil {
 		s.log.Warn("saving room failed", "err", err)

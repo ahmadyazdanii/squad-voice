@@ -24,6 +24,7 @@ import (
 	"squadvoice/internal/config"
 	"squadvoice/internal/dsp"
 	"squadvoice/internal/e2e"
+	"squadvoice/internal/hostdocs"
 	"squadvoice/internal/hotkey"
 	"squadvoice/internal/identity"
 	"squadvoice/internal/invite"
@@ -112,7 +113,8 @@ var (
 	ErrNoRoom     = errors.New("That saved room no longer exists.")
 	// ErrOldInvite is the answer to an invite code made by protocol v1 (SQ1-).
 	ErrOldInvite = errors.New("That invite is from an older version of SquadVoice. Ask the host to update the app and send you a new invite.")
-	// ErrOldRoom is the answer to a saved room made by protocol v1.
+	// ErrOldRoom is the answer to a saved room that cannot be used without a new
+	// invite (a room of protocol v1 can: the host's keys are learned on joining).
 	ErrOldRoom = errors.New("That saved room was made by an older version of SquadVoice. Ask the host to update the app and send you a new invite.")
 )
 
@@ -136,6 +138,10 @@ type Engine struct {
 	ident       *identity.Device
 	identErr    error
 	rstate      *roomstate.State
+	docs        atomic.Pointer[hostdocs.Docs] // the signed registry and rules of the room being hosted
+	dw          atomic.Pointer[docsWorker]    // keeps docs current while hosting
+	pinMu       sync.Mutex
+	pins        map[[32]byte][]byte // signing keys of the people allowed once, by device key
 	rooms       *client.RoomStore
 	mem         *members.Store
 	srv         *server.Server
@@ -402,6 +408,7 @@ func (e *Engine) newSession(key proto.Keypair, dev identity.Device, rooms *clien
 		Bind4: e.opt.ClientBind4, Logger: e.log,
 		OnVoice: e.onVoice, Meter: m,
 		OnVideo: e.onVideo, OnSharerFeedback: e.onSharerFeedback, OnShareAudio: e.onShareAudio,
+		OnShareKeyframe: e.onShareKeyframe, OnShareKeyIn: e.onShareKeyIn, OnRoomRekey: e.onRoomRekey,
 		DropIn:      func() bool { d := e.opt.VideoDropIn; return d != nil && d() }, // read when asked: tests set it later
 		OnMusicInfo: e.onMusicInfo, OnMusicMeta: e.onMusicMeta, OnMusicAudio: e.onMusicAudio, OnMusicNack: e.onMusicNack,
 	}
@@ -412,11 +419,11 @@ func (e *Engine) newSession(key proto.Keypair, dev identity.Device, rooms *clien
 }
 
 // Host starts a server and joins it as the hosting user.
-func (e *Engine) Host() error { return e.host(nil) }
+func (e *Engine) Host() error { return e.host(nil, nil) }
 
 // host is Host; resume, if set, restores the room state of the previous run
 // (an update restart).
-func (e *Engine) host(resume *server.ResumeState) error {
+func (e *Engine) host(resume *server.ResumeState, carry *hostCarry) error {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
 	e.mu.Lock()
@@ -446,6 +453,28 @@ func (e *Engine) host(resume *server.ResumeState) error {
 		}
 		e.rstate = rs
 	}
+	// A resumed room keeps its ID and goes on above the epochs it had used.
+	if carry != nil {
+		if err := e.rstate.Adopt(carry.Room, carry.Epoch); err != nil {
+			return err
+		}
+	}
+	docs, err := hostdocs.Open(e.opt.DataDir, e.rstate.Room(), e2e.PublicIdentity{X25519: ident.X25519.Public, Ed25519: ident.SignPublic()}, ident.Sign, e.rstate)
+	if err != nil {
+		return err
+	}
+	if carry != nil {
+		_ = docs.Adopt(carry.Registry, carry.Rules)
+	}
+	e.docs.Store(docs)
+	e.pinMu.Lock()
+	e.pins = map[[32]byte][]byte{}
+	if carry != nil && resume != nil {
+		for _, p := range carry.Pins {
+			e.pins[p.X25519] = p.Ed25519
+		}
+	}
+	e.pinMu.Unlock()
 	// The hosting user's member client has a fresh transport key for its session
 	// with its own server; its end-to-end identity is the device's.
 	hostKey, err := proto.GenerateKeypair()
@@ -479,9 +508,10 @@ func (e *Engine) host(resume *server.ResumeState) error {
 	mem, rs := e.mem, e.rstate
 	hostCfg := &client.HostConfig{
 		Room: rs.Room(), Epochs: rs, KeyOf: srv.UserKey,
-		Vet: func(id e2e.PublicIdentity, name string) bool { return vetMember(mem, id) },
+		Vet: func(id e2e.PublicIdentity, name string) bool { return e.vet(srv, mem, id) },
 	}
 	sess := e.newSession(hostKey, ident, nil, m, hostCfg)
+	e.startDocs(docs, srv, mem)
 	addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), srv.Addr().Port())
 	e.beginLocked(sess, srv, ident.X25519.Public, m)
 	if err := sess.ConnectDirect(ident.X25519.Public, addr); err != nil {
@@ -541,9 +571,6 @@ func (e *Engine) JoinRoom(id string) error {
 	if room == nil {
 		return ErrNoRoom
 	}
-	if !room.Pinned() {
-		return ErrOldRoom
-	}
 	ident, err := e.loadIdentity()
 	if err != nil {
 		return err
@@ -553,6 +580,9 @@ func (e *Engine) JoinRoom(id string) error {
 	e.beginLocked(sess, nil, room.HostKey, m)
 	if err := sess.ConnectRoom(*room); err != nil {
 		e.abortUnlocked()
+		if errors.Is(err, client.ErrRoomNeedsInvite) {
+			return ErrOldRoom
+		}
 		return err
 	}
 	return nil
@@ -652,6 +682,7 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 	// Stop sharing and watching first, while the session can still say so.
 	e.shutdownShare()
 	e.shutdownMusic()
+	e.stopDocs()
 	// Close sends Bye; the server stops last so it can tell the others. For an
 	// update restart the server instead tells everyone it will be back, first,
 	// so the others do not see the host leave.
@@ -691,6 +722,7 @@ func (e *Engine) onServerChange() {
 	if srv == nil {
 		return
 	}
+	e.refreshDocs()
 	e.checkNewPending()
 	e.notify()
 }
@@ -1176,6 +1208,7 @@ func (e *Engine) RevokeInvite(id [8]byte) {
 func (e *Engine) SetLocked(l bool) {
 	if srv, err := e.server(); err == nil {
 		srv.SetLocked(l)
+		e.refreshDocs()
 		e.notify()
 	}
 }
@@ -1240,6 +1273,7 @@ func (e *Engine) Allow(id uint32, remember bool) error {
 		if err := mem.AddIdentity(pi.Key, pi.Name, sign, time.Now()); err != nil {
 			return err
 		}
+		e.refreshDocs()
 		if err := srv.Allow(id, false); err != nil {
 			if !was {
 				_, _ = mem.Remove(pi.Key) // the user vanished meanwhile: undo
@@ -1331,4 +1365,130 @@ func vetMember(mem *members.Store, id e2e.PublicIdentity) bool {
 		return true
 	}
 	return bytes.Equal(m.Sign, id.Ed25519)
+}
+
+// vet decides whether a user the forwarder admitted may be listed under this
+// identity: a remembered member must show the signing key it is remembered with
+// (a v1 member's key is learned now); a person allowed once is pinned to the
+// first signing key it showed, for as long as it stays admitted, also across an
+// update restart.
+func (e *Engine) vet(srv *server.Server, mem *members.Store, id e2e.PublicIdentity) bool {
+	m, had := mem.Get(id.X25519)
+	if !vetMember(mem, id) {
+		return false
+	}
+	if had {
+		if len(m.Sign) == 0 {
+			e.refreshDocs() // a v1 member's signing key is known now
+		}
+		return true
+	}
+	e.pinMu.Lock()
+	defer e.pinMu.Unlock()
+	if e.pins == nil {
+		e.pins = map[[32]byte][]byte{}
+	}
+	if !srv.IsAdmittedOnce(id.X25519) {
+		delete(e.pins, id.X25519) // it left: the next approval starts afresh
+		return true
+	}
+	if pin, ok := e.pins[id.X25519]; ok {
+		return bytes.Equal(pin, id.Ed25519)
+	}
+	if len(e.pins) < 4096 {
+		e.pins[id.X25519] = bytes.Clone(id.Ed25519)
+	}
+	return true
+}
+
+// docsWorker keeps the signed registry and rules current while a room is
+// hosted. Changes (a member remembered or forgotten, a rule changed) only kick
+// it; it signs and writes on its own goroutine, never under a lock of the
+// engine or the client, and it is stopped (and waited for) before a session ends.
+type docsWorker struct {
+	kick, stop, done chan struct{}
+}
+
+func (e *Engine) startDocs(d *hostdocs.Docs, srv *server.Server, mem *members.Store) {
+	w := &docsWorker{kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
+	e.dw.Store(w)
+	go func() {
+		defer close(w.done)
+		for {
+			if _, err := d.UpdateRegistry(mem.List()); err != nil {
+				e.log.Warn("signing the member registry failed", "err", err)
+			}
+			if _, err := d.UpdateRules(hostdocs.Rules{
+				Share: e2e.Policy(srv.SharePolicy()), Music: e2e.Policy(srv.MusicPolicy()),
+				VideoLimitKbps: srv.ShareUploadLimit(), Locked: srv.Locked(),
+			}); err != nil {
+				e.log.Warn("signing the room rules failed", "err", err)
+			}
+			select {
+			case <-w.stop:
+				return
+			case <-w.kick:
+			}
+		}
+	}()
+}
+
+// refreshDocs asks the worker to bring the documents up to date. It never
+// blocks and may be called with any lock held.
+func (e *Engine) refreshDocs() {
+	if w := e.dw.Load(); w != nil {
+		select {
+		case w.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (e *Engine) stopDocs() {
+	if w := e.dw.Swap(nil); w != nil {
+		close(w.stop)
+		<-w.done
+	}
+}
+
+// hostCarry is what an update restart carries of the room beyond the forwarder's
+// own state: the room ID and the epochs used (so the room goes on with a higher
+// epoch, never a lower one), the signed registry and rules, and the signing keys
+// of the people allowed once who are still in the room. No key of the content
+// layer is carried: every member makes new ones after the restart.
+type hostCarry struct {
+	Room     e2e.RoomID `json:"room"`
+	Epoch    uint32     `json:"epoch"`
+	Registry []byte     `json:"registry,omitempty"`
+	Rules    []byte     `json:"rules,omitempty"`
+	Pins     []hostPin  `json:"pins,omitempty"`
+}
+
+type hostPin struct {
+	X25519  [32]byte `json:"x"`
+	Ed25519 []byte   `json:"ed"`
+}
+
+// exportCarry captures hostCarry for a resume file. admitted are the device
+// keys the forwarder holds admitted (the same list as in its resume state).
+func (e *Engine) exportCarry(admitted [][32]byte) *hostCarry {
+	e.mu.Lock()
+	rs := e.rstate
+	e.mu.Unlock()
+	if rs == nil {
+		return nil
+	}
+	c := &hostCarry{Room: rs.Room(), Epoch: rs.Last()}
+	if d := e.docs.Load(); d != nil {
+		c.Registry, _ = d.Registry()
+		c.Rules, _ = d.Rules()
+	}
+	e.pinMu.Lock()
+	for _, k := range admitted {
+		if ed, ok := e.pins[k]; ok {
+			c.Pins = append(c.Pins, hostPin{X25519: k, Ed25519: bytes.Clone(ed)})
+		}
+	}
+	e.pinMu.Unlock()
+	return c
 }

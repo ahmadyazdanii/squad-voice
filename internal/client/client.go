@@ -171,6 +171,16 @@ type Config struct {
 	// feedback for this client's own share. The Nacks slice is only valid
 	// during the call. The callback must not block.
 	OnSharerFeedback func(proto.SharerFeedback)
+	// OnShareKeyframe is called (not on the receive goroutine, no lock held)
+	// when this session's own share needs a keyframe for a reason of its key: a
+	// new watcher got the key, or the key was replaced after a watcher left.
+	OnShareKeyframe func()
+	// OnRoomRekey is called (no lock held) after this session made a new room
+	// sender key because the member list changed.
+	OnRoomRekey func()
+	// OnShareKeyIn is called when the share key of sharer arrived for the first
+	// time in this watch: the picture can be decoded from the next keyframe.
+	OnShareKeyIn func(sharer uint8)
 	// OnShareAudio is called on the receive goroutine for each relayed frame of
 	// share sound of a sharer. opus is only valid during the call and must be
 	// copied if kept. The callback must not block.
@@ -196,8 +206,8 @@ type Config struct {
 
 // Errors.
 var (
-	// ErrRoomNeedsInvite: a saved room from before protocol v2 does not pin the
-	// host's signing key or the room, so the host has to send a new invite.
+	// ErrRoomNeedsInvite: a saved room that pins some, but not all, of the
+	// host's keys cannot be used; the host has to send a new invite.
 	ErrRoomNeedsInvite = errors.New("client: saved room is from an older version, a new invite is needed")
 	ErrNotConnected    = errors.New("client: not connected")
 	ErrStarted         = errors.New("client: already started")
@@ -335,7 +345,17 @@ func (s *Session) ConnectRoom(r Room) error {
 		return errors.New("client: room has no addresses")
 	}
 	if !r.Pinned() {
-		return ErrRoomNeedsInvite
+		if r.HostSign != ([32]byte{}) || r.HostDevice != ([32]byte{}) || r.HostKey == ([32]byte{}) {
+			return ErrRoomNeedsInvite
+		}
+		// A room saved by protocol v1 pins the host's device key only (the key
+		// the forwarder uses, which is the device key). The host's signing key
+		// and the room ID are learned from the host over that key's channel
+		// (docs/11 section 11.7.2) and saved when the join succeeded.
+		return s.start(target{
+			host: r.HostKey, cands: r.Candidates, save: true,
+			hostID: e2e.PublicIdentity{X25519: r.HostKey},
+		})
 	}
 	return s.start(target{
 		host: r.HostKey, cands: r.Candidates, save: true,

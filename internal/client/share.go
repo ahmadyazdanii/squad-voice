@@ -73,11 +73,17 @@ func (s *Session) SendShareState(st proto.ShareState) error {
 }
 
 // SendWatch starts or stops watching the share of sharer. The server expires
-// a watch that is not refreshed within 3 s.
+// a watch that is not refreshed within 3 s. The sharer is asked for its share
+// key over the pairwise channel as well (WatchRequest), and told when the
+// watch ends (WatchStop), so that it hands the key to watchers only and
+// replaces it when one leaves.
 func (s *Session) SendWatch(sharer uint8, on bool) error {
 	l, err := s.linkOrErr()
 	if err != nil {
 		return err
+	}
+	if m := s.mp.Load(); m != nil {
+		m.watch(sharer, on)
 	}
 	var b [proto.WatchLen]byte
 	return l.sendPayload(proto.AppendWatch(b[:0], proto.Watch{Sharer: sharer, On: on}))

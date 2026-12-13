@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -122,6 +123,7 @@ func TestGuestUpdateRestartRejoins(t *testing.T) {
 	alice := newNode(t, "Alice", nil)
 	bob := newNodeAt(t, "Bob", gdir, true, nil, false)
 	room(t, alice, bob) // Bob is allowed for this run only
+	aliceBefore, bobBefore := alice.keys(), bob.keys()
 	token, _ := resume.NewToken()
 	if k, err := bob.e.PrepareRestart(token); err != nil || k != RestartGuest {
 		t.Fatalf("%v %v", k, err)
@@ -144,6 +146,23 @@ func TestGuestUpdateRestartRejoins(t *testing.T) {
 	waitFor(t, "roster", func() bool { return len(alice.e.Snapshot().Users) == 2 })
 	if bob2.e.Snapshot().Resuming != "" {
 		t.Fatal("message not cleared")
+	}
+	// New process, new keys: nobody reuses a key or an (epoch, key ID).
+	waitFor(t, "new keys after the guest's restart", func() bool {
+		a, b := alice.keys(), bob2.keys()
+		return a.Epoch > aliceBefore.Epoch && a.Epoch == b.Epoch && a.RoomKey.Epoch == a.Epoch && b.RoomKey.Epoch == b.Epoch
+	})
+	a, b := alice.keys(), bob2.keys()
+	for name, k := range map[string]client.KeyInfo{"alice": a.RoomKey, "bob": b.RoomKey} {
+		if k.Fingerprint == aliceBefore.RoomKey.Fingerprint || k.Fingerprint == bobBefore.RoomKey.Fingerprint {
+			t.Fatalf("%s reuses a key from before the restart", name)
+		}
+		if k.Epoch <= bobBefore.RoomKey.Epoch {
+			t.Fatalf("%s: key epoch %d is not above %d", name, k.Epoch, bobBefore.RoomKey.Epoch)
+		}
+	}
+	if a.RoomKey.Fingerprint == b.RoomKey.Fingerprint {
+		t.Fatal("two members have the same key")
 	}
 }
 
@@ -207,5 +226,138 @@ func TestHostUpdateRestartKeepsGuestShare(t *testing.T) {
 	waitFor(t, "Bob's share is announced again", func() bool { u, _ := alice2.userByName("Bob"); return u.Sharing })
 	if !bob.e.Snapshot().MyShare.Active {
 		t.Fatal("Bob's own share stopped")
+	}
+}
+
+func (n *node) keys() client.E2EStats { return n.e.cur.Load().E2EStats() }
+
+// join one more guest into a running room, remembered or for this run.
+func joinMore(t *testing.T, host, g *node, remember bool) {
+	t.Helper()
+	code, err := host.e.CreateInvite(time.Hour, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.e.Join(code); err != nil {
+		t.Fatal(err)
+	}
+	g.waitPhase(PhaseWaiting)
+	waitFor(t, "pending", func() bool { return len(host.e.Snapshot().Host.Pending) == 1 })
+	if err := host.e.Allow(host.e.Snapshot().Host.Pending[0].ID, remember); err != nil {
+		t.Fatal(err)
+	}
+	g.waitPhase(PhaseConnected)
+}
+
+// An update restart of the host: the room continues as the same room with a
+// higher epoch, the remembered members and the rules are the same documents
+// (even if the files next to the resume file were lost), the person allowed once
+// is still pinned to its signing key, and every member has new sender keys.
+func TestHostUpdateRestartCarriesTheRoomAndMakesNewKeys(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "host")
+	alice := newNodeAt(t, "Alice", dir, true, nil, false)
+	bob := newNode(t, "Bob", nil)     // remembered
+	carol := newNode(t, "Carol", nil) // allowed once
+	if err := alice.e.Host(); err != nil {
+		t.Fatal(err)
+	}
+	alice.waitPhase(PhaseConnected)
+	joinMore(t, alice, bob, true)
+	joinMore(t, alice, carol, false)
+	waitFor(t, "roster of three", func() bool { return len(alice.e.Snapshot().Users) == 3 })
+	alice.e.SetLocked(true)
+	alice.e.SetSharePolicy(config.PolicyHost)
+	waitFor(t, "documents signed", func() bool {
+		_, r := alice.e.docs.Load().Registry()
+		_, u := alice.e.docs.Load().Rules()
+		return r != nil && len(r.Entries) == 1 && u != nil && u.Locked
+	})
+	regSigned, reg := alice.e.docs.Load().Registry()
+	rulesSigned, rules := alice.e.docs.Load().Rules()
+	if reg.Entries[0].Name != "Bob" || reg.Entries[0].Identity.X25519 != bob.e.identKey() {
+		t.Fatalf("registry %+v", reg.Entries)
+	}
+	room0 := alice.e.rstate.Room()
+	before := map[string]client.E2EStats{"alice": alice.keys(), "bob": bob.keys(), "carol": carol.keys()}
+	for n, k := range before {
+		if k.RoomKey.Fingerprint == 0 || k.Epoch == 0 {
+			t.Fatalf("%s has no key before: %+v", n, k)
+		}
+	}
+
+	addr := hostAddr(alice)
+	token, _ := resume.NewToken()
+	if k, err := alice.e.PrepareRestart(token); err != nil || k != RestartHost {
+		t.Fatalf("%v %v", k, err)
+	}
+	alice.e.CloseForUpdate()
+	alice.cfg.Close()
+	// The files next to the resume file are gone: the resume file alone must
+	// carry the room ID, the epoch counter, the documents and the pins.
+	for _, f := range []string{"room.json", "registry.sig", "rules.sig"} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+	}
+	alice2 := newNodeAt(t, "Alice", dir, true, nil, false, samePort(addr))
+	if k, err := alice2.e.ResumeAfterUpdate(token); err != nil || k != RestartHost {
+		t.Fatalf("%v %v", k, err)
+	}
+	bob.waitPhase(PhaseConnected)
+	carol.waitPhase(PhaseConnected)
+	waitFor(t, "roster of three", func() bool { return len(alice2.e.Snapshot().Users) == 3 })
+	if n := len(alice2.e.Snapshot().Host.Pending); n != 0 {
+		t.Fatalf("%d waiting for approval", n)
+	}
+	if alice2.e.rstate.Room() != room0 {
+		t.Fatal("the room ID changed")
+	}
+	// Documents: the carried ones, unchanged.
+	waitFor(t, "documents", func() bool { s, _ := alice2.e.docs.Load().Registry(); return s != nil })
+	if s, r := alice2.e.docs.Load().Registry(); !bytes.Equal(s, regSigned) || r.Version != reg.Version {
+		t.Fatal("registry not carried over")
+	}
+	if s, u := alice2.e.docs.Load().Rules(); !bytes.Equal(s, rulesSigned) || u.Version != rules.Version {
+		t.Fatal("rules not carried over")
+	}
+	// The person allowed once is pinned to its key, the remembered one needs no pin.
+	alice2.e.pinMu.Lock()
+	pin := alice2.e.pins[carol.e.identKey()]
+	alice2.e.pinMu.Unlock()
+	if !bytes.Equal(pin, carol.e.ident.SignPublic()) {
+		t.Fatal("the allow-once identity was not carried over")
+	}
+	// A higher epoch everywhere, and nobody keeps or reuses a key.
+	waitFor(t, "new keys", func() bool {
+		e := alice2.keys().Epoch
+		return e > before["alice"].Epoch && bob.keys().Epoch == e && carol.keys().Epoch == e &&
+			alice2.keys().RoomKey.Epoch == e && bob.keys().RoomKey.Epoch == e && carol.keys().RoomKey.Epoch == e
+	})
+	seen := map[uint64]string{}
+	for n, k := range before {
+		seen[k.RoomKey.Fingerprint] = n
+	}
+	for n, k := range map[string]client.E2EStats{"alice2": alice2.keys(), "bob": bob.keys(), "carol": carol.keys()} {
+		if old, dup := seen[k.RoomKey.Fingerprint]; dup {
+			t.Fatalf("%s uses the key %s used before the restart", n, old)
+		}
+		if k.RoomKey.Epoch <= before["alice"].Epoch {
+			t.Fatalf("%s: key epoch %d did not go up (was %d)", n, k.RoomKey.Epoch, before["alice"].Epoch)
+		}
+		seen[k.RoomKey.Fingerprint] = n
+	}
+	if len(seen) != 6 {
+		t.Fatalf("keys are not all different: %v", seen)
+	}
+	// A new member after the restart gets a still higher epoch and a still newer document.
+	dave := newNode(t, "Dave", nil)
+	alice2.e.SetLocked(false)
+	joinMore(t, alice2, dave, true)
+	waitFor(t, "registry with Dave", func() bool { _, r := alice2.e.docs.Load().Registry(); return r != nil && len(r.Entries) == 2 })
+	if _, r := alice2.e.docs.Load().Registry(); r.Version <= reg.Version {
+		t.Fatalf("registry version %d after %d", r.Version, reg.Version)
+	}
+	if _, u := alice2.e.docs.Load().Rules(); u.Version <= rules.Version || u.Locked {
+		t.Fatalf("rules %+v", u)
 	}
 }

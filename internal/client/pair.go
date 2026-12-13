@@ -61,6 +61,8 @@ type pairLink struct {
 
 	// Sending.
 	nextMsg uint16
+	// boot marks the host's end of a bootstrap channel (see onHS1Locked).
+	boot bool
 	// Receiving.
 	parts []*partial
 }

@@ -102,6 +102,7 @@ type Viewer struct {
 	ended      atomic.Bool
 	paused     atomic.Bool
 	resync     atomic.Bool
+	keyNow     atomic.Bool  // ask for a keyframe at the next turn
 	reconv     atomic.Bool  // the display bound changed: convert the last picture again
 	lastCall   atomic.Int64 // unix nanos of the last Frame call
 
@@ -231,6 +232,13 @@ func (v *Viewer) Resync() {
 	v.poke()
 }
 
+// RequestKeyframe asks the sharer for a keyframe without resetting the decoder
+// (the share key arrived, or changed).
+func (v *Viewer) RequestKeyframe() {
+	v.keyNow.Store(true)
+	v.poke()
+}
+
 func (v *Viewer) poke() {
 	select {
 	case v.sig <- struct{}{}:
@@ -337,6 +345,9 @@ func (v *Viewer) run() {
 			v.decKey = true
 			_ = v.cfg.Link.SendWatch(v.cfg.Sharer, true)
 			v.lastWatch = now
+		}
+		if v.keyNow.Swap(false) {
+			v.decKey = true
 		}
 		if v.reconv.Swap(false) && len(v.scratch) > 0 {
 			v.dirty, v.lastConv = true, time.Time{}

@@ -20,7 +20,20 @@ type musicMeta struct {
 	// sentText and sentAll are when the text, or all of it, last went to
 	// everyone; they rate-limit the repeats a player's own repeats bring.
 	sentText, sentAll int64
+	// textKE and artKE are the key epochs the cached copies are sealed with, and
+	// textFw and artFw how many copies of that key epoch were passed on. A
+	// player seals its repeats with its newest key, which a member who joined
+	// since can open, so the first few copies of a new key epoch are passed on
+	// at once, whatever the rate limit says.
+	textKE uint32
+	textFw uint8
+	artKE  [proto.MaxMusicArtChunks]uint32
+	artFw  [proto.MaxMusicArtChunks]uint8
 }
+
+// musicRekeyForwards is how many copies of one track data item per key epoch
+// the forwarder passes on without waiting for the rate limit.
+const musicRekeyForwards = 3
 
 // key identifies the version of the track data (0: none).
 func (m *musicMeta) key() uint32 {
@@ -187,9 +200,19 @@ func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMetaWire, now int64) {
 			// tells nothing new to the server, but listeners may have lost
 			// the text on the way here: send it on, rarely. The repeat is
 			// sealed with the player's newest key, which a member who joined
-			// since the first one can open, so it replaces the cached copy.
+			// since the first one can open, so it replaces the cached copy;
+			// and the first copies of a new key epoch go on at once.
+			if m.KeyEpoch < c.textKE {
+				s.mh.mu.Unlock()
+				return // sealed with an older key than the cached copy
+			}
+			if m.KeyEpoch > c.textKE {
+				c.textKE, c.textFw = m.KeyEpoch, 0
+			}
 			c.text = p
-			if now-c.sentText < int64(musicMetaRearm) {
+			if c.textFw < musicRekeyForwards {
+				c.textFw++
+			} else if now-c.sentText < int64(musicMetaRearm) {
 				s.mh.mu.Unlock()
 				return
 			}
@@ -197,7 +220,7 @@ func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMetaWire, now int64) {
 			again = append(again, c.text)
 			break
 		}
-		*c = musicMeta{have: true, epoch: m.Epoch, ver: m.Version, chunks: m.ArtChunks, text: p, sentText: now, sentAll: now}
+		*c = musicMeta{have: true, epoch: m.Epoch, ver: m.Version, chunks: m.ArtChunks, text: p, sentText: now, sentAll: now, textKE: m.KeyEpoch}
 		again, fresh = append(again, p), true
 	default:
 		if !c.have || c.epoch != m.Epoch || c.ver != m.Version || c.chunks != m.ArtChunks || int(m.ArtIdx) >= len(c.art) {
@@ -207,8 +230,22 @@ func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMetaWire, now int64) {
 		if c.art[m.ArtIdx] != nil {
 			// A repeat of a chunk we have: a listener may lack one. Send all
 			// that is cached, rarely. The repeat replaces the cached copy (see
-			// the text above).
-			c.art[m.ArtIdx] = p
+			// the text above); the first copies of a new key epoch are passed
+			// on at once, that chunk only.
+			i := m.ArtIdx
+			if m.KeyEpoch < c.artKE[i] {
+				s.mh.mu.Unlock()
+				return
+			}
+			if m.KeyEpoch > c.artKE[i] {
+				c.artKE[i], c.artFw[i] = m.KeyEpoch, 0
+			}
+			c.art[i] = p
+			if c.artFw[i] < musicRekeyForwards {
+				c.artFw[i]++
+				again = append(again, p)
+				break
+			}
 			if now-c.sentAll < int64(musicMetaRearm) {
 				s.mh.mu.Unlock()
 				return
@@ -217,6 +254,7 @@ func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMetaWire, now int64) {
 			again = c.payloads(again)
 			break
 		}
+		c.artKE[m.ArtIdx], c.artFw[m.ArtIdx] = m.KeyEpoch, 0
 		c.art[m.ArtIdx] = p
 		c.sentAll = now
 		again, fresh = append(again, p), true

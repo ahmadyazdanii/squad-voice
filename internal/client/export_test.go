@@ -46,3 +46,49 @@ func OpenVoiceWith(kr *e2e.Keyring, pl []byte) (uid uint8, opus []byte, err erro
 
 // TestSealedOverhead is what sealing adds, as e2e defines it.
 const TestSealedOverhead = e2e.SealedOverhead
+
+// OpenVideoWith opens a server-to-client video payload with kr.
+func OpenVideoWith(kr *e2e.Keyring, pl []byte) (sharer uint8, ok bool) {
+	sharer, w, err := proto.ParseVideoWireS2C(pl)
+	if err != nil {
+		return 0, false
+	}
+	_, err = kr.OpenPacket(sharer, e2e.StreamShareVideo, w.KeyEpoch, aadVideo(w.KeyEpoch, w.Stream, w.Seq), w.Sealed)
+	return sharer, err == nil
+}
+
+// OpenShareAudioWith opens a server-to-client share sound payload with kr.
+func OpenShareAudioWith(kr *e2e.Keyring, pl []byte) (sharer uint8, ok bool) {
+	sharer, w, err := proto.ParseShareAudioWireS2C(pl)
+	if err != nil {
+		return 0, false
+	}
+	_, err = kr.OpenPacket(sharer, e2e.StreamShareAudio, w.KeyEpoch, aadShareAudio(w.KeyEpoch, w.Stream), w.Sealed)
+	return sharer, err == nil
+}
+
+// TestWatchKeyed reports whether the share key of sharer arrived.
+func (s *Session) TestWatchKeyed(sharer uint8) bool {
+	m := s.mp.Load()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w := m.watching[sharer]
+	return w != nil && w.keyed
+}
+
+// TestShareKeyID returns the identity of this session's current share key.
+func (s *Session) TestShareKeyID() (epoch uint32, id uint8, ok bool) {
+	ss := s.mp.Load().share_.Load()
+	if ss == nil {
+		return 0, 0, false
+	}
+	return ss.key.Epoch, ss.key.KeyID, true
+}
+
+// TestWatcherCount is how many members this session holds the share key for.
+func (s *Session) TestWatcherCount() int {
+	m := s.mp.Load()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.watchers)
+}
