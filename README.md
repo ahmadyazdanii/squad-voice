@@ -40,8 +40,8 @@
 <td colspan="3" align="center"><img src="docs/images/viewer.png" alt="Viewer window showing a shared screen" width="480"><br><sub><b>Viewer</b><br>Watching a screen share</sub></td>
 </tr>
 <tr>
-<td align="center" width="240"><img src="docs/images/settings.png" alt="Settings window" width="240"><br><sub><b>Settings</b><br>Voice, audio and screen options</sub></td>
-<td align="center" width="240"><img src="docs/images/settings-microphone.png" alt="Settings window showing its tabs" width="240"><br><sub><b>Settings tabs</b><br>General, Audio, Voice, Screen, Music, Shortcuts, Hosting</sub></td>
+<td align="center" width="240"><img src="docs/images/settings.png" alt="Settings home list, grouped into Voice, Sharing and App, with a search field" width="240"><br><sub><b>Settings</b><br>Grouped list with search</sub></td>
+<td align="center" width="240"><img src="docs/images/settings-microphone.png" alt="Microphone settings page with the live level meter, devices and noise removal" width="240"><br><sub><b>Settings pages</b><br>Microphone, Speakers, Screen share, Music player, Shortcuts, Hosting, Data usage, General</sub></td>
 <td></td>
 </tr>
 </table>
@@ -54,7 +54,7 @@ Host from your own PC, for up to 16 people.
 
 ### 🎙️ Voice
 
-- Opus CBR at 20, 28 (default) or 40 kbps, selectable in **Settings → Voice**, with a jitter buffer and loss recovery.
+- Opus CBR at 20, 28 (default) or 40 kbps, selectable in **Settings → Microphone**, with a jitter buffer and loss recovery.
 - Voice activation or push-to-talk.
 - Noise suppression: AI (default, also removes keyboard clicks and other sudden noise, runs locally), Standard, or Off.
 - Automatic gain control.
@@ -98,7 +98,7 @@ A secondary feature. Share one window or monitor with the room.
 
 ### 📊 Data usage
 
-- The **Data usage** card in **Settings → General** shows your upload and download rates.
+- The **Data usage** page in **Settings** shows your upload and download rates.
 
 *There is no text chat.*
 

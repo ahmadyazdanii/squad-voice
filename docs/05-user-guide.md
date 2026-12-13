@@ -8,7 +8,7 @@
 ## 5.2 Hosting
 
 1. Start SquadVoice and click **Host**.
-2. Click the crown button at the top right of the room to open the **Hosting** page, and create an invite there. Choose:
+2. Click the crown button at the top right of the room to open the **host panel**, and create an invite there. Choose:
    - expiry: 15 min, 1 h (default), or 24 h
    - uses: 1 (default) to 15
 3. Click **Copy** and send the invite privately to one friend. The invite text is not displayed in the window, because it contains your IP address.
@@ -18,15 +18,15 @@
    - **Allow** saves the device on your PC, so it can join later without an invite or approval.
 6. Connectivity: SquadVoice tries UPnP automatically for UDP port **7788**. If UPnP fails, forward UDP 7788 to your PC on your router.
 
-Invites are kept only in memory. Restarting SquadVoice revokes all invites. You can also revoke invites individually in the list of active invites on the **Hosting** page.
+Invites are kept only in memory. Restarting SquadVoice revokes all invites. You can also revoke invites individually in the list of active invites in the host panel.
 
-The **Hosting** page is a full page of the room window, with a back arrow (or **Esc**) to return to the room. The voice buttons stay at the bottom. It has four cards: **Invite friends**, **Room** (the lock), **Remembered devices** and **Network**.
+The **host panel** is a full page of the room window, with a back arrow (or **Esc**) to return to the room. The voice buttons stay at the bottom. It has four cards: **Invite friends**, **Room** (the lock), **Remembered devices** and **Network**. Its **Room settings** row opens **Settings → Hosting**, where the room rules are.
 
 Member management:
 
-- **Remove** a remembered member: on the **Hosting** page, under **Remembered devices**. It deletes the saved entry and disconnects that member.
+- **Remove** a remembered member: in the host panel, under **Remembered devices**. It deletes the saved entry and disconnects that member.
 - **Remove from room** (kick): click the person's row in the room list, then **Remove from room** under **As host**, and click it again to confirm. It disconnects the friend and blocks that device until you restart the server. It also forgets a remembered device.
-- **Lock room**: the switch on the **Hosting** page. No new people can join. People already admitted in this run can reconnect.
+- **Lock room**: the switch in the host panel. No new people can join. People already admitted in this run can reconnect.
 - **Mute for everyone**: in the same person sheet, under **As host**. The person cannot unmute themselves; their row says "Muted by you", and theirs says "Muted by host".
 
 ## 5.3 Joining
@@ -54,7 +54,7 @@ Anyone with a valid invite must still be approved by the host. Share invites onl
 
 From top to bottom:
 
-- **The header**: the room name and how many people are here ("6 here", and "· hosting" for the host). On the right are buttons for sharing your screen, playing music, the crown for the **Hosting** page (host only) and Settings.
+- **The header**: the room name and how many people are here ("6 here", and "· hosting" for the host). On the right are buttons for sharing your screen, playing music, the crown for the host panel (host only) and Settings.
 - **The room list**: one plain row per person, with their name (a star marks the host), what they do (**Speaking**, **Muted**, their ping and so on) and small signs on the right. Messages and, for the host, join requests are at the top of the list. The list scrolls when the room is long.
 - **The music strip**: while music plays, a strip with the cover, the title and who plays it sits above the voice buttons. See 5.12.
 - **The voice buttons**: **Deafen**, the big microphone button and **Leave**.
@@ -81,30 +81,42 @@ Change hotkeys under **Settings → Shortcuts**.
 
 Settings are saved to `%AppData%\SquadVoice\config.json`. Your device identity is saved to `%AppData%\SquadVoice\identity.bin`, encrypted for your Windows user account.
 
-Settings has seven tabs: **General**, **Audio**, **Voice**, **Screen**, **Music**, **Shortcuts**, and **Hosting**. Press **Ctrl+Tab** and **Ctrl+Shift+Tab** to switch tabs, and **Esc** to close Settings. While SquadVoice runs, Settings opens on the tab you used last.
+Open **Settings** from the gear button in the room header. It opens on a home list with a search field at the top. The list has three groups:
 
-Available settings:
+- **Voice**: **Microphone** and **Speakers**
+- **Sharing**: **Screen share** and **Music player**
+- **App**: **Shortcuts**, **Hosting**, **Data usage** and **General**
 
-- Input and output device: **Settings → Audio → Audio devices**
-- Voice quality: Low (20 kbps), Medium (28 kbps, default) or High (40 kbps). It controls what you send, applies immediately, and works with v1.0.0 clients. The host additionally sends everyone's voice to everyone else. **Settings → Voice → Voice quality**
-- Push-to-talk or voice activation. Automatic sensitivity (on by default) sets the threshold from background noise; dragging the marker switches to manual (default -45 dBFS). **Settings → Voice → Sending your voice**
-- Noise suppression: **Off**, **Standard** (for steady noise such as a fan), or **AI** (default; also removes keyboard and other sudden noise). AI runs locally on your PC and adds 10 ms of delay; Standard adds 5 ms. **Settings → Audio → Sound processing**. See [03-audio-pipeline.md](03-audio-pipeline.md#331-noise-suppression-modes).
-- Automatic gain control (AGC) on or off: **Settings → Audio → Sound processing**
-- Master volume and mic volume: **Settings → Audio → Volume**
-- Join, leave, and mute sounds on or off: **Settings → General → Sounds**
-- Hotkey bindings: **Settings → Shortcuts**
-- Screen share quality, cursor, and hiding SquadVoice from a screen share: **Settings → Screen → Your screen share**
-- Screen share hotkey: **Settings → Shortcuts** (see section 5.11)
+Click a row to open its page. Each page is a list of settings:
 
-Tip for noisy rooms: keep noise suppression on **AI**. For a very noisy room, use **push-to-talk**, which sends only while you hold the key.
+- **Microphone**:
+  - A live level meter with a marker for the sensitivity threshold. **Automatic sensitivity** (on by default) sets the threshold from background noise; dragging the marker switches it to manual (default -45 dBFS).
+  - **Hear yourself**: a mic test that plays your microphone through your output device, so you can check your setup.
+  - Input device and microphone volume.
+  - **Noise removal**: **Off**, **Standard** (for steady noise such as a fan), or **AI** (default; also removes keyboard and other sudden noise). AI runs locally on your PC and adds 10 ms of delay; Standard adds 5 ms. See [03-audio-pipeline.md](03-audio-pipeline.md#331-noise-suppression-modes).
+  - **Automatic gain** on or off.
+  - **Sending**: **Voice activation** or **Push to talk** (with the push-to-talk key). Voice quality is Low (20 kbps), Medium (28 kbps, default) or High (40 kbps). It controls what you send, applies immediately, and works with v1.0.0 clients. The host additionally sends everyone's voice to everyone else.
+- **Speakers**: output device and the **Everyone** volume.
+- **Screen share**: quality **Auto**, **Low**, **Medium** or **High**; **Show cursor**; **Hide SquadVoice from the share**; and **Share sound** (see section 5.11).
+- **Music player**: **Lower music while people talk** (on by default), and the music quality: **Low** (96 kbit/s), **Normal** (128) or **High** (320). See section 5.12.
+- **Shortcuts**: the hotkeys for **Mute**, **Deafen**, **Share screen** and push-to-talk (see section 5.4).
+- **Hosting**: the UDP port and public address. While you host a room, **Room rules** is also here: who can share screen, who can play music, and the video upload limit (see "Host settings" in section 5.11 and section 5.12).
+- **Data usage**: a table of the voice, screen share, music and total rates, with the session totals (see below).
+- **General**: **Updates** (see section 5.14), keep running in the tray when closed, and notification sounds (join, leave, mute and join-request sounds).
 
-**Data usage** is the first card on **Settings → General**. In a room, it shows a table with three rows: **Voice**, **Screen share**, and **Total**. Each row shows the current upload and download rate and the session totals. The Screen share row shows dashes until video is sent or received. As the host, the voice and screen you relay for others are included. Outside a room, the card asks you to join or host a room.
+Search: type in the search field, for example "noise". Matching settings are listed; click one to open its page with that setting highlighted. **Esc** clears the search, then goes back.
+
+The crown in the room header has a **Room settings** row that opens **Settings → Hosting**.
+
+Tip for noisy rooms: keep **Noise removal** on **AI**. For a very noisy room, use **push-to-talk**, which sends only while you hold the key.
+
+**Data usage** is a page of Settings, in the **App** group. In a room, it shows a table with four rows: **Voice**, **Screen share**, **Music**, and **Total**. Each row shows the current upload and download rate and the session totals. The Screen share row shows dashes until video is sent or received. As the host, the voice and screen you relay for others are included. Outside a room, the page asks you to join or host a room.
 
 Per-user settings in the person's sheet (click their row): volume (0-200%) and **Mute for me**. These apply only to your own playback.
 
 ## 5.6 Mic test
 
-The mic test lets you hear your own microphone through your output device so you can check your setup. Start it under **Settings → Audio → Microphone test**.
+The mic test lets you hear your own microphone through your output device so you can check your setup. Start it under **Settings → Microphone → Hear yourself**.
 
 ## 5.7 Troubleshooting
 
@@ -115,7 +127,7 @@ The mic test lets you hear your own microphone through your output device so you
 | "Host unreachable" or invite rejected | No response within 5 s; invite expired, used up, or revoked | Ask the host for a new invite. Check the connectivity items above. |
 | Safety codes differ | Interception or a stolen invite | Deny. Ask the host for a new invite over a private channel. |
 | Hotkeys do not work in the game | Game runs as administrator | Run SquadVoice as administrator. |
-| Microphone silent | Wrong input device, or device lost | Select the input device in **Settings → Audio → Audio devices**. After device loss SquadVoice reopens the device every 500 ms. |
+| Microphone silent | Wrong input device, or device lost | Select the input device in **Settings → Microphone**. After device loss SquadVoice reopens the device every 500 ms. |
 | Output device changes not followed | Device is not set to Default | Set the output device to Default to follow default device changes. |
 | Kicked friend cannot rejoin | Kick blocks the device until the host restarts the server | Restart the server, then send a new invite and approve. |
 | Connection drops and returns | Network instability | SquadVoice reconnects automatically after 5 s of silence. Retries start at 0.5 s and are capped at 5 s. |
@@ -158,7 +170,7 @@ For the security design, see [07-security.md](07-security.md).
 - Choose **Low** or **Medium** voice quality.
 - Use **push-to-talk**.
 - The host uses the most data (active speakers x other users), so let the person with the best connection host.
-- Watch the **Data usage** card under **Settings → General** to see your rates.
+- Watch the **Data usage** page (**Settings → Data usage**) to see your rates.
 
 ## 5.10 Packet loss and ping
 
@@ -212,7 +224,7 @@ The share hotkey is not set by default. You can set it in **Settings → Shortcu
 - While you share, the header shows the red LIVE pill, and the tray tooltip ends with "Sharing screen".
 - Windows draws a yellow border around the window or monitor you share. SquadVoice leaves it on on purpose, so you always see what is being shared.
 - Sound is captured only when **Share sound** was on when you started. With it off nothing of your computer's sound is captured. If the sound is on, the status panel says "Sound: On". Pausing the share also stops the sound, and a long silence sends nothing.
-- When you share a whole screen and **Hide SquadVoice from the share** is on (the default), SquadVoice's own windows (the main window and the viewer windows) are not part of the picture you share. Turn the option off in the picker or in **Settings → Screen** if you want them to show. Changing it in Settings takes effect at once, also during a share.
+- When you share a whole screen and **Hide SquadVoice from the share** is on (the default), SquadVoice's own windows (the main window and the viewer windows) are not part of the picture you share. Turn the option off in the picker or in **Settings → Screen share** if you want them to show. Changing it in Settings takes effect at once, also during a share.
 - SquadVoice hides its windows only while you share a whole screen. At all other times, for example when you do not share or when you share a single window, SquadVoice looks like any other program, and PrintScreen, the Snipping Tool, OBS, and Discord can capture it normally.
 - SquadVoice does not save the source you chose when it closes.
 
@@ -250,10 +262,10 @@ The viewer window has these controls:
 
 ### Host settings
 
-These settings appear under **Settings → Screen → As the host**, when you host a room.
+These settings appear under **Settings → Hosting → Room rules**, while you host a room.
 
-- **Who can share**: **Everyone** (default), **Only me**, or **Nobody**. Changing it to **Only me** or **Nobody** ends the shares of other people at once.
-- **Upload limit for video (Mbit/s)**: **Auto** (default, no fixed limit), 3, 6, 10, or 20. This limits the total video your PC sends for all viewers together. With a 10 Mbit/s limit and four viewers, each viewer gets at most 2.5 Mbit/s.
+- **Who can share screen**: **Everyone** (default), **Only me**, or **Nobody**. Changing it to **Only me** or **Nobody** ends the shares of other people at once.
+- **Video upload limit (Mbit/s)**: **Auto** (default, no fixed limit), 3, 6, 10, or 20. This limits the total video your PC sends for all viewers together. With a 10 Mbit/s limit and four viewers, each viewer gets at most 2.5 Mbit/s.
 - **Stop someone's share**: click the row of the person in the room list. While they share, **Stop their screen share** appears under **As host** in their sheet. The sharer sees "The host stopped your screen share."
 
 ## 5.12 Music player
@@ -284,15 +296,15 @@ Deafening yourself silences the Music player like everyone else.
 
 ### Lower music while people talk
 
-Under **Settings → Music**, **Lower music while people talk** (on by default) makes the music quieter within a moment whenever somebody speaks, and brings it back about 0.6 s after they stop.
+Under **Settings → Music player**, **Lower music while people talk** (on by default) makes the music quieter within a moment whenever somebody speaks, and brings it back about 0.6 s after they stop.
 
 ### Host settings
 
-Under **Settings → Music**, **Who can play music**: **Everyone** (default), **Only me** or **Nobody**. Changing it stops the music of a person who is no longer allowed. A person you muted for everyone cannot play.
+Under **Settings → Hosting → Room rules**, **Who can play music**: **Everyone** (default), **Only me** or **Nobody**. Changing it stops the music of a person who is no longer allowed. A person you muted for everyone cannot play.
 
 ### Data use
 
-Music has its own row in **Settings → General → Data usage**. About 130 kbit/s up for the player at Normal quality (96 at Low, 320 at High) and the same down for each listener while music plays; a host relays the music to every listener, so the host uploads one copy per listener. Quality **Low** uses the least.
+Music has its own row on the **Settings → Data usage** page. About 130 kbit/s up for the player at Normal quality (96 at Low, 320 at High) and the same down for each listener while music plays; a host relays the music to every listener, so the host uploads one copy per listener. Quality **Low** uses the least.
 
 ### Responsibility
 
