@@ -34,6 +34,7 @@ type roomState struct {
 	// The host panel page (hostpanel.go).
 	hostOpen               bool
 	crown, hostBack        widget.Clickable
+	roomSet                widget.Clickable // "Room settings" of the host panel
 	waiting                widget.Clickable
 	hostList               layout.List
 	invite                 widget.Clickable

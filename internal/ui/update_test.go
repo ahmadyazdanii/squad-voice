@@ -146,7 +146,7 @@ func TestUpdateManualOpensPage(t *testing.T) {
 }
 
 func TestUpdateSettingsCard(t *testing.T) {
-	a := settingsApp(tabGeneral, func(s *engine.Snapshot) {}, nil)
+	a := settingsApp(pageGeneral, func(s *engine.Snapshot) {}, nil)
 	f := withUpdate(a, update.Status{State: update.StateIdle, Auto: true, LastResult: "You have the latest version.", LastCheck: time.Now()})
 	frameOf(a, 420, 700)
 	a.updUI.cardCheck.Click()

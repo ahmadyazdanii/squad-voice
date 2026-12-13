@@ -179,7 +179,8 @@ func (a *App) roomUpdateNotice(snap engine.Snapshot) W {
 	}
 }
 
-// updatesCard is the Updates card of Settings > General.
+// updatesCard is the body of the Updates row of Settings > General: the
+// version, what the updater is doing and the buttons.
 func (a *App) updatesCard(snap engine.Snapshot) W {
 	return func(gtx C) D {
 		u, st := &a.updUI, a.upd.Status()
@@ -200,8 +201,6 @@ func (a *App) updatesCard(snap engine.Snapshot) W {
 		kids := []layout.FlexChild{
 			layout.Rigid(func(gtx C) D { return a.sub(gtx, "Current version: "+a.version) }),
 			layout.Rigid(sp(8).Layout),
-			layout.Rigid(a.toggleRowIf("Check for updates automatically", "A few times a day. Nothing is installed without your OK.", &a.settings.updAuto, st.State != update.StateDisabled)),
-			layout.Rigid(sp(10).Layout),
 			layout.Rigid(func(gtx C) D { return a.label(gtx, updateStatusText(st), 13, updateStatusColor(st)) }),
 			layout.Rigid(func(gtx C) D {
 				if st.InstallError == "" {
@@ -213,28 +212,24 @@ func (a *App) updatesCard(snap engine.Snapshot) W {
 			layout.Rigid(func(gtx C) D {
 				var row []layout.FlexChild
 				row = append(row, layout.Rigid(func(gtx C) D {
-					return a.buttonIcon(gtx, &u.cardCheck, -1, "Check now", btnSecondary, 38, !busy && st.State != update.StateDisabled)
+					return a.buttonIcon(gtx, &u.cardCheck, -1, "Check now", btnSecondary, 32, !busy && st.State != update.StateDisabled)
 				}))
 				switch {
 				case st.State == update.StateReady && inRoom:
 					row = append(row, layout.Rigid(spx(8).Layout),
-						layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &u.cardNow, -1, "Update now", btnPrimary, 38, true) }))
+						layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &u.cardNow, -1, "Update now", btnPrimary, 32, true) }))
 					if !a.upd.AfterLeave() {
 						row = append(row, layout.Rigid(spx(8).Layout),
-							layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &u.cardLater, -1, "After I leave", btnSecondary, 38, true) }))
+							layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &u.cardLater, -1, "After I leave", btnSecondary, 32, true) }))
 					}
 				case st.State == update.StateReady:
 					row = append(row, layout.Rigid(spx(8).Layout),
-						layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &u.cardNow, -1, "Restart to update", btnPrimary, 38, true) }))
+						layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &u.cardNow, -1, "Restart to update", btnPrimary, 32, true) }))
 				case st.State == update.StateManual:
 					row = append(row, layout.Rigid(spx(8).Layout),
-						layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &u.cardOpen, -1, "Open page", btnPrimary, 38, true) }))
+						layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &u.cardOpen, -1, "Open page", btnPrimary, 32, true) }))
 				}
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx, row...)
-			}),
-			layout.Rigid(sp(10).Layout),
-			layout.Rigid(func(gtx C) D {
-				return a.sub(gtx, "Only github.com is contacted, with an ordinary web request. Every update is checked against a signature built into this app before it is used.")
 			}),
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)

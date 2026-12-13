@@ -296,7 +296,7 @@ func shareScenarios() []scenario {
 		}
 		a, _ := room(sn)
 		a.cfg.Update(func(s *config.Settings) { s.ShareQuality = config.ShareHigh })
-		a.settings.open, a.settings.tab = true, tabScreen
+		a.settings.open, a.settings.page = true, pageScreen
 		return a
 	}
 	add("30-settings-share-guest", 420, 1900, settingsApp(false))

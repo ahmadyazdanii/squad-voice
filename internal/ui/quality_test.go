@@ -79,22 +79,20 @@ func TestMeterDetailOnlyWhileSettingsOpen(t *testing.T) {
 	if fb.detail {
 		t.Fatal("detail requested with settings closed")
 	}
-	a.settings.open = true
+	a.settings.open, a.settings.page = true, pageMic
 	layoutOnce()
 	if !fb.detail {
 		t.Fatal("detail not requested with settings open")
 	}
-	// Only the pages with live numbers ask: General (data), Audio (mic test)
-	// and Voice (level meter), not Screen, Music, Shortcuts or Hosting.
-	for tab := settingsTab(0); tab < numSettingsTabs; tab++ {
-		a.settings.tab = tab
+	// Only the pages with live numbers ask: Microphone (level meter and mic
+	// test) and Data usage (the table), not the home list or the other pages.
+	for p := settingsPage(0); p < numSettingsPages; p++ {
+		a.settings.page = p
 		layoutOnce()
-		if fb.detail != tab.meterPage() {
-			t.Errorf("tab %v: detail = %v", settingsTabInfo[tab].name, fb.detail)
+		want := p == pageMic || p == pageData
+		if fb.detail != want || p.meterPage() != want {
+			t.Errorf("page %v: detail = %v, meterPage = %v, want %v", settingsPageInfo[p].name, fb.detail, p.meterPage(), want)
 		}
-	}
-	if tabScreen.meterPage() || tabMusic.meterPage() || tabShortcuts.meterPage() || tabHosting.meterPage() || !tabGeneral.meterPage() || !tabVoice.meterPage() {
-		t.Error("meterPage")
 	}
 	a.settings.open = false
 	layoutOnce()

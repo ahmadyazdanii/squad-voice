@@ -145,7 +145,7 @@ func TestPickerShareSoundToggle(t *testing.T) {
 
 // Settings, Screen has the same toggle.
 func TestSettingsShareSoundToggle(t *testing.T) {
-	a := settingsApp(tabScreen, func(s *engine.Snapshot) { *s = shareRoom(false) }, nil)
+	a := settingsApp(pageScreen, func(s *engine.Snapshot) { *s = shareRoom(false) }, nil)
 	f := &frames{w: 420, h: 900}
 	f.frame(a)
 	if !clickToggle(t, a, f, 100, 890, func() bool { return a.cfg.Get().ShareAudio }) {

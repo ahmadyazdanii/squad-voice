@@ -205,6 +205,7 @@ func (a *App) initState() {
 	a.room.list.Axis = layout.Vertical
 	a.room.hostList.Axis = layout.Vertical
 	a.home.list.Axis = layout.Vertical
+	a.settings.search.SingleLine = true
 	a.settings.port.SingleLine = true
 	a.settings.port.Filter = "0123456789"
 	a.settings.port.MaxLen = 5
@@ -264,7 +265,7 @@ func (a *App) Layout(gtx C) D {
 	s := a.cfg.Get()
 	// The fine-grained engine detail is wanted where something live is shown:
 	// the data table, the microphone level and the mic test.
-	meterOn := a.settings.open && a.settings.tab.meterPage()
+	meterOn := a.settings.open && a.settings.page.meterPage()
 	a.be.SetMeterDetail(meterOn)
 	a.shareInput(gtx, snap)
 	a.musicInput(snap)

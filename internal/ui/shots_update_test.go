@@ -47,23 +47,23 @@ func updateScenarios() []scenario {
 	rs := newShotApp(&fakeBackend{snap: engine.Snapshot{Phase: engine.PhaseConnecting, Resuming: "Updating… rejoining"}})
 	add("a2e-resuming-rejoin", 340, 480, rs)
 
-	st := settingsApp(tabGeneral, nil, nil)
+	st := settingsApp(pageGeneral, nil, nil)
 	withUpdate(st, update.Status{State: update.StateIdle, Auto: true, LastResult: "You have the latest version.", LastCheck: time.Now().Add(-12 * time.Minute)})
 	add("a3-settings-updates-idle", 420, 760, st)
 
-	sr := settingsApp(tabGeneral, nil, nil)
+	sr := settingsApp(pageGeneral, nil, nil)
 	withUpdate(sr, ready)
 	add("a3b-settings-updates-ready-room", 420, 760, sr)
 
-	so := settingsApp(tabGeneral, func(s *engine.Snapshot) { *s = engine.Snapshot{} }, nil)
+	so := settingsApp(pageGeneral, func(s *engine.Snapshot) { *s = engine.Snapshot{} }, nil)
 	withUpdate(so, ready)
 	add("a3c-settings-updates-ready-no-room", 420, 760, so)
 
-	sd := settingsApp(tabGeneral, func(s *engine.Snapshot) { *s = engine.Snapshot{} }, nil)
+	sd := settingsApp(pageGeneral, func(s *engine.Snapshot) { *s = engine.Snapshot{} }, nil)
 	withUpdate(sd, update.Status{State: update.StateDisabled, DisabledReason: "This build has no update key, so updates are turned off."})
 	add("a3d-settings-updates-disabled-narrow", 340, 760, sd)
 
-	se := settingsApp(tabGeneral, func(s *engine.Snapshot) { *s = engine.Snapshot{} }, nil)
+	se := settingsApp(pageGeneral, func(s *engine.Snapshot) { *s = engine.Snapshot{} }, nil)
 	withUpdate(se, update.Status{State: update.StateError, Auto: true, LastResult: "Could not check for updates: GitHub answered HTTP 403.", LastCheck: time.Now()})
 	add("a3e-settings-updates-error", 420, 760, se)
 	return out
