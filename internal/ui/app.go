@@ -12,6 +12,7 @@ import (
 
 	"gioui.org/app"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
@@ -264,6 +265,16 @@ func (a *App) currentToast() string {
 
 // Layout draws one frame.
 func (a *App) Layout(gtx C) D {
+	before := a.screenState()
+	defer func() {
+		// A click is handled while its widget is laid out, which can be after
+		// the part of the frame that depends on it (the sheet of a person is
+		// chosen before the roster reads its clicks). Without a new frame the
+		// change would only show on the next unrelated redraw.
+		if a.screenState() != before {
+			gtx.Execute(op.InvalidateCmd{})
+		}
+	}()
 	snap := a.be.Snapshot()
 	s := a.cfg.Get()
 	// The fine-grained engine detail is wanted where something live is shown:
@@ -326,3 +337,24 @@ var _ Backend = (*engine.Engine)(nil)
 func (a *App) applyCfg() { go a.be.ApplyConfig() }
 
 func (a *App) setMicTest(on bool) { go a.be.SetMicTest(on) }
+
+// screenState is what decides which screen, page or overlay a frame shows.
+type screenState struct {
+	settingsOpen bool
+	settingsPage settingsPage
+	shareSheet   sheetKind
+	userSheet    int
+	inviteOpen   bool
+	hostOpen     bool
+}
+
+func (a *App) screenState() screenState {
+	return screenState{
+		settingsOpen: a.settings.open,
+		settingsPage: a.settings.page,
+		shareSheet:   a.share.sheet,
+		userSheet:    a.room.sheet.id,
+		inviteOpen:   a.inviteUI.open,
+		hostOpen:     a.room.hostOpen,
+	}
+}

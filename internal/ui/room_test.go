@@ -434,3 +434,35 @@ func TestOnlyTheFirstRequestHasACard(t *testing.T) {
 		t.Fatalf("the queue: %v", fb.logged())
 	}
 }
+
+// The sheet of a person is chosen before the roster reads its clicks, so the
+// frame that handles the click must ask for the next one at once; before, the
+// sheet showed (and hid) only on the next unrelated redraw.
+func TestUserSheetRedrawsAtOnce(t *testing.T) {
+	a, _ := calmApp(false)
+	f := &frames{w: 420, h: 700}
+	f.frame(a)
+	f.frame(a)
+	if _, ok := f.r.WakeupTime(); ok {
+		t.Fatal("an idle room asks for frames; the test cannot tell")
+	}
+	a.room.userRowOf(3).click.Click()
+	f.frame(a)
+	if !a.userSheetOpen() {
+		t.Fatal("the click did not open the sheet")
+	}
+	if _, ok := f.r.WakeupTime(); !ok {
+		t.Fatal("opening the sheet did not ask for a new frame")
+	}
+	f.frame(a) // the sheet is drawn
+	if _, ok := f.r.WakeupTime(); ok {
+		t.Fatal("an open sheet keeps asking for frames")
+	}
+	f.press(a, key.NameEscape)
+	if a.userSheetOpen() {
+		t.Fatal("Esc did not close the sheet")
+	}
+	if _, ok := f.r.WakeupTime(); !ok {
+		t.Fatal("closing the sheet did not ask for a new frame")
+	}
+}
