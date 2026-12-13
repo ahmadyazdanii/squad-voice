@@ -56,34 +56,71 @@ type fakeBackend struct {
 	audio   engine.ShareAudioView
 	volSet  []int
 	muteSet []bool
+
+	// A log of the host and roster actions the UI asked for.
+	cmu   sync.Mutex
+	calls []string
 }
 
-func (f *fakeBackend) Snapshot() engine.Snapshot                       { return f.snap }
-func (f *fakeBackend) Activity() uint64                                { return 0 }
-func (f *fakeBackend) SetMeterDetail(on bool)                          { f.detail = on }
-func (f *fakeBackend) Changes() <-chan struct{}                        { return nil }
-func (f *fakeBackend) Rooms() []client.Room                            { return f.rooms }
-func (f *fakeBackend) Host() error                                     { return nil }
-func (f *fakeBackend) Join(string) error                               { return nil }
-func (f *fakeBackend) JoinRoom(string) error                           { return nil }
-func (f *fakeBackend) RemoveRoom(string)                               {}
-func (f *fakeBackend) Leave()                                          {}
-func (f *fakeBackend) DismissEnded()                                   {}
-func (f *fakeBackend) SetMuted(bool)                                   {}
-func (f *fakeBackend) SetDeafened(bool)                                {}
-func (f *fakeBackend) SetMicTest(bool)                                 {}
-func (f *fakeBackend) SetUserVolume(uint8, int)                        {}
-func (f *fakeBackend) SetUserMuted(uint8, bool)                        {}
-func (f *fakeBackend) CreateInvite(time.Duration, int) (string, error) { return "SQ1-X", nil }
-func (f *fakeBackend) InviteCode([8]byte) (string, bool)               { return "SQ1-X", true }
-func (f *fakeBackend) RevokeInvite([8]byte)                            {}
-func (f *fakeBackend) SetLocked(bool)                                  {}
-func (f *fakeBackend) Allow(uint32, bool) error                        { return nil }
-func (f *fakeBackend) Deny(uint32) error                               { return nil }
-func (f *fakeBackend) Kick(uint8) error                                { return nil }
-func (f *fakeBackend) SetServerMuted(uint8, bool) error                { return nil }
-func (f *fakeBackend) RemoveMember([32]byte) error                     { return nil }
-func (f *fakeBackend) ApplyConfig()                                    {}
+// rec logs one action.
+func (f *fakeBackend) rec(format string, args ...any) {
+	f.cmu.Lock()
+	f.calls = append(f.calls, fmt.Sprintf(format, args...))
+	f.cmu.Unlock()
+}
+
+// logged returns a copy of the action log.
+func (f *fakeBackend) logged() []string {
+	f.cmu.Lock()
+	defer f.cmu.Unlock()
+	return append([]string(nil), f.calls...)
+}
+
+// did reports whether the action was logged.
+func (f *fakeBackend) did(call string) bool {
+	for _, c := range f.logged() {
+		if c == call {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeBackend) Snapshot() engine.Snapshot     { return f.snap }
+func (f *fakeBackend) Activity() uint64              { return 0 }
+func (f *fakeBackend) SetMeterDetail(on bool)        { f.detail = on }
+func (f *fakeBackend) Changes() <-chan struct{}      { return nil }
+func (f *fakeBackend) Rooms() []client.Room          { return f.rooms }
+func (f *fakeBackend) Host() error                   { return nil }
+func (f *fakeBackend) Join(string) error             { return nil }
+func (f *fakeBackend) JoinRoom(string) error         { return nil }
+func (f *fakeBackend) RemoveRoom(string)             {}
+func (f *fakeBackend) Leave()                        {}
+func (f *fakeBackend) DismissEnded()                 {}
+func (f *fakeBackend) SetMuted(bool)                 {}
+func (f *fakeBackend) SetDeafened(bool)              {}
+func (f *fakeBackend) SetMicTest(bool)               {}
+func (f *fakeBackend) SetUserVolume(id uint8, p int) { f.rec("volume %d %d", id, p) }
+func (f *fakeBackend) SetUserMuted(id uint8, m bool) { f.rec("mute %d %v", id, m) }
+func (f *fakeBackend) CreateInvite(d time.Duration, n int) (string, error) {
+	f.rec("invite %v %d", d, n)
+	return "SQ1-X", nil
+}
+func (f *fakeBackend) InviteCode([8]byte) (string, bool) { return "SQ1-X", true }
+func (f *fakeBackend) RevokeInvite(id [8]byte)           { f.rec("revoke %d", id[0]) }
+func (f *fakeBackend) SetLocked(l bool)                  { f.rec("lock %v", l) }
+func (f *fakeBackend) Allow(id uint32, remember bool) error {
+	f.rec("allow %d remember=%v", id, remember)
+	return nil
+}
+func (f *fakeBackend) Deny(id uint32) error { f.rec("deny %d", id); return nil }
+func (f *fakeBackend) Kick(id uint8) error  { f.rec("kick %d", id); return nil }
+func (f *fakeBackend) SetServerMuted(id uint8, m bool) error {
+	f.rec("smute %d %v", id, m)
+	return nil
+}
+func (f *fakeBackend) RemoveMember(k [32]byte) error { f.rec("forget %d", k[0]); return nil }
+func (f *fakeBackend) ApplyConfig()                  {}
 
 func (f *fakeBackend) ShareSources() ([]engine.ShareSource, error) {
 	f.mu.Lock()
@@ -115,7 +152,7 @@ func (f *fakeBackend) StartShare(id, q string, c bool) error {
 func (f *fakeBackend) StopShare()                        { f.mu.Lock(); f.stopped++; f.mu.Unlock() }
 func (f *fakeBackend) SetSharePaused(bool)               {}
 func (f *fakeBackend) DismissShareEnd()                  {}
-func (f *fakeBackend) StopUserShare(uint8) error         { return nil }
+func (f *fakeBackend) StopUserShare(id uint8) error      { f.rec("stopshare %d", id); return nil }
 func (f *fakeBackend) SetSharePolicy(config.SharePolicy) {}
 func (f *fakeBackend) SetShareUploadLimit(int)           {}
 func (f *fakeBackend) VideoChanges() <-chan struct{}     { return nil }
@@ -288,7 +325,7 @@ func scenarios() []scenario {
 	add("04-room-host-request", 420, 640, a)
 
 	a = newShotApp(quiet0())
-	a.room.tab = 1
+	a.room.hostOpen = true
 	add("05-host-panel", 420, 900, a)
 
 	a = newShotApp(host)
@@ -299,9 +336,9 @@ func scenarios() []scenario {
 	quiet.snap.Host = hostView()
 	quiet.snap.Host.Pending = nil
 	a = newShotApp(quiet)
-	a.room.expanded = 3
+	a.room.sheet.id = 3
 	a.room.users[3] = &userRow{confirm: true, confirmUntil: time.Now().Add(time.Hour)}
-	add("08-user-expanded", 420, 640, a)
+	add("08-user-sheet-kick-confirm", 420, 640, a)
 
 	g := roomSnap()
 	g.Hosting, g.Host, g.Phase = false, nil, engine.PhaseReconnecting
@@ -337,7 +374,8 @@ func scenarios() []scenario {
 	add("10-connecting", 340, 480, newShotApp(&fakeBackend{snap: engine.Snapshot{Phase: engine.PhaseConnecting}}))
 	out = append(out, settingsScenarios()...)
 	out = append(out, shareScenarios()...)
-	return append(out, musicScenarios()...)
+	out = append(out, musicScenarios()...)
+	return append(out, roomScenarios()...)
 }
 
 // TestLayoutAllScreens lays out every screen without a GPU, to catch panics
@@ -579,12 +617,20 @@ func TestDocScreenshots(t *testing.T) {
 	sn.Users[1].Host, sn.Users[0].Host = true, false
 	shotCrop(t, dir, "room", 420, 760, 0, docApp(sn))
 
+	// A person's sheet.
+	us := docRoom(false)
+	us.Users[1].Host, us.Users[0].Host = true, false
+	us.Users[2].VolumePct, us.Users[2].PingMs = 140, 47
+	ua := docApp(us)
+	ua.room.sheet.id = int(us.Users[2].ID)
+	shotCrop(t, dir, "user-sheet", 420, 640, 0, ua)
+
 	// Host panel.
 	hs := docRoom(true)
 	hs.Host = docHostView()
 	hs.Host.Pending = nil
 	ha := newShotApp(&fakeBackend{snap: hs})
-	ha.room.tab = 1
+	ha.room.hostOpen = true
 	shotCrop(t, dir, "host", 420, 900, 0, ha)
 
 	shotCrop(t, dir, "waiting", 420, 640, 0, newShotApp(&fakeBackend{snap: engine.Snapshot{Phase: engine.PhaseWaiting, SafetyCode: "K3QD-8M2V"}}))
@@ -608,12 +654,14 @@ func TestDocScreenshots(t *testing.T) {
 	v.vol.Value = 0.5
 	shotCrop(t, dir, "viewer", 800, 450, 0, v)
 
-	// Music: the room header and the player card.
+	// Music: the strip above the voice bar, with the volume row open.
 	ms := docRoom(false)
 	ms.Music = engine.MusicView{Supported: true, MayPlay: true, CaptureOK: true, Percent: 100}
-	playing(&ms.Music)
+	listening(&ms.Music)
 	docMusic(&ms.Music)
-	shotCrop(t, dir, "music", 420, 640, 256, docApp(ms))
+	ma := docApp(ms)
+	ma.music.strip.expanded = true
+	shotCrop(t, dir, "music", 420, 640, 0, ma)
 
 	// Music picker.
 	mn := docRoom(false)

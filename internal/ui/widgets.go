@@ -25,6 +25,7 @@ const (
 	btnDanger
 	btnGood
 	btnGhost
+	btnDeny // a red tint: refuse, remove
 )
 
 func (k btnKind) colors(hover bool) (bg, fg color.NRGBA) {
@@ -35,6 +36,8 @@ func (k btnKind) colors(hover bool) (bg, fg color.NRGBA) {
 		bg, fg = colBad, rgb(0x1a0a0e)
 	case btnGood:
 		bg, fg = colGood, rgb(0x07140e)
+	case btnDeny:
+		bg, fg = mix(colPanel, colBad, 0.2), colBad
 	case btnGhost:
 		bg, fg = color.NRGBA{}, colSub
 		if hover {
@@ -102,6 +105,25 @@ func (a *App) buttonIcon(gtx C, click *widget.Clickable, ic iconID, txt string, 
 	return click.Layout(gtx, func(gtx C) D {
 		pointer.CursorPointer.Add(gtx.Ops)
 		return content(gtx)
+	})
+}
+
+// compactButton is a text button of equal share in a row of two or three: it
+// fills the width it gets and keeps its text small.
+func (a *App) compactButton(gtx C, click *widget.Clickable, txt string, kind btnKind) D {
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	bg, fg := kind.colors(click.Hovered())
+	return click.Layout(gtx, func(gtx C) D {
+		pointer.CursorPointer.Add(gtx.Ops)
+		m := op.Record(gtx.Ops)
+		dims := layout.Inset{Left: 6, Right: 6}.Layout(gtx, func(gtx C) D {
+			gtx.Constraints.Min.Y = gtx.Dp(38)
+			return layout.Center.Layout(gtx, func(gtx C) D { return a.label(gtx, txt, 13.5, fg, bold, oneLine) })
+		})
+		call := m.Stop()
+		rrect(gtx, dims.Size, gtx.Dp(10), bg)
+		call.Add(gtx.Ops)
+		return dims
 	})
 }
 
@@ -281,23 +303,31 @@ func initial(name string) string {
 	return string(r)
 }
 
-// avatar draws a round initial badge with an optional speaking ring.
+// avatar draws a round initial badge with an optional speaking ring, on the
+// panel color.
 func (a *App) avatar(gtx C, name string, size unit.Dp, speaking bool) D {
+	return a.avatarOn(gtx, name, size, speaking, colPanel)
+}
+
+// avatarOn is avatar on a background of color bg (the ring leaves a gap of it).
+// The disc has the same size with or without the ring, so nothing jumps when
+// someone starts to speak.
+func (a *App) avatarOn(gtx C, name string, size unit.Dp, speaking bool, bg color.NRGBA) D {
 	px := gtx.Dp(size)
-	ring := gtx.Dp(3)
+	ring := gtx.Dp(2)
 	if speaking {
 		circle(gtx, px, colGood)
-		st := op.Offset(image.Pt(ring-1, ring-1)).Push(gtx.Ops)
-		circle(gtx, px-2*(ring-1), colPanel)
+		st := op.Offset(image.Pt(ring, ring)).Push(gtx.Ops)
+		circle(gtx, px-2*ring, bg)
 		st.Pop()
 	}
-	in := px - 2*ring - gtx.Dp(2)
+	in := px - 2*gtx.Dp(3)
 	st := op.Offset(image.Pt((px-in)/2, (px-in)/2)).Push(gtx.Ops)
 	circle(gtx, in, avatarColor(name))
 	gtx2 := gtx
 	gtx2.Constraints = layout.Exact(image.Pt(in, in))
 	layout.Center.Layout(gtx2, func(gtx C) D {
-		return a.label(gtx, initial(name), 15, rgb(0xffffff), bold, oneLine)
+		return a.label(gtx, initial(name), unit.Sp(float32(size)*0.4), rgb(0xffffff), bold, oneLine)
 	})
 	st.Pop()
 	return D{Size: image.Pt(px, px)}
@@ -328,6 +358,38 @@ func (a *App) banner(gtx C, ic iconID, col color.NRGBA, msg string) D {
 			layout.Flexed(1, func(gtx C) D { return a.label(gtx, msg, 13, colText) }),
 		)
 	})
+}
+
+// notice is the compact message of the room list: a tinted line with an icon,
+// the text and, when trailing is not nil, a control at the right (dismiss).
+func (a *App) notice(gtx C, ic iconID, col color.NRGBA, msg string, trailing W) D {
+	return outlined(gtx, mix(colPanel, col, 0.12), mix(colPanel, col, 0.42), 10, 0, func(gtx C) D {
+		return layout.Inset{Left: 11, Right: 6, Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
+			kids := []layout.FlexChild{
+				layout.Rigid(func(gtx C) D { return a.icon(gtx, ic, 18, col) }),
+				layout.Rigid(spx(9).Layout),
+				layout.Flexed(1, func(gtx C) D { return a.label(gtx, msg, 12.5, colText) }),
+			}
+			if trailing == nil {
+				kids = append(kids, layout.Rigid(spx(5).Layout))
+			} else {
+				kids = append(kids, layout.Rigid(spx(4).Layout), layout.Rigid(trailing))
+			}
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, kids...)
+		})
+	})
+}
+
+// textThen lays out a one-line text and then w, which is extra px wide, right
+// behind it. The text gives way (ellipsis) when both do not fit.
+func textThen(gtx C, text, w W, extra int) D {
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			gtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-extra)
+			return text(gtx)
+		}),
+		layout.Rigid(w),
+	)
 }
 
 var _ = f32.Point{}

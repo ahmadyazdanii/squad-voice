@@ -82,9 +82,9 @@ func fade(c color.NRGBA, f float32) color.NRGBA {
 func pillCompact(fullW, budget int) bool { return budget > 0 && fullW > budget }
 
 // shareBudget is what remains of the header's width for the share control once
-// the title keeps titleMin, and the tabs, the gap and the gear take their share.
-func shareBudget(avail, titleMin, tabs, gap, gear int) int {
-	return avail - titleMin - tabs - gap - gear
+// the title keeps titleMin, and the gap and the other icon buttons take theirs.
+func shareBudget(avail, titleMin, gap, icons int) int {
+	return avail - titleMin - gap - icons
 }
 
 // pillWidth is the width of the whole pill (content and padding) at text

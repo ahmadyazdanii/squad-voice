@@ -238,16 +238,9 @@ func (a *App) shareEndBanner(snap engine.Snapshot) W {
 		if a.share.dismiss.Clicked(gtx) {
 			a.be.DismissShareEnd()
 		}
-		col := colWarn
 		return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-			return outlined(gtx, mix(colPanel, col, 0.14), mix(colPanel, col, 0.5), 10, 10, func(gtx C) D {
-				return layout.Flex{Alignment: layout.Start}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return a.icon(gtx, icScreen, 20, col) }),
-					layout.Rigid(spx(10).Layout),
-					layout.Flexed(1, func(gtx C) D { return a.label(gtx, snap.MyShare.EndReason, 13, colText) }),
-					layout.Rigid(spx(6).Layout),
-					layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &a.share.dismiss, icClose, colSub, 28) }),
-				)
+			return a.notice(gtx, icScreen, colWarn, snap.MyShare.EndReason, func(gtx C) D {
+				return a.iconButton(gtx, &a.share.dismiss, icClose, colSub, 28)
 			})
 		})
 	}

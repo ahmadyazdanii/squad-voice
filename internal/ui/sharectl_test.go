@@ -25,7 +25,7 @@ func TestPillCompact(t *testing.T) {
 			t.Errorf("pillCompact(%d,%d)=%v, want %v", c.full, c.budget, got, c.want)
 		}
 	}
-	if b := shareBudget(300, 80, 120, 6, 40); b != 54 {
+	if b := shareBudget(300, 80, 6, 160); b != 54 {
 		t.Errorf("shareBudget=%d, want 54", b)
 	}
 }
@@ -44,6 +44,6 @@ func TestHeaderNarrowHostKeepsTitle(t *testing.T) {
 		t.Fatalf("budget not set: %d", a.share.budget)
 	}
 	if a.share.txt.cur != 0 {
-		t.Errorf("pill should be compact at 340dp with host tabs, txt=%v", a.share.txt.cur)
+		t.Errorf("pill should be compact at 340dp with the host's four buttons, txt=%v", a.share.txt.cur)
 	}
 }

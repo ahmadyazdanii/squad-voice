@@ -138,7 +138,7 @@ type App struct {
 	shown     atomic.Bool
 	pulseMov  atomic.Bool
 	liveAnim  atomic.Bool // the LIVE dot is on screen
-	eqAnim    atomic.Bool // the Music player card's equalizer moves
+	eqAnim    atomic.Bool // the music strip's equalizer moves
 	pulse     pulse
 	lastRect  winRect
 	onChange  func()
@@ -206,7 +206,7 @@ func (a *App) initState() {
 	a.settings.port.SetText(s.PortString())
 	a.settings.pubAddr.SingleLine = true
 	a.settings.pubAddr.SetText(s.PublicAddr)
-	a.room.expanded = -1
+	a.room.sheet.id = -1
 	a.inviteUI.uses = 1
 	a.inviteUI.expiry = 1
 	a.settings.inVol.Value = float32(s.InputVolume / 2)
@@ -263,6 +263,7 @@ func (a *App) Layout(gtx C) D {
 	a.be.SetMeterDetail(meterOn)
 	a.shareInput(gtx, snap)
 	a.musicInput(snap)
+	sheetUser, haveSheet := a.userSheetInput(snap)
 	inRoom := snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting
 	if !inRoom || a.settings.open {
 		a.pulseMov.Store(false)
@@ -271,7 +272,7 @@ func (a *App) Layout(gtx C) D {
 	// header breathes while a share runs (see liveDot).
 	live := inRoom && !a.settings.open && a.share.sheet == sheetNone && snap.MyShare.Active && !snap.MyShare.Paused
 	a.liveAnim.Store(live && !a.minimized.Load())
-	eq := inRoom && !a.settings.open && a.share.sheet == sheetNone && a.room.tab == 0 && snap.Music.Active && snap.Music.Playing
+	eq := inRoom && !a.settings.open && a.share.sheet == sheetNone && !a.userSheetOpen() && snap.Music.Active && snap.Music.Playing
 	a.eqAnim.Store(eq && !a.minimized.Load())
 	a.setAnimating(!a.minimized.Load() && (live || eq ||
 		snap.AudioRunning && (meterOn || (!a.settings.open && inRoom))))
@@ -298,6 +299,10 @@ func (a *App) Layout(gtx C) D {
 		if overlay && !a.settings.open && a.share.sheet != sheetNone {
 			base(gtx.Disabled())
 			return a.layoutShareSheet(gtx, snap, s)
+		}
+		if haveSheet && overlay && !a.settings.open {
+			base(gtx.Disabled())
+			return a.layoutUserSheet(gtx, snap, sheetUser)
 		}
 		a.inviteUI.open = a.inviteUI.open && overlay && !a.settings.open
 		return base(gtx)
