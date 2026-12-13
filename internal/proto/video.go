@@ -47,12 +47,9 @@ const (
 	MinShareSize   = 16
 	MaxShareFPS    = 30
 
-	// VideoC2SHeaderLen and VideoS2CHeaderLen are the sizes of the fixed
-	// part of a video payload; the fragment data follows.
+	// VideoC2SHeaderLen is the size of the fixed part of a plain video payload
+	// (what the sharer builds and the client seals); the fragment data follows.
 	VideoC2SHeaderLen = 15
-	VideoS2CHeaderLen = 16
-	// VideoS2CFlagsOffset is where the flags byte sits in a VideoS2C payload.
-	VideoS2CFlagsOffset = 11
 	// FeedbackHeaderLen is the fixed part of ViewerFeedback and SharerFeedback.
 	FeedbackHeaderLen = 8
 )
@@ -218,25 +215,6 @@ func ParseVideoC2S(p []byte) (h VideoHeader, data []byte, err error) {
 		return VideoHeader{}, nil, err
 	}
 	return h, data, nil
-}
-
-// AppendVideoS2C appends a server-to-client video fragment of sharer.
-func AppendVideoS2C(dst []byte, sharer uint8, h VideoHeader, data []byte) []byte {
-	dst = append(dst, MsgVideoS2C, sharer)
-	dst = appendVideoHeader(dst, h)
-	return append(dst, data...)
-}
-
-// ParseVideoS2C parses a server-to-client video fragment.
-func ParseVideoS2C(p []byte) (sharer uint8, h VideoHeader, data []byte, err error) {
-	if len(p) < VideoS2CHeaderLen+1 || p[0] != MsgVideoS2C {
-		return 0, VideoHeader{}, nil, ErrMalformed
-	}
-	data = p[VideoS2CHeaderLen:]
-	if h, err = parseVideoHeader(p[2:], data); err != nil {
-		return 0, VideoHeader{}, nil, err
-	}
-	return p[1], h, data, nil
 }
 
 // FeedbackKeyframe is the flag bit of both feedback messages that asks for a

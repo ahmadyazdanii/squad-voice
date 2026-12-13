@@ -22,8 +22,6 @@ var (
 type Session struct {
 	ID uint32
 
-	handshakeHash []byte
-
 	sendMu  sync.Mutex
 	send    cipher.AEAD
 	sendCtr uint32
@@ -45,8 +43,8 @@ func newGCM(key [32]byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(b)
 }
 
-func newSession(id uint32, sendKey, recvKey [32]byte, hash []byte) (*Session, error) {
-	s := &Session{ID: id, handshakeHash: append([]byte(nil), hash...)}
+func newSession(id uint32, sendKey, recvKey [32]byte) (*Session, error) {
+	s := &Session{ID: id}
 	var err error
 	if s.send, err = newGCM(sendKey); err != nil {
 		return nil, err
@@ -56,9 +54,6 @@ func newSession(id uint32, sendKey, recvKey [32]byte, hash []byte) (*Session, er
 	}
 	return s, nil
 }
-
-// SafetyCode returns the code to show to the user for this session.
-func (s *Session) SafetyCode() string { return SafetyCode(s.handshakeHash) }
 
 // MaxCounter is the last counter value that may be used; reaching it ends the
 // session.

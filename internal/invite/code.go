@@ -13,22 +13,47 @@ import (
 )
 
 // Prefix starts every invite code.
-const Prefix = "SQ1-"
+const Prefix = "SQ2-"
+
+// OldPrefix starts the invite codes of protocol v1. A v2 app cannot use them;
+// Decode tells them apart from garbage with ErrOldVersion.
+const OldPrefix = "SQ1-"
+
+// ModeLocal is the invite mode of a room hosted on the host's own PC. (Relay
+// mode is added with the relay.)
+const ModeLocal = 0
 
 // MaxCandidates is the largest number of candidate addresses in an invite.
 const MaxCandidates = 8
 
-// maxCodeLen bounds what Decode will look at (67 + 8*19 raw bytes in base32,
+// maxCodeLen bounds what Decode will look at (138 + 8*19 + 2 raw bytes in base32,
 // plus separators the user may have pasted).
+//
+// Raw layout: mode(1) forwarder X25519(32) host Ed25519(32) host device
+// X25519(32) room ID(8) secret(32) count(1) candidates checksum(2).
+const fixedLen = 1 + 32 + 32 + 32 + 8 + 32 + 1
 const maxCodeLen = 1024
 
 // ErrInvalid is returned for any malformed invite code. It deliberately does
 // not say which part was wrong.
 var ErrInvalid = errors.New("invite: invalid code")
 
+// ErrOldVersion is returned for an invite code of protocol v1 (SQ1-).
+var ErrOldVersion = errors.New("invite: from an older version of SquadVoice")
+
 // Invite is the decoded content of an invite code.
 type Invite struct {
-	HostKey    [32]byte
+	Mode byte
+	// HostKey is the X25519 key of the forwarder the member connects to (its
+	// Noise static key and the key mac1 is made with).
+	HostKey [32]byte
+	// HostSign is the Ed25519 key of the room authority, pinned by the member.
+	HostSign [32]byte
+	// HostDevice is the X25519 key of the host's device, the responder of the
+	// member's pairwise channel to the host.
+	HostDevice [32]byte
+	// Room is the room ID the host chose.
+	Room       [8]byte
 	Secret     [32]byte
 	Candidates []netip.AddrPort
 }
@@ -57,8 +82,15 @@ func (i *Invite) Encode() (string, error) {
 	if len(i.Candidates) == 0 || len(i.Candidates) > MaxCandidates {
 		return "", ErrInvalid
 	}
-	raw := make([]byte, 0, 67+MaxCandidates*19)
+	if i.Mode != ModeLocal || i.HostSign == ([32]byte{}) || i.HostDevice == ([32]byte{}) {
+		return "", ErrInvalid
+	}
+	raw := make([]byte, 0, fixedLen+MaxCandidates*19+2)
+	raw = append(raw, i.Mode)
 	raw = append(raw, i.HostKey[:]...)
+	raw = append(raw, i.HostSign[:]...)
+	raw = append(raw, i.HostDevice[:]...)
+	raw = append(raw, i.Room[:]...)
 	raw = append(raw, i.Secret[:]...)
 	raw = append(raw, byte(len(i.Candidates)))
 	for _, c := range i.Candidates {
@@ -93,6 +125,9 @@ func Decode(s string) (*Invite, error) {
 		return nil, ErrInvalid
 	}
 	s = strings.TrimSpace(s)
+	if len(s) >= len(OldPrefix) && strings.EqualFold(s[:len(OldPrefix)], OldPrefix) {
+		return nil, ErrOldVersion
+	}
 	if len(s) < len(Prefix) || !strings.EqualFold(s[:len(Prefix)], Prefix) {
 		return nil, ErrInvalid
 	}
@@ -107,7 +142,7 @@ func Decode(s string) (*Invite, error) {
 		b.WriteRune(r)
 	}
 	raw, err := proto.DecodeBase32(b.String())
-	if err != nil || len(raw) < 67+7 {
+	if err != nil || len(raw) < fixedLen+7+2 {
 		return nil, ErrInvalid
 	}
 	body, sum := raw[:len(raw)-2], raw[len(raw)-2:]
@@ -115,14 +150,23 @@ func Decode(s string) (*Invite, error) {
 	if subtle.ConstantTimeCompare(want[:], sum) != 1 {
 		return nil, ErrInvalid
 	}
-	inv := &Invite{}
-	copy(inv.HostKey[:], body[:32])
-	copy(inv.Secret[:], body[32:64])
-	n := int(body[64])
+	inv := &Invite{Mode: body[0]}
+	if inv.Mode != ModeLocal {
+		return nil, ErrInvalid
+	}
+	copy(inv.HostKey[:], body[1:33])
+	copy(inv.HostSign[:], body[33:65])
+	copy(inv.HostDevice[:], body[65:97])
+	copy(inv.Room[:], body[97:105])
+	copy(inv.Secret[:], body[105:137])
+	if inv.HostKey == ([32]byte{}) || inv.HostSign == ([32]byte{}) || inv.HostDevice == ([32]byte{}) {
+		return nil, ErrInvalid
+	}
+	n := int(body[137])
 	if n < 1 || n > MaxCandidates {
 		return nil, ErrInvalid
 	}
-	rest := body[65:]
+	rest := body[138:]
 	for k := 0; k < n; k++ {
 		if len(rest) < 1 {
 			return nil, ErrInvalid

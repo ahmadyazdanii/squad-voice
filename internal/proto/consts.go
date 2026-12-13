@@ -13,7 +13,13 @@ import (
 const (
 	TypeInit     = 0x01
 	TypeResponse = 0x02
-	TypeData     = 0x10
+	// TypeUpdateRequired is the whole answer a v2 host gives to an Init of
+	// another protocol version whose mac1 is valid: type, the host's version,
+	// and the first 8 bytes of the Init's ephemeral key (so only the sender of
+	// that Init can recognise it). It is smaller than the Init, so it cannot
+	// amplify traffic.
+	TypeUpdateRequired = 0x03
+	TypeData           = 0x10
 )
 
 // Payload types (first byte of a decrypted Data payload).
@@ -53,6 +59,11 @@ const (
 
 	// Host restart for an update (added after v1.3.0; older clients ignore it).
 	MsgHostRestarting = 0x19 // server -> client: the host restarts and the room comes back
+
+	// Pairwise channels between members (protocol v2). The forwarder only
+	// routes them and never parses the opaque part.
+	MsgPairC2S = 0x1A // client -> server: opaque message for another member
+	MsgPairS2C = 0x1B // server -> client: the same, with the sender's user ID
 )
 
 // Handshake modes in the Init payload.
@@ -76,6 +87,10 @@ const (
 	ByeKicked     = 1
 	ByeHostClosed = 2
 	ByeDenied     = 3
+	// ByeRestart is a leave for an update restart: the user comes back within
+	// the reconnect window, so an "allow once" admission is kept (ByeLeave
+	// ends it).
+	ByeRestart = 4
 )
 
 // Roster entry flags.
@@ -100,7 +115,17 @@ const (
 	InitLen        = 164
 	ResponseLen    = 62
 	InitPayloadLen = 50
-	Version        = 1
+	// Version is the protocol version: the second byte of every Init and the
+	// Noise prologue. Version 2 is the end-to-end encrypted protocol.
+	Version = 2
+	// SealedOverhead is what sealing adds to a content payload (key ID 1,
+	// counter 6, AEAD tag 16). It equals e2e.SealedOverhead; the client tests
+	// check that.
+	SealedOverhead = 23
+	// MaxPairOpaque is the largest opaque pairwise message in one datagram.
+	MaxPairOpaque = MaxPlaintext - 2
+	// UpdateRequiredLen is the size of the update-required datagram.
+	UpdateRequiredLen = 10
 )
 
 // ErrMalformed is returned by parsers for input that is too short or
@@ -144,14 +169,4 @@ func Fingerprint(pub [32]byte) string {
 	h.Write(pub[:])
 	s := EncodeBase32(h.Sum(nil)[:10])
 	return s[0:4] + "-" + s[4:8] + "-" + s[8:12] + "-" + s[12:16]
-}
-
-// SafetyCode derives the XXXX-XXXX code both sides display after a
-// handshake, from the Noise handshake hash.
-func SafetyCode(handshakeHash []byte) string {
-	h := sha256.New()
-	h.Write([]byte("squadvoice sas"))
-	h.Write(handshakeHash)
-	s := EncodeBase32(h.Sum(nil)[:5])
-	return s[:4] + "-" + s[4:]
 }

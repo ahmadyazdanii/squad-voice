@@ -1,8 +1,10 @@
 package members
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -106,4 +108,48 @@ func TestHasDoesNotWaitForDiskWrite(t *testing.T) {
 	}
 	close(release)
 	<-added
+}
+
+func TestV1FileLoadsAndSigningKeyIsKept(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "members.json")
+	// a file written by protocol v1: no signing key
+	v1 := `{"version":1,"members":[{"key":"` + strings.Repeat("ab", 32) + `","name":"Old","added":"2026-01-01T00:00:00Z"}]}`
+	if err := os.WriteFile(p, []byte(v1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var k [32]byte
+	for i := range k {
+		k[i] = 0xab
+	}
+	m, ok := s.Get(k)
+	if !ok || m.Name != "Old" || len(m.Sign) != 0 {
+		t.Fatalf("%+v %v", m, ok)
+	}
+	sign := bytes.Repeat([]byte{7}, 32)
+	if err := s.AddIdentity(k, "Old", sign, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// a plain Add keeps the signing key
+	if err := s.Add(k, "Renamed", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s2.Get(k); m.Name != "Renamed" || !bytes.Equal(m.Sign, sign) {
+		t.Fatalf("%+v", m)
+	}
+	if err := s2.AddIdentity(k, "x", []byte{1}, time.Now()); err == nil {
+		t.Fatal("short signing key accepted")
+	}
+	bad := `{"version":1,"members":[{"key":"` + strings.Repeat("ab", 32) + `","name":"x","added":"2026-01-01T00:00:00Z","sign":"zz"}]}`
+	os.WriteFile(p, []byte(bad), 0o600)
+	if _, err := Open(p); err == nil {
+		t.Fatal("bad signing key accepted")
+	}
 }

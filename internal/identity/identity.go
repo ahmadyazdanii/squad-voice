@@ -36,9 +36,9 @@ func (d Device) SignPublic() ed25519.PublicKey {
 	return d.Sign.Public().(ed25519.PublicKey)
 }
 
-// errUpgrade marks a failure to rewrite an SQID1 file as SQID2. The old file is
+// ErrUpgradeFailed marks a failure to rewrite an SQID1 file as SQID2. The old file is
 // still intact and the returned Device is valid for this run.
-var errUpgrade = errors.New("identity: upgrade to SQID2 failed")
+var ErrUpgradeFailed = errors.New("identity: upgrade to SQID2 failed")
 
 // LoadOrCreate loads the X25519 identity at path, or creates and stores a new
 // one if the file does not exist. created reports whether a new key was made.
@@ -48,7 +48,7 @@ var errUpgrade = errors.New("identity: upgrade to SQID2 failed")
 // upgrade is retried on the next load.
 func LoadOrCreate(path string) (kp proto.Keypair, created bool, err error) {
 	d, created, err := loadOrCreateDevice(path)
-	if err != nil && !errors.Is(err, errUpgrade) {
+	if err != nil && !errors.Is(err, ErrUpgradeFailed) {
 		return proto.Keypair{}, false, err
 	}
 	kp = d.X25519
@@ -76,7 +76,7 @@ func loadOrCreateDevice(path string) (dev Device, created bool, err error) {
 		}
 		if upgrade {
 			if err := write(path, dev); err != nil {
-				return dev, false, fmt.Errorf("%w: %v", errUpgrade, err)
+				return dev, false, fmt.Errorf("%w: %v", ErrUpgradeFailed, err)
 			}
 		}
 		return dev, false, nil

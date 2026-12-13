@@ -27,7 +27,7 @@ type pair struct {
 func handshake(t testing.TB, psk [32]byte, clientPSK [32]byte) (*pair, error) {
 	host, cli := mustKP(t), mustKP(t)
 	in, err := NewInitiator(cli, host.Public, clientPSK, InitPayload{
-		TimestampMs: 1234, Mode: ModeInvite, InviteID: [8]byte{1, 2, 3}, Name: "Alice",
+		TimestampMs: 1234, Mode: ModeInvite, InviteID: [8]byte{1, 2, 3},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func handshake(t testing.TB, psk [32]byte, clientPSK [32]byte) (*pair, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.ClientStatic != cli.Public || r.Payload.Name != "Alice" || r.Payload.TimestampMs != 1234 ||
+	if r.ClientStatic != cli.Public || r.Payload.TimestampMs != 1234 ||
 		r.Payload.Mode != ModeInvite || r.Payload.InviteID != [8]byte{1, 2, 3} {
 		t.Fatalf("payload mismatch %+v", r.Payload)
 	}
@@ -71,9 +71,6 @@ func TestHandshakeRoundTrip(t *testing.T) {
 	}
 	if p.uid != 7 || p.client.ID != 0xA1B2C3D4 || p.server.ID != p.client.ID {
 		t.Fatal("ids")
-	}
-	if p.client.SafetyCode() != p.server.SafetyCode() || len(p.client.SafetyCode()) != 9 {
-		t.Fatalf("sas %q %q", p.client.SafetyCode(), p.server.SafetyCode())
 	}
 	// both directions
 	msg := []byte("hello")
@@ -117,7 +114,7 @@ func TestWrongPSKFails(t *testing.T) {
 
 func TestWrongHostKeyFails(t *testing.T) {
 	host, other, cli := mustKP(t), mustKP(t), mustKP(t)
-	in, _ := NewInitiator(cli, other.Public, [32]byte{}, InitPayload{Mode: ModeMember, Name: "x"})
+	in, _ := NewInitiator(cli, other.Public, [32]byte{}, InitPayload{Mode: ModeMember})
 	k := MAC1Key(host.Public)
 	if CheckInitMAC1(&k, in.Datagram()) {
 		t.Fatal("mac1 valid under other host key")
@@ -134,7 +131,7 @@ func TestWrongHostKeyFails(t *testing.T) {
 
 func TestInitTamper(t *testing.T) {
 	host, cli := mustKP(t), mustKP(t)
-	in, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember, Name: "x"})
+	in, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember})
 	k := MAC1Key(host.Public)
 	for i := 0; i < InitLen; i++ {
 		d := append([]byte(nil), in.Datagram()...)
@@ -160,7 +157,7 @@ func TestInitTamper(t *testing.T) {
 
 func TestResponseTamper(t *testing.T) {
 	host, cli := mustKP(t), mustKP(t)
-	in, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember, Name: "x"})
+	in, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember})
 	r, _ := NewResponder(host, in.Datagram())
 	resp, _, _ := r.Respond([32]byte{}, 1, 1)
 	for i := range resp {
@@ -184,18 +181,15 @@ func TestInitPayloadValidation(t *testing.T) {
 	if _, err := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: 5}); err == nil {
 		t.Fatal("bad mode")
 	}
-	if _, err := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: 0, Name: strings.Repeat("a", 33)}); err == nil {
-		t.Fatal("long name")
-	}
 	for _, b := range [][]byte{nil, make([]byte, 49), make([]byte, 51)} {
 		if _, err := parseInitPayload(b); err == nil {
 			t.Fatal("bad payload length")
 		}
 	}
 	b := make([]byte, 50)
-	b[17] = 33
+	b[8], b[17] = 0, 1 // the name area of protocol v1 must be zero
 	if _, err := parseInitPayload(b); err == nil {
-		t.Fatal("bad name length")
+		t.Fatal("name accepted")
 	}
 }
 
@@ -384,15 +378,20 @@ func TestMAC1KeyGolden(t *testing.T) {
 }
 
 func TestMessagesRoundTrip(t *testing.T) {
-	v := AppendVoiceC2S(nil, 0xBEEF, 1, bytes.Repeat([]byte{7}, 100))
-	seq, fl, op, err := ParseVoiceC2S(v)
-	if err != nil || seq != 0xBEEF || fl != 1 || len(op) != 100 {
+	v := AppendVoiceC2S(nil, Voice{Epoch: 5, Seq: 0xBEEF, Flags: 1, Sealed: bytes.Repeat([]byte{7}, SealedOverhead+100)})
+	gv, err := ParseVoiceC2S(v)
+	if err != nil || gv.Epoch != 5 || gv.Seq != 0xBEEF || gv.Flags != 1 || len(gv.Sealed) != SealedOverhead+100 {
 		t.Fatal(err)
 	}
-	s := AppendVoiceS2C(nil, 9, 0x0102, 0, []byte{1, 2})
-	u, seq, fl, op, err := ParseVoiceS2C(s)
-	if err != nil || u != 9 || seq != 0x0102 || fl != 0 || !bytes.Equal(op, []byte{1, 2}) {
+	s := AppendVoiceS2C(nil, 9, Voice{Epoch: 6, Seq: 0x0102, Sealed: bytes.Repeat([]byte{1}, SealedOverhead+2)})
+	u, gv, err := ParseVoiceS2C(s)
+	if err != nil || u != 9 || gv.Epoch != 6 || gv.Seq != 0x0102 || gv.Flags != 0 || len(gv.Sealed) != SealedOverhead+2 {
 		t.Fatal(err)
+	}
+	for _, n := range []int{0, SealedOverhead, SealedOverhead + MaxOpus + 1} {
+		if _, err := ParseVoiceC2S(AppendVoiceC2S(nil, Voice{Sealed: make([]byte, n)})); err == nil {
+			t.Fatalf("sealed length %d accepted", n)
+		}
 	}
 	pg := AppendPing(nil, Ping{TimestampMs: 1 << 40, State: 3, RTTMs: 999, LossPercent: 12})
 	if len(pg) != 13 {
@@ -405,20 +404,20 @@ func TestMessagesRoundTrip(t *testing.T) {
 	if ts, err := ParsePong(AppendPong(nil, 77)); err != nil || ts != 77 {
 		t.Fatal(err)
 	}
-	if st, err := ParseStatus(AppendStatus(nil, StatusLocked)); err != nil || st != 4 {
+	if st, h, err := ParseStatus(AppendStatus(nil, StatusLocked, 7)); err != nil || st != 4 || h != 7 {
 		t.Fatal(err)
 	}
 	if r, err := ParseBye(AppendBye(nil, ByeKicked)); err != nil || r != 1 {
 		t.Fatal(err)
 	}
-	us := []RosterEntry{{1, FlagHost, 20, 1, "Alice"}, {2, FlagMuted | FlagServerMuted, 300, 5, "Bøb"}}
+	us := []RosterEntry{{1, FlagHost, 20, 1, ""}, {2, FlagMuted | FlagServerMuted, 300, 5, ""}}
 	rb := AppendRoster(nil, 42, us)
 	rev, got, err := ParseRoster(rb, nil)
 	if err != nil || rev != 42 || len(got) != 2 || got[0] != us[0] || got[1] != us[1] {
 		t.Fatal(err, got)
 	}
-	// golden: header 6 + (6+5) + (6+4)
-	if len(rb) != 6+11+10 {
+	// golden: header 6 + 5 per user, and no names
+	if len(rb) != 6+5+5 {
 		t.Fatal(len(rb))
 	}
 	for i := range rb {
@@ -429,7 +428,7 @@ func TestMessagesRoundTrip(t *testing.T) {
 	if _, _, err := ParseRoster(append(rb, 0), nil); err == nil {
 		t.Fatal("trailing byte accepted")
 	}
-	if _, _, _, err := ParseVoiceC2S([]byte{1, 0, 0}); err == nil {
+	if _, err := ParseVoiceC2S([]byte{1, 0, 0}); err == nil {
 		t.Fatal()
 	}
 	if _, err := ParsePing(pg[:12]); err == nil {
@@ -439,21 +438,22 @@ func TestMessagesRoundTrip(t *testing.T) {
 
 func TestVoicePathNoAlloc(t *testing.T) {
 	p, _ := handshake(t, [32]byte{}, [32]byte{})
-	opus := make([]byte, 100)
+	opus := make([]byte, SealedOverhead+100)
 	buf := make([]byte, 0, MaxDatagram)
 	pl := make([]byte, 0, 256)
 	n := testing.AllocsPerRun(200, func() {
-		pl = AppendVoiceS2C(pl[:0], 1, 2, 0, opus)
+		pl = AppendVoiceS2C(pl[:0], 1, Voice{Seq: 2, Sealed: opus})
 		buf, _ = p.client.AppendData(buf[:0], pl)
 	})
 	if n != 0 {
 		t.Fatalf("seal allocates %v", n)
 	}
-	// 100 byte opus: c2s datagram is 29+N
-	if d, _ := p.client.AppendData(nil, AppendVoiceC2S(nil, 1, 0, opus)); len(d) != 129 {
+	// 100 byte opus: the c2s datagram is 29+N in protocol v1 (129) and 27 bytes
+	// more in v2 (epoch 4, seal 23)
+	if d, _ := p.client.AppendData(nil, AppendVoiceC2S(nil, Voice{Sealed: opus})); len(d) != 129+27 {
 		t.Fatal(len(d))
 	}
-	if d, _ := p.client.AppendData(nil, AppendVoiceS2C(nil, 1, 1, 0, opus)); len(d) != 130 {
+	if d, _ := p.client.AppendData(nil, AppendVoiceS2C(nil, 1, Voice{Seq: 1, Sealed: opus})); len(d) != 130+27 {
 		t.Fatal(len(d))
 	}
 	ds := make([][]byte, 300)
@@ -502,11 +502,7 @@ func TestBase32(t *testing.T) {
 	}
 }
 
-func TestSafetyCodeAndFingerprint(t *testing.T) {
-	c := SafetyCode([]byte("hash"))
-	if len(c) != 9 || c[4] != '-' || SafetyCode([]byte("hash")) != c || SafetyCode([]byte("hash2")) == c {
-		t.Fatal(c)
-	}
+func TestFingerprint(t *testing.T) {
 	var k [32]byte
 	if f := Fingerprint(k); len(f) != 19 {
 		t.Fatal(f)
@@ -555,6 +551,66 @@ func TestHostRestarting(t *testing.T) {
 	for _, bad := range [][]byte{nil, {MsgHostRestarting}, append(b, 0), {MsgBye, 0, 20}} {
 		if _, err := ParseHostRestarting(bad); err == nil {
 			t.Errorf("%x accepted", bad)
+		}
+	}
+}
+
+func TestOtherVersionInitGetsUpdateRequired(t *testing.T) {
+	host, cli := mustKP(t), mustKP(t)
+	k := MAC1Key(host.Public)
+	in, err := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := append([]byte(nil), in.Datagram()...)
+	if CheckOtherVersionInit(&k, d) || !CheckInitMAC1(&k, d) {
+		t.Fatal("a current Init is not another version")
+	}
+	// An Init of protocol v1: the same bytes with version 1 and a valid mac1.
+	d[1] = 1
+	mac := computeMAC1(&k, d[:InitLen-16])
+	copy(d[InitLen-16:], mac[:])
+	if CheckInitMAC1(&k, d) || !CheckOtherVersionInit(&k, d) {
+		t.Fatal("v1 Init not recognised")
+	}
+	reply := AppendUpdateRequired(nil, d)
+	if len(reply) != UpdateRequiredLen || len(reply) >= len(d) {
+		t.Fatalf("reply %d bytes", len(reply))
+	}
+	if v, err := ParseUpdateRequired(reply); err != nil || v != Version {
+		t.Fatal(v, err)
+	}
+	if !in.IsUpdateRequired(reply) {
+		t.Fatal("initiator does not recognise its answer")
+	}
+	other, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember})
+	if other.IsUpdateRequired(reply) {
+		t.Fatal("answer to another Init accepted")
+	}
+	// a bad mac1 gets no answer
+	d[5] ^= 1
+	if CheckOtherVersionInit(&k, d) {
+		t.Fatal("bad mac1")
+	}
+	// the Noise prologue differs between versions
+	if string(prologue) != "squadvoice/2" {
+		t.Fatal(string(prologue))
+	}
+}
+
+func TestPairMessages(t *testing.T) {
+	op := bytes.Repeat([]byte{9}, MaxPairOpaque)
+	to, got, err := ParsePairC2S(AppendPairC2S(nil, 3, op))
+	if err != nil || to != 3 || !bytes.Equal(got, op) {
+		t.Fatal(err)
+	}
+	from, got, err := ParsePairS2C(AppendPairS2C(nil, 4, op))
+	if err != nil || from != 4 || !bytes.Equal(got, op) || len(AppendPairS2C(nil, 4, op)) != MaxPlaintext {
+		t.Fatal(err)
+	}
+	for _, b := range [][]byte{nil, {MsgPairC2S}, {MsgPairC2S, 1}, AppendPairC2S(nil, 1, make([]byte, MaxPairOpaque+1)), AppendPairS2C(nil, 1, []byte{1})} {
+		if _, _, err := ParsePairC2S(b); err == nil {
+			t.Fatalf("accepted % x", b[:min(len(b), 4)])
 		}
 	}
 }

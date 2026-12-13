@@ -6,11 +6,14 @@ import (
 )
 
 func FuzzParsers(f *testing.F) {
-	f.Add(AppendVoiceC2S(nil, 1, 1, []byte{1, 2, 3}))
-	f.Add(AppendVoiceS2C(nil, 1, 1, 1, []byte{1, 2, 3}))
+	f.Add(AppendVoiceC2S(nil, Voice{Epoch: 3, Seq: 1, Flags: 1, Sealed: make([]byte, SealedOverhead+3)}))
+	f.Add(AppendVoiceS2C(nil, 1, Voice{Epoch: 3, Seq: 1, Flags: 1, Sealed: make([]byte, SealedOverhead+3)}))
+	f.Add(AppendPairC2S(nil, 2, []byte{1, 2, 3}))
+	f.Add(AppendPairS2C(nil, 2, []byte{1, 2, 3}))
+	f.Add(AppendUpdateRequired(nil, make([]byte, InitLen)))
 	f.Add(AppendPing(nil, Ping{TimestampMs: 5}))
 	f.Add(AppendPong(nil, 5))
-	f.Add(AppendStatus(nil, 1))
+	f.Add(AppendStatus(nil, 1, 2))
 	f.Add(AppendBye(nil, 1))
 	f.Add(AppendLinkStats(nil, LinkStats{LossPercent: 3, JitterMs: 9}))
 	f.Add(AppendRoster(nil, 3, []RosterEntry{{1, 2, 3, 4, "x"}, {2, 0, 0, 0, "yy"}}))
@@ -18,24 +21,23 @@ func FuzzParsers(f *testing.F) {
 	f.Add(AppendShareState(nil, ShareState{Flags: 1, Stream: 2, Width: 1280, Height: 720, FPS: 30}))
 	f.Add(AppendWatch(nil, Watch{Sharer: 2, On: true}))
 	f.Add(AppendVideoC2S(nil, VideoHeader{Seq: 1, Frag: 1, Frags: 2}, []byte{1, 2}))
-	f.Add(AppendVideoS2C(nil, 3, VideoHeader{Seq: 1, Frag: 1, Frags: 2}, []byte{1, 2}))
+	f.Add(AppendVideoWireC2S(nil, VideoWire{KeyEpoch: 1, Stream: 2, Seq: 3, Sealed: make([]byte, minVideoSealed)}))
+	f.Add(AppendVideoWireS2C(nil, 3, VideoWire{KeyEpoch: 1, Stream: 2, Seq: 3, Retransmit: true, Sealed: make([]byte, minVideoSealed)}))
 	f.Add(AppendViewerFeedback(nil, ViewerFeedback{Sharer: 1, Nacks: []uint16{4, 5}}))
 	f.Add(AppendSharerFeedback(nil, SharerFeedback{Viewers: 1, Nacks: []uint16{4, 5}}))
-	f.Add(AppendShareAudioC2S(nil, ShareAudioHeader{Stream: 1, Seq: 2, TS: 3, Flags: 1}, []byte{1, 2, 3}))
-	f.Add(AppendShareAudioS2C(nil, 3, ShareAudioHeader{Stream: 1, Seq: 2, TS: 3}, []byte{1, 2, 3}))
-	f.Add(AppendMusicAudioC2S(nil, MusicAudioHeader{Epoch: 1, Seq: 2, TS: 3}, []byte{1, 2, 3}))
-	f.Add(AppendMusicAudioS2C(nil, 3, MusicAudioHeader{Epoch: 1, Seq: 2}, []byte{1, 2, 3}))
-	f.Add(AppendMusicAudioC2S(nil, MusicAudioHeader{Epoch: 1, Seq: 2}, make([]byte, MaxMusicAudio)))
-	f.Add(AppendMusicAudioS2C(nil, 3, MusicAudioHeader{Epoch: 1, Seq: 2}, make([]byte, MaxMusicAudio)))
-	f.Add(AppendMusicAudioS2C(nil, 3, MusicAudioHeader{Epoch: 1, Seq: 2}, make([]byte, MaxMusicAudio+1)))
+	f.Add(AppendShareAudioWireC2S(nil, ShareAudioWire{KeyEpoch: 1, Stream: 2, Sealed: make([]byte, minShareAudioSealed)}))
+	f.Add(AppendShareAudioWireS2C(nil, 3, ShareAudioWire{KeyEpoch: 1, Stream: 2, Sealed: make([]byte, minShareAudioSealed)}))
+	f.Add(AppendMusicAudioWireC2S(nil, MusicAudioWire{KeyEpoch: 1, Epoch: 1, Seq: 2, Sealed: make([]byte, minMusicAudioSealed)}))
+	f.Add(AppendMusicAudioWireS2C(nil, 3, MusicAudioWire{KeyEpoch: 1, Epoch: 1, Seq: 2, Sealed: make([]byte, maxMusicAudioSealed)}))
 	f.Add(AppendMusicNack(nil, MusicNack{Epoch: 1, Seqs: []uint16{1, 2}}))
-	f.Add(AppendMusicState(nil, MusicState{Flags: 1, App: "x"}))
-	f.Add(AppendMusicInfo(nil, MusicInfo{Flags: 1, App: "x"}))
-	f.Add(AppendMusicMeta(nil, MusicMeta{Kind: MetaText, Title: "t", Artist: "a", ArtChunks: 1, ArtLen: 5}))
+	f.Add(AppendMusicStateWire(nil, MusicStateWire{Flags: 1, KeyEpoch: 4, Sealed: make([]byte, SealedOverhead+1)}))
+	f.Add(AppendMusicInfoWire(nil, MusicInfoWire{Flags: 1, KeyEpoch: 4, Sealed: make([]byte, SealedOverhead+1)}))
+	f.Add(AppendMusicMetaWireC2S(nil, MusicMetaWire{KeyEpoch: 4, Kind: MetaText, ArtChunks: 1, Sealed: make([]byte, SealedOverhead+8)}))
+	f.Add(AppendMusicMetaWireS2C(nil, 2, MusicMetaWire{KeyEpoch: 4, Kind: MetaArt, ArtChunks: 2, ArtIdx: 1, Sealed: make([]byte, SealedOverhead+8)}))
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, b []byte) {
-		ParseVoiceC2S(b)
-		ParseVoiceS2C(b)
+		fuzzVoice(t, b)
+		fuzzPair(t, b)
 		ParsePing(b)
 		ParsePong(b)
 		ParseStatus(b)
@@ -120,7 +122,7 @@ func FuzzReplayWindow(f *testing.F) {
 // FuzzHandshakeInputs feeds arbitrary bytes to every handshake entry point.
 func FuzzHandshakeInputs(f *testing.F) {
 	host, cli := mustKP(f), mustKP(f)
-	in, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember, Name: "x"})
+	in, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember})
 	r, _ := NewResponder(host, in.Datagram())
 	resp, sess, _ := r.Respond([32]byte{}, 9, 1)
 	dg, _ := sess.AppendData(nil, []byte("hello"))
@@ -129,9 +131,9 @@ func FuzzHandshakeInputs(f *testing.F) {
 		if r, err := NewResponder(host, initB); err == nil {
 			r.Respond([32]byte{}, 1, 1)
 		}
-		in2, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember, Name: "x"})
+		in2, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember})
 		in2.Finish(respB)
-		in3, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember, Name: "x"})
+		in3, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember})
 		r3, _ := NewResponder(host, in3.Datagram())
 		_, s3, _ := r3.Respond([32]byte{}, 9, 1)
 		s3.Open(nil, dataB)
@@ -150,14 +152,13 @@ func fuzzVideo(t *testing.T, b []byte) {
 			t.Fatal("video c2s round trip")
 		}
 	}
-	if u, h, data, err := ParseVideoS2C(b); err == nil {
-		if h.Frag >= h.Frags || len(data) == 0 || len(data) > MaxVideoChunk {
-			t.Fatalf("video s2c out of bounds: %+v %d", h, len(data))
-		}
-		if !bytes.Equal(AppendVideoS2C(nil, u, h, data), b) {
-			t.Fatal("video s2c round trip")
-		}
+	if w, err := ParseVideoWireC2S(b); err == nil && !bytes.Equal(AppendVideoWireC2S(nil, w), b) {
+		t.Fatal("video wire c2s round trip")
 	}
+	if u, w, err := ParseVideoWireS2C(b); err == nil && !bytes.Equal(AppendVideoWireS2C(nil, u, w), b) {
+		t.Fatal("video wire s2c round trip")
+	}
+	ParseVideoInner(VideoWire{}, b)
 	if f, err := ParseViewerFeedback(b, nil); err == nil {
 		if len(f.Nacks) > MaxNacks || !bytes.Equal(AppendViewerFeedback(nil, f), b) {
 			t.Fatal("viewer feedback round trip")
@@ -168,4 +169,30 @@ func fuzzVideo(t *testing.T, b []byte) {
 			t.Fatal("sharer feedback round trip")
 		}
 	}
+}
+
+func fuzzVoice(t *testing.T, b []byte) {
+	if v, err := ParseVoiceC2S(b); err == nil {
+		if len(v.Sealed) <= SealedOverhead || len(v.Sealed) > SealedOverhead+MaxOpus || !bytes.Equal(AppendVoiceC2S(nil, v), b) {
+			t.Fatalf("voice c2s round trip: %+v", v)
+		}
+	}
+	if u, v, err := ParseVoiceS2C(b); err == nil && !bytes.Equal(AppendVoiceS2C(nil, u, v), b) {
+		t.Fatalf("voice s2c round trip: %+v", v)
+	}
+}
+
+func fuzzPair(t *testing.T, b []byte) {
+	if to, op, err := ParsePairC2S(b); err == nil && (len(op) == 0 || len(op) > MaxPairOpaque || !bytes.Equal(AppendPairC2S(nil, to, op), b)) {
+		t.Fatal("pair c2s round trip")
+	}
+	if from, op, err := ParsePairS2C(b); err == nil && (len(op) == 0 || len(op) > MaxPairOpaque || !bytes.Equal(AppendPairS2C(nil, from, op), b)) {
+		t.Fatal("pair s2c round trip")
+	}
+	if st, h, err := ParseStatus(b); err == nil && !bytes.Equal(AppendStatus(nil, st, h), b) {
+		t.Fatal("status round trip")
+	}
+	ParseUpdateRequired(b)
+	k := MAC1Key([32]byte{1})
+	CheckOtherVersionInit(&k, b)
 }

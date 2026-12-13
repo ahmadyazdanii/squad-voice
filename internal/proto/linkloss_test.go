@@ -229,9 +229,13 @@ func TestV100PayloadsGolden(t *testing.T) {
 	if got := AppendPing(nil, p); string(got) != string(ping) {
 		t.Fatalf("% x", got)
 	}
-	roster := []byte{0x05, 0, 0, 0, 9, 1, 0x07, 0x08, 0x00, 0x14, 0x02, 0x02, 'H', 'i'}
+	// The roster of protocol v2 has no names; the v1 layout (with names) is refused.
+	if _, _, err := ParseRoster([]byte{0x05, 0, 0, 0, 9, 1, 0x07, 0x08, 0x00, 0x14, 0x02, 0x02, 'H', 'i'}, nil); err == nil {
+		t.Fatal("v1 roster accepted")
+	}
+	roster := []byte{0x05, 0, 0, 0, 9, 1, 0x07, 0x08, 0x00, 0x14, 0x02}
 	rev, us, err := ParseRoster(roster, nil)
-	if err != nil || rev != 9 || len(us) != 1 || us[0] != (RosterEntry{ID: 7, Flags: FlagHost, Ping: 20, Loss: 2, Name: "Hi"}) {
+	if err != nil || rev != 9 || len(us) != 1 || us[0] != (RosterEntry{ID: 7, Flags: FlagHost, Ping: 20, Loss: 2}) {
 		t.Fatal(rev, us, err)
 	}
 	if got := AppendRoster(nil, 9, us); string(got) != string(roster) {

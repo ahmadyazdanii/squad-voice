@@ -17,6 +17,9 @@ func sample() *Invite {
 		netip.MustParseAddrPort("192.168.1.20:7788"),
 	}}
 	rand.Read(i.HostKey[:])
+	rand.Read(i.HostSign[:])
+	rand.Read(i.HostDevice[:])
+	rand.Read(i.Room[:])
 	rand.Read(i.Secret[:])
 	return i
 }
@@ -27,7 +30,7 @@ func TestRoundTripAndSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := 67 + 7 + 19 + 7
+	raw := fixedLen + 7 + 19 + 7 + 2
 	if want := len(Prefix) + (raw*8+4)/5; len(code) != want {
 		t.Fatalf("len %d want %d", len(code), want)
 	}
@@ -35,7 +38,8 @@ func TestRoundTripAndSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.HostKey != i.HostKey || got.Secret != i.Secret || len(got.Candidates) != 3 {
+	if got.HostKey != i.HostKey || got.HostSign != i.HostSign || got.HostDevice != i.HostDevice || got.Room != i.Room ||
+		got.Secret != i.Secret || len(got.Candidates) != 3 {
 		t.Fatal("mismatch")
 	}
 	for k := range got.Candidates {
@@ -45,7 +49,7 @@ func TestRoundTripAndSize(t *testing.T) {
 	}
 	// tolerant formatting
 	body := code[len(Prefix):]
-	messy := " sq1-" + strings.ToLower(body[:10]) + " -- " + body[10:20] + "\n" + body[20:] + " "
+	messy := " sq2-" + strings.ToLower(body[:10]) + " -- " + body[10:20] + "\n" + body[20:] + " "
 	if _, err := Decode(messy); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +62,7 @@ func TestStrictDecode(t *testing.T) {
 	i := sample()
 	code, _ := i.Encode()
 	body := code[len(Prefix):]
-	bad := []string{"", "SQ1-", "SQ2-" + body, body, Prefix + body[:len(body)-1], Prefix + body + "0", Prefix + "U" + body[1:]}
+	bad := []string{"", "SQ1-", "SQ3-" + body, body, Prefix + body[:len(body)-1], Prefix + body + "00", Prefix + "U" + body[1:]}
 	for k := 0; k < len(body); k++ { // any single-character substitution breaks checksum or canonical form
 		c := body[k]
 		r := byte('0')
@@ -68,9 +72,9 @@ func TestStrictDecode(t *testing.T) {
 		bad = append(bad, Prefix+body[:k]+string(r)+body[k+1:])
 	}
 	bad = append(bad, Prefix+strings.Repeat("0", 5000))
-	for _, s := range bad {
+	for n, s := range bad {
 		if _, err := Decode(s); err == nil {
-			t.Fatalf("accepted %.40q", s)
+			t.Fatalf("accepted #%d of %d, body %d", n, len(bad), len(body))
 		}
 	}
 	// well-formed checksum but bad structure: build raw bytes by hand
@@ -78,7 +82,10 @@ func TestStrictDecode(t *testing.T) {
 		c := checksum(raw)
 		return Prefix + proto32(append(raw, c[:]...))
 	}
-	base := make([]byte, 64)
+	base := make([]byte, fixedLen-1) // mode, three keys, room, secret; the count follows
+	for i := 1; i < len(base); i++ {
+		base[i] = byte(i)
+	}
 	cases := map[string][]byte{
 		"count 0":        append(append([]byte{}, base...), 0),
 		"count 9":        append(append([]byte{}, base...), 9, 4, 1, 2, 3, 4, 0, 1),
@@ -133,7 +140,7 @@ func TestManagerLifecycle(t *testing.T) {
 	adv := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
 	m := NewManager(clock)
 	cands := []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:7788")}
-	host := [32]byte{9}
+	host := Invite{HostKey: [32]byte{9}, HostSign: [32]byte{8}, HostDevice: [32]byte{7}}
 	code, info, err := m.Create(host, cands, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +229,7 @@ func TestManagerLifecycle(t *testing.T) {
 
 func TestConcurrentReserveConsume(t *testing.T) {
 	m := NewManager(nil)
-	_, info, _ := m.Create([32]byte{}, []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:1")}, Options{})
+	_, info, _ := m.Create(Invite{HostKey: [32]byte{1}, HostSign: [32]byte{2}, HostDevice: [32]byte{3}}, []netip.AddrPort{netip.MustParseAddrPort("10.0.0.1:1")}, Options{})
 	var wins, consumed atomic.Int32
 	var wg sync.WaitGroup
 	for g := 0; g < 32; g++ {
@@ -247,7 +254,7 @@ func TestConcurrentReserveConsume(t *testing.T) {
 func FuzzDecode(f *testing.F) {
 	c, _ := sample().Encode()
 	f.Add(c)
-	f.Add("SQ1-")
+	f.Add("SQ2-")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, s string) {
 		inv, err := Decode(s)
@@ -271,7 +278,7 @@ func proto32(b []byte) string { return protoEncode(b) }
 func TestExportRestore(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	m := NewManager(func() time.Time { return now })
-	host := [32]byte{1}
+	host := Invite{HostKey: [32]byte{1}, HostSign: [32]byte{2}, HostDevice: [32]byte{3}}
 	cands := []netip.AddrPort{netip.MustParseAddrPort("203.0.113.5:7788")}
 	code, info, err := m.Create(host, cands, Options{Uses: 3, Expiry: time.Hour})
 	if err != nil {
@@ -284,7 +291,7 @@ func TestExportRestore(t *testing.T) {
 	states := m.Export()
 
 	m2 := NewManager(func() time.Time { return now.Add(10 * time.Minute) })
-	if n := m2.Restore(host, states); n != 1 {
+	if n := m2.Restore(host.HostKey, states); n != 1 {
 		t.Fatalf("restored %d", n)
 	}
 	if c, ok := m2.Code(info.ID); !ok || c != code {
@@ -300,7 +307,7 @@ func TestExportRestore(t *testing.T) {
 		t.Fatalf("%+v", l)
 	}
 	// Expired, wrong host, and garbage are dropped.
-	if NewManager(func() time.Time { return now.Add(2 * time.Hour) }).Restore(host, states) != 0 {
+	if NewManager(func() time.Time { return now.Add(2 * time.Hour) }).Restore(host.HostKey, states) != 0 {
 		t.Fatal("expired restored")
 	}
 	if NewManager(func() time.Time { return now }).Restore([32]byte{2}, states) != 0 {
@@ -308,7 +315,18 @@ func TestExportRestore(t *testing.T) {
 	}
 	bad := states[0]
 	bad.UsesLeft = 99
-	if NewManager(func() time.Time { return now }).Restore(host, []State{bad, {Code: "x"}}) != 0 {
+	if NewManager(func() time.Time { return now }).Restore(host.HostKey, []State{bad, {Code: "x"}}) != 0 {
 		t.Fatal("bad state restored")
+	}
+}
+
+func TestOldInviteIsRecognised(t *testing.T) {
+	for _, s := range []string{"SQ1-ABCDEF", " sq1-abc ", "SQ1-"} {
+		if _, err := Decode(s); err != ErrOldVersion {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+	if _, err := Decode("SQ3-ABC"); err != ErrInvalid {
+		t.Error("unknown prefix")
 	}
 }

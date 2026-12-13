@@ -12,7 +12,7 @@ import (
 
 var noiseSuite = noise.NewCipherSuite(noise.DH25519, noise.CipherAESGCM, noise.HashSHA256)
 
-var prologue = []byte("squadvoice/1")
+var prologue = []byte("squadvoice/2")
 
 // Both sides construct the handshake with PresharedKeyPlacement 2 so that the
 // protocol name ("...IKpsk2...") and the e-token PSK mixing are identical even
@@ -60,24 +60,52 @@ func CheckInitMAC1(key *[32]byte, d []byte) bool {
 	return hmac.Equal(want[:], d[InitLen-16:])
 }
 
-// InitPayload is the encrypted payload of an Init.
+// CheckOtherVersionInit reports whether d is an Init of another protocol version
+// (an older or newer app) with a valid mac1. The mac1 construction is the same
+// in every version, so a host can tell such an app that it must update without
+// doing any public-key work. It is safe to call on any datagram.
+func CheckOtherVersionInit(key *[32]byte, d []byte) bool {
+	if len(d) != InitLen || d[0] != TypeInit || d[1] == Version {
+		return false
+	}
+	want := computeMAC1(key, d[:InitLen-16])
+	return hmac.Equal(want[:], d[InitLen-16:])
+}
+
+// AppendUpdateRequired appends the update-required answer to an Init d that
+// passed CheckOtherVersionInit: type, this host's version, and the first 8 bytes
+// of the Init's ephemeral key (offset 2 in every version).
+func AppendUpdateRequired(dst, d []byte) []byte {
+	dst = append(dst, TypeUpdateRequired, Version)
+	return append(dst, d[2:10]...)
+}
+
+// ParseUpdateRequired returns the host's protocol version if d is an
+// update-required answer.
+func ParseUpdateRequired(d []byte) (hostVersion uint8, err error) {
+	if len(d) != UpdateRequiredLen || d[0] != TypeUpdateRequired {
+		return 0, ErrMalformed
+	}
+	return d[1], nil
+}
+
+// InitPayload is the encrypted payload of an Init. Bytes 18 to 49 of the
+// marshalled form were the user name in protocol v1; in v2 the forwarder never
+// learns names, so they are reserved and must be zero.
 type InitPayload struct {
 	TimestampMs uint64
 	Mode        uint8
 	InviteID    [8]byte
-	Name        string // at most MaxNameBytes bytes
 }
 
 func (p *InitPayload) marshal() ([]byte, error) {
-	if len(p.Name) > MaxNameBytes || (p.Mode != ModeMember && p.Mode != ModeInvite) {
+	if p.Mode != ModeMember && p.Mode != ModeInvite {
 		return nil, ErrMalformed
 	}
 	b := make([]byte, InitPayloadLen)
 	binary.BigEndian.PutUint64(b, p.TimestampMs)
 	b[8] = p.Mode
 	copy(b[9:17], p.InviteID[:])
-	b[17] = byte(len(p.Name))
-	copy(b[18:], p.Name)
 	return b, nil
 }
 
@@ -92,11 +120,11 @@ func parseInitPayload(b []byte) (InitPayload, error) {
 		return p, ErrMalformed
 	}
 	copy(p.InviteID[:], b[9:17])
-	n := int(b[17])
-	if n > MaxNameBytes {
-		return p, ErrMalformed
+	for _, v := range b[17:] {
+		if v != 0 {
+			return p, ErrMalformed // reserved: the name of protocol v1
+		}
 	}
-	p.Name = string(b[18 : 18+n])
 	return p, nil
 }
 
@@ -137,6 +165,15 @@ func NewInitiator(static Keypair, hostPub [32]byte, psk [32]byte, p InitPayload)
 	return in, nil
 }
 
+// IsUpdateRequired reports whether d is the update-required answer to this
+// Initiator's Init: the host speaks another protocol version.
+func (in *Initiator) IsUpdateRequired(d []byte) bool {
+	if _, err := ParseUpdateRequired(d); err != nil {
+		return false
+	}
+	return hmac.Equal(d[2:10], in.ephPrefix[:])
+}
+
 // Datagram returns the Init bytes to send (and to retransmit unchanged).
 func (in *Initiator) Datagram() []byte { return in.datagram }
 
@@ -157,7 +194,7 @@ func (in *Initiator) Finish(resp []byte) (*Session, uint8, error) {
 	}
 	in.done = true
 	sid := binary.BigEndian.Uint32(pl)
-	s, err := newSession(sid, cs1.UnsafeKey(), cs2.UnsafeKey(), in.hs.ChannelBinding())
+	s, err := newSession(sid, cs1.UnsafeKey(), cs2.UnsafeKey())
 	if err != nil {
 		return nil, 0, err
 	}
@@ -218,12 +255,9 @@ func (r *Responder) Respond(psk [32]byte, sessionID uint32, userID uint8) ([]byt
 	if err != nil || cs1 == nil || len(out) != ResponseLen {
 		return nil, nil, errors.New("proto: respond failed")
 	}
-	s, err := newSession(sessionID, cs2.UnsafeKey(), cs1.UnsafeKey(), r.hs.ChannelBinding())
+	s, err := newSession(sessionID, cs2.UnsafeKey(), cs1.UnsafeKey())
 	if err != nil {
 		return nil, nil, err
 	}
 	return out, s, nil
 }
-
-// SafetyCode returns the code the responder will show once Respond has run.
-func (r *Responder) SafetyCode() string { return SafetyCode(r.hs.ChannelBinding()) }
