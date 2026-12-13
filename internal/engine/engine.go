@@ -93,6 +93,10 @@ type Options struct {
 	MusicApps        func() ([]MusicApp, error)
 	MusicIcon        func(app MusicApp, size int) (*image.RGBA, error)
 	MusicWindowTitle func(exe string) string
+
+	// Prober proves that a share source or a music app saved for an update
+	// restart is still the same one (default: the real windows and processes).
+	Prober Prober
 }
 
 // Errors returned to the UI.
@@ -174,6 +178,10 @@ type Engine struct {
 	ren         renderState
 
 	handoff atomic.Bool // the next teardown is an update restart (see CloseForUpdate)
+	// restartToken is the token of the resume file PrepareRestart wrote (""
+	// when none), guarded by mu; CloseForUpdate renews the file with it.
+	restartToken string
+	rev          resumeEvents
 
 	sh  shareState
 	mus musicState

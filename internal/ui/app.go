@@ -65,6 +65,9 @@ type Backend interface {
 	SetSharePaused(bool)
 	DismissShareEnd()
 	Watch(uid uint8, on bool) error
+	// TakeResumeEvents returns what the UI is asked to do after an update
+	// restart (open the viewers of restored watches, toasts); see engine.ResumeEvent.
+	TakeResumeEvents() []engine.ResumeEvent
 	SetViewerSize(uid uint8, w, h int)
 	VideoFrame(uid uint8) (*image.RGBA, share.ViewerStats, uint64)
 	VideoChanges() <-chan struct{}

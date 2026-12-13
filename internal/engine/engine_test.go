@@ -185,12 +185,16 @@ type fakeFactory struct {
 	mu  sync.Mutex
 	cap *fakeCap
 	ren *fakeRen
+	// amp0 is the loudness of the tone from the very first frame of every new
+	// capture stream (0: silence until a test calls setAmp).
+	amp0 float64
 }
 
 func (f *fakeFactory) NewCapture(on func([]float32), _ func(audio.State)) audio.CaptureStream {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cap = &fakeCap{onFrame: on}
+	f.cap.setAmp(f.amp0)
 	return f.cap
 }
 func (f *fakeFactory) NewRender(fill func([]float32), _ func(audio.State)) audio.RenderStream {

@@ -100,6 +100,7 @@ type shareState struct {
 	gen      uint64 // identifies the current share for its OnEnd
 	lastSrc  string
 	endText  string
+	run      shareRun // how the running share was started
 	viewers  map[uint8]*viewerEntry
 	aud      [256]atomic.Pointer[shareAudio] // read by the render thread
 	wasConn  bool                            // the session was connected at the last look
@@ -111,6 +112,13 @@ type shareState struct {
 	busyHK atomic.Bool
 
 	co coalescer
+}
+
+// shareRun is how the running share was started (for an update restart).
+type shareRun struct {
+	src     string
+	quality string
+	cursor  bool
 }
 
 type viewerEntry struct {
@@ -259,6 +267,12 @@ func reasonText(c client.ShareCaps) string {
 // allow it (host policy, two sharers already, stopped by the host, muted) the
 // error says why.
 func (e *Engine) StartShare(srcID, quality string, cursor bool) error {
+	return e.startShare(srcID, quality, cursor, false)
+}
+
+// startShare is StartShare; paused starts the share paused (no picture leaves
+// before the user resumes it).
+func (e *Engine) startShare(srcID, quality string, cursor, paused bool) error {
 	e.sh.op.Lock()
 	defer e.sh.op.Unlock()
 	sess := e.cur.Load()
@@ -305,7 +319,7 @@ func (e *Engine) StartShare(srcID, quality string, cursor bool) error {
 	e.sh.mu.Unlock()
 	areq := e.audioRequest(src)
 	sh, err := share.StartSharer(share.SharerConfig{
-		Link: capsLink{sess, e.opt.VideoDropOut}, Source: src, Quality: qualityByte(quality), Cursor: cursor,
+		Link: capsLink{sess, e.opt.VideoDropOut}, Source: src, Quality: qualityByte(quality), Cursor: cursor, StartPaused: paused,
 		Audio: areq, StartAudio: e.opt.ShareAudio,
 		Logger: e.log, NewEncoder: e.opt.NewEncoder,
 		OnEnd:    func(r share.EndReason, err error) { go e.onShareEnd(id, r, err) },
@@ -316,6 +330,7 @@ func (e *Engine) StartShare(srcID, quality string, cursor bool) error {
 	}
 	e.sh.mu.Lock()
 	e.sh.sharer, e.sh.lastSrc = sh, srcID
+	e.sh.run = shareRun{src: srcID, quality: qualityName(qualityByte(quality)), cursor: cursor}
 	e.sh.cur.Store(sh)
 	e.sh.mu.Unlock()
 	e.notify()
