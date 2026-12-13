@@ -223,3 +223,51 @@ func TestSenderKeyBoundToChannelPeer(t *testing.T) {
 		t.Fatal("share key accepted from another member's channel:", err)
 	}
 }
+
+func TestHostHelloBindsTheSigningKeyToTheDeviceKey(t *testing.T) {
+	h, other := newTestDevice(t, 1), newTestDevice(t, 2)
+	room := RoomID{1, 2, 3, 4, 5, 6, 7, 8}
+	b, err := NewHostHello(h.sign, h.kp.Public, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, got, err := DecodeHostHello(b, h.kp.Public)
+	if err != nil || got != room || !id.Equal(h.pub()) {
+		t.Fatalf("%v %v %v", id, got, err)
+	}
+	// Against another device key the binding does not verify: someone who
+	// signs a binding for the host's public device key with a key of their own
+	// is accepted only if the channel they speak on is the host's.
+	if _, _, err := DecodeHostHello(b, other.kp.Public); err == nil {
+		t.Fatal("accepted for another device key")
+	}
+	// A binding by another signing key, naming the host's device key, verifies:
+	// it is the Noise channel to the device key that makes it trustworthy.
+	forged, _ := NewHostHello(other.sign, h.kp.Public, room)
+	if id, _, err := DecodeHostHello(forged, h.kp.Public); err != nil || id.Equal(h.pub()) {
+		t.Fatalf("test setup: %v", err)
+	}
+	// Strict sizes and an empty room.
+	for _, n := range []int{0, 1, len(b) - 1, len(b) + 1} {
+		if n > len(b) {
+			if _, _, err := DecodeHostHello(append(bytes.Clone(b), 0), h.kp.Public); err == nil {
+				t.Fatal("long hello accepted")
+			}
+			continue
+		}
+		if _, _, err := DecodeHostHello(b[:n], h.kp.Public); err == nil {
+			t.Fatalf("short hello of %d accepted", n)
+		}
+	}
+	if _, err := NewHostHello(h.sign, h.kp.Public, RoomID{}); err == nil {
+		t.Fatal("empty room accepted")
+	}
+	bad := bytes.Clone(b)
+	bad[70] ^= 1
+	if _, _, err := DecodeHostHello(bad, h.kp.Public); err == nil {
+		t.Fatal("bad binding accepted")
+	}
+	if DecodeHelloRequest(MarshalHelloRequest()) != nil || DecodeHelloRequest([]byte{9, 0}) == nil || DecodeHelloRequest(nil) == nil {
+		t.Fatal("hello request")
+	}
+}

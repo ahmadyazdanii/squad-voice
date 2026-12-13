@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"testing"
 )
 
@@ -45,9 +46,30 @@ func FuzzPairMessages(f *testing.F) {
 	f.Add(shk)
 	f.Add(MarshalWatchRequest(1))
 	f.Add(MarshalWatchStop(1))
+	hello, _ := NewHostHello(a.sign, a.kp.Public, RoomID{1, 2, 3, 4, 5, 6, 7, 8})
+	f.Add(hello)
+	f.Add(MarshalHelloRequest())
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		PairMessageType(b)
+		if id, room, err := DecodeHostHello(b, a.kp.Public); err == nil {
+			// canonical: the same keys and room give the same bytes
+			if !bytes.Equal(id.Ed25519, a.sign.Public().(ed25519.PublicKey)) || room == (RoomID{}) {
+				t.Fatal("hello accepted with another key or an empty room")
+			}
+			if re, err := NewHostHello(a.sign, id.X25519, room); err != nil || !bytes.Equal(re, b) {
+				t.Fatal("hello not canonical")
+			}
+			// the same bytes never verify for another device key
+			other := a.kp.Public
+			other[0] ^= 1
+			if _, _, err := DecodeHostHello(b, other); err == nil {
+				t.Fatal("hello accepted for another device key")
+			}
+		}
+		if DecodeHelloRequest(b) == nil && !bytes.Equal(MarshalHelloRequest(), b) {
+			t.Fatal("hello request not canonical")
+		}
 		if j, err := DecodeJoinRequest(b); err == nil {
 			re, err := j.Marshal()
 			if err != nil || !bytes.Equal(re, b) {
