@@ -82,6 +82,35 @@ jobs:
           VERSION: ${{ steps.tag.outputs.version }}
         run: ./build.ps1 -Version $env:VERSION
 
+      - name: Build the signing tool
+        # Built in its own step, without the secret, so no compiler or linker
+        # process ever sees the key.
+        if: ${{ steps.tag.outputs.prerelease != 'true' }}
+        shell: pwsh
+        run: go build -trimpath -o "$env:RUNNER_TEMP/signrelease.exe" ./tools/signrelease
+
+      - name: Sign the update manifest
+        # Stable releases only (the in-app updater ignores prereleases). The
+        # signing key exists only in this step's environment and is never
+        # printed. The release fails if the secret is missing.
+        if: ${{ steps.tag.outputs.prerelease != 'true' }}
+        shell: pwsh
+        env:
+          SQUADVOICE_UPDATE_KEY: ${{ secrets.SQUADVOICE_UPDATE_KEY }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrEmpty($env:SQUADVOICE_UPDATE_KEY)) {
+            Write-Error 'The repository secret SQUADVOICE_UPDATE_KEY is not set; refusing to publish an unsigned release.'
+            exit 1
+          }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          & "$env:RUNNER_TEMP/signrelease.exe" -exe bin/SquadVoice.exe -version $env:VERSION -out dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($f in 'update.json', 'update.json.sig') {
+            if (-not (Test-Path "dist/$f")) { Write-Error "dist/$f was not written"; exit 1 }
+          }
+
       - name: Package
         shell: pwsh
         env:
@@ -209,6 +238,14 @@ jobs:
             "dist/LICENSE.md"
             "dist/NOTICE"
           )
+          # The signed update manifest exists for stable releases only.
+          for f in dist/update.json dist/update.json.sig; do
+            if [ -f "$f" ]; then assets+=("$f"); fi
+          done
+          if [ "$PRERELEASE" != "true" ] && [ ! -f dist/update.json.sig ]; then
+            echo "::error::A stable release needs the signed update manifest."
+            exit 1
+          fi
           flag=()
           if [ "$PRERELEASE" = "true" ]; then flag=(--prerelease); fi
           if gh release view "$TAG" >/dev/null 2>&1; then
