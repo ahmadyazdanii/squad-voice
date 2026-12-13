@@ -10,7 +10,9 @@ Status: **design, not implemented.** This document is the phase 0 deliverable of
 4. **The relay is private to its owner.** Only the owner's device can create a room on it. Everyone else gets in only with an invite from the owner, and still needs the owner's approval. A leaked IP address or relay address gives a stranger nothing.
 5. One protocol and one code path for both ways of hosting (on the host's PC, or on a relay).
 
-Non-goals for this version: rooms that live without the host connected; more than one room per relay; several owners per relay; mixing old (v1) and new clients in one room; hiding who talks when from the forwarder.
+6. **A relay room lives without its owner.** In relay mode the room is permanent: remembered members can join it and talk under the room's rules while the owner is away. The owner stays owner and takes over again whenever they connect. In local mode the host must be present, as today.
+
+Non-goals for this version: co-hosts (moderators other than the owner); more than one room per relay; several owners per relay; mixing old (v1) and new clients in one room; hiding who talks when from the forwarder.
 
 ## 11.2 Roles and words
 
@@ -31,6 +33,7 @@ Non-goals for this version: rooms that live without the host connected; more tha
 | **Member** | Read what is sent to the whole room, and shares it watches. | Read a share it does not watch. Read anything before joining or after removal. |
 | **Removed (kicked) member** | Keep what it already received. | Read anything sent after removal, even with the relay's help. |
 | **Stranger with the relay's IP address** | Send packets to it. | Get any reply, any session or any CPU-heavy work. |
+| **Remembered member while the owner is away** | Join the relay room, talk, share and play music as the room rules allow. | Admit anyone, use invites, kick, mute others for everyone, change rules or the registry. |
 | **Stranger with a leaked relay address (`SQR1`)** | Make the relay check a MAC. | Claim the relay (claim code expired) or join a room (no invite secret). |
 | **Holder of a leaked invite** | Knock until the invite is used up, expires or is revoked. | Get in without the host's approval (unchanged from v1). |
 | **Network observer** | Same as today: sizes, timing, addresses. | Read headers or content (the transport layer stays encrypted). |
@@ -101,11 +104,29 @@ Binding the two keys of a device: a device proves its Ed25519 key by sending it 
 - **Silent by default:** every handshake carries mac1 keyed by the relay public key (as v1 does for hosts). Without the relay address, nothing is answered and no curve operation runs. With the address but without a valid PSK or a known key, the handshake fails and nothing is answered either. A port scan sees a closed UDP port.
 - **Invites on a relay:** the owner's app creates the invite (secret, ID, expiry, uses) and registers it with the relay over the owner session. The relay keeps it until it expires, is used up or revoked. The relay knows invite secrets: they only open the waiting room, never content.
 - **Approval stays with the owner:** a waiting person is shown to the host with the safety code; nothing reaches the waiting person until the host allows.
-- **One room per relay**, alive while the owner is connected. When the owner disconnects unexpectedly or restarts for an update, the relay keeps the room for **3 minutes**; members stay connected to the relay and see "Host is reconnecting".
+- **One room per relay, always open** for remembered members (section 11.7.1). When the owner disconnects or restarts for an update, the room simply continues; the owner takes over again on return.
 - **Stored on the relay** (`/var/lib/squadvoice-relay`, mode 0700): relay key, owner keys, remembered members, active invites, room rules. Never content, never names.
 - **Limits:** handshakes per IP and global (as v1), unconfirmed sessions, members per room (default 16), total forwarding bandwidth (configurable), per-member packet rates (as v1). Invalid packets are dropped before any expensive work.
 - **Logs:** start, stop, owner claimed, room opened and closed, counts. No names, no content, no IP addresses unless debug logging is turned on.
 - **Platforms:** Linux `amd64` and `arm64` binaries and a Docker image, built and signed by the release workflow. No Windows build.
+
+### 11.7.1 The room without its owner (relay mode)
+
+- **Member registry:** the owner keeps a list of **remembered members** (everyone allowed with "Allow and remember"): identity keys, name, and a per-member switch "can join without me" (on by default). The owner signs it with the device Ed25519 key, with a version number (u32, increasing), domain `"squadvoice e2e v2 registry"`. The relay and every member store the newest version they have seen.
+- **Room rules:** who can share the screen, who can play music, the video upload limit, and the lock, signed by the owner the same way (`"squadvoice e2e v2 rules"`, own version number). The relay enforces them; members check them.
+- **Joining while the owner is away:** the relay admits a connection only if its key is in the newest registry with "can join without me" on. Invites cannot be used while the owner is away, and nobody can be admitted who is not in the registry.
+- **Who is who without the owner:** members do not need a host-signed session list. Each member opens a pairwise channel (Noise KK) with each other connected member and checks the peer's identity against the owner-signed registry. Sender keys travel only through these channels, bound to the sender's user ID, so a relay that swaps user IDs only causes decryption failures.
+- **Rekey without an authority:** each member rotates its own sender key whenever the set of peers it sends to changes (someone joins or leaves the session), and sends the new key only to registry members it has verified. A member who leaves cannot read what is sent after.
+- **What needs the owner:** new invites, approving new people (including "Allow once"), kicks, "mute for everyone", stopping someone's share or music, and editing the registry or the rules. While the owner is away, members still have their own controls (volume, "mute for me", deafen).
+- **When the owner connects:** the owner's app becomes the room authority again (section 11.6): it signs a session list that may also include guests admitted once. Guests admitted "once" stay until they disconnect.
+- **Removing a remembered member:** the owner removes them from the registry (in the room or in Settings, from any place with the relay reachable). The relay disconnects them at once and refuses them from then on; the other members get the new registry, check it, and rotate their keys.
+- **Old registries:** members and the relay never accept a lower version than the newest they have seen. A malicious relay cannot forge a registry; it could withhold the newest one from a member who never saw it (section 11.11).
+
+### 11.7.2 Existing remembered members (migration from v1)
+
+- A v1 remembered member has only an X25519 key in the host's `members.json`. When that device first connects with v2, it proves its new Ed25519 key inside the authenticated Noise session (the binding of section 11.5). The host's app sees the X25519 key is remembered and adds the member to the signed registry **without approval and without a safety code check again**.
+- In local mode a v1 saved room already pins the host's X25519 key, so the v2 app connects with it and learns the host's Ed25519 key from the host's signed binding: **no new invite** is needed.
+- **Moving a room to a relay:** while remembered members are connected, the owner's app sends them the relay address, signed by the owner's Ed25519 key. Their apps update the saved room and use the relay from then on. Members who were not connected get it the next time they connect to the owner, or use a new invite.
 
 ## 11.8 Invites (`SQ2`)
 
@@ -150,7 +171,7 @@ NACK caches, retransmits, pacing, keyframe request throttling, rate limits, serv
 - **Host on this PC** (local mode): works as today, now end to end. The app explains the risks before the first time: guests see your IP address; a port is opened on your router (with your permission, and only if UPnP is on); it does not work behind CGNAT or a full-tunnel VPN (detected and shown).
 - **Host on a relay**: pick a saved relay. Invites carry the relay's address. Members connect to the relay; nobody's home port is opened.
 - **Safety codes** now come from the device keys: first 5 bytes of SHA-256(`"squadvoice sas2"` || host Ed25519 key || member Ed25519 key || member X25519 key), shown on both sides as today. They work the same in both modes, and a relay cannot change them.
-- **Everyone must update.** v1 and v2 apps cannot share a room. The in-app updater makes this one click. Saved rooms from v1 need one new invite.
+- **Everyone must update.** v1 and v2 apps cannot share a room. The in-app updater makes this one click. Remembered members move over by themselves (section 11.7.2); people allowed once need a new invite.
 
 ## 11.11 Known limits
 
@@ -160,6 +181,8 @@ NACK caches, retransmits, pacing, keyframe request throttling, rate limits, serv
 - **Trust in the host for identities:** members trust the host's signed list for who is who (verified once by safety code). A malicious host could add a member, but that member is visible in the list to everyone.
 - **What a member already received** stays readable to that member after removal.
 - **Denial of service by flooding** a link is not prevented.
+- **No moderation while the owner is away.** Remembered members can only be removed by the owner. A member who misbehaves while the owner is away can be muted by each listener for themselves. Co-hosts are a later step.
+- **Registry withholding:** a malicious relay cannot forge the registry or the rules, but it could keep showing an older (validly signed) version to a member who has never seen the newer one, until that member meets the owner or another member who has it.
 
 ## 11.12 Roadmap
 
@@ -168,12 +191,12 @@ Each phase is one pull request with tests; none is merged without the owner's ap
 | Phase | Content | Done when |
 |---|---|---|
 | 0 | This design | Approved |
-| 1 | `internal/e2e`: device Ed25519 key, signed member list, pairwise Noise IK/KK channels, sender and share keys, sealing with header AAD, epoch and grace handling, replay protection | Test vectors, fuzzing of every parser, tests for tampering, wrong key, replay, removed member, old epoch. No change in app behaviour |
+| 1 | `internal/e2e`: device Ed25519 key, signed member list, signed member registry and room rules, pairwise Noise IK/KK channels, sender and share keys, sealing with header AAD, epoch and grace handling, replay protection | Test vectors, fuzzing of every parser, tests for tampering, wrong key, replay, removed member, old epoch. No change in app behaviour |
 | 2 | Protocol v2 in local mode: blind forwarder, all content end to end, watcher-only share keys, rekey on join and removal, `SQ2` invites, "update required" reply, update restart and resume with keys | All existing end-to-end tests pass on v2, plus: the forwarder holds no content key; a non-watcher cannot read a share; a removed member cannot read after removal; bandwidth and CPU measured |
-| 3 | `squadvoice-relay` (Linux only): claim code and owner, silent mode, invite registry, remembered members, one room, 3-minute host grace, limits, logs without content, Docker image, release workflow | Relay tests in-process and in a Linux container in CI; strangers get no reply |
+| 3 | `squadvoice-relay` (Linux only): claim code and owner, silent mode, invite registry, signed member registry and rules, one always-open room, members without the owner, limits, logs without content, Docker image, release workflow | Relay tests in-process and in a Linux container in CI; strangers get no reply |
 | 4 | App in relay mode: add relay (address and claim code), host on relay, members via relay, reconnects, host update over relay | End-to-end tests with a real relay process |
 | 5 | UI: host mode choice with risks, relays in Settings → Hosting, UPnP permission and switch, CGNAT and VPN detection, network status, docs | Screenshots reviewed; docs updated |
 | 6 | Hardening: security review of phases 1 to 4, beta release (`v2.0.0-beta.N`, installed by hand; the updater ignores prereleases), test with friends in local mode, and in relay mode once a server exists | Issues fixed |
 | 7 | Release `v2.0.0` | Everyone updated |
 
-Decisions taken (owner, 2026-12-13): the relay forwards for everyone (SFU); a room lives only while the host is connected; v1 apps cannot join v2 rooms; a beta round before the release; relay builds for Linux only; one owner per relay, others only by invite; no independent external review. No relay server exists yet: phases 3 and 4 are tested with a local Linux container, and a VPS is needed only for the real-world test in phase 6.
+Decisions taken (owner, 2026-12-13): the relay forwards for everyone (SFU); in local mode a room lives only while the host is connected, and in relay mode the room is always open to remembered members (owner's change, same day); v1 apps cannot join v2 rooms; a beta round before the release; relay builds for Linux only; one owner per relay, others only by invite; remembered v1 members move over without approval; co-hosts later; no independent external review. No relay server exists yet: phases 3 and 4 are tested with a local Linux container, and a VPS is needed only for the real-world test in phase 6.
