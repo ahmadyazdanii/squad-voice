@@ -28,7 +28,7 @@
 <table>
 <tr>
 <td align="center" width="240"><img src="docs/images/home.png" alt="Home screen with Host and Join options" width="240"><br><sub><b>Home</b><br>Host a room or join one</sub></td>
-<td align="center" width="240"><img src="docs/images/host.png" alt="Hosting page with the invite manager" width="240"><br><sub><b>Hosting</b><br>Create and manage invites</sub></td>
+<td align="center" width="240"><img src="docs/images/host.png" alt="Host panel with invites, room lock and room settings" width="240"><br><sub><b>Host panel</b><br>Invites, lock and room settings</sub></td>
 <td align="center" width="240"><img src="docs/images/room.png" alt="Room view with the user list and voice controls" width="240"><br><sub><b>Room</b><br>Users and voice controls</sub></td>
 </tr>
 <tr>
