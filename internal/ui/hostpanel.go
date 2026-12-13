@@ -2,6 +2,7 @@ package ui
 
 import (
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 
 	"squadvoice/internal/config"
@@ -69,6 +70,9 @@ func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
 	if r.waiting.Clicked(gtx) {
 		r.hostOpen = false
 	}
+	if r.roomSet.Clicked(gtx) {
+		a.openSettingsAt(pageHosting)
+	}
 
 	var items []W
 	if n := len(h.Pending); n > 0 {
@@ -98,18 +102,46 @@ func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
 		)
 	}))
 	items = append(items, a.section("Room", func(gtx C) D {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, func(gtx C) D {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return a.label(gtx, "Lock room", 14, colText) }),
-					layout.Rigid(func(gtx C) D { return a.sub(gtx, "No new people can join. People already in can reconnect.") }),
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, func(gtx C) D {
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(func(gtx C) D { return a.label(gtx, "Lock room", 14, colText) }),
+							layout.Rigid(func(gtx C) D { return a.sub(gtx, "No new people can join. People already in can reconnect.") }),
+						)
+					}),
+					layout.Rigid(spx(10).Layout),
+					layout.Rigid(func(gtx C) D { return a.toggle(gtx, &r.lock) }),
 				)
 			}),
-			layout.Rigid(spx(10).Layout),
-			layout.Rigid(func(gtx C) D { return a.toggle(gtx, &r.lock) }),
+			layout.Rigid(sp(10).Layout),
+			layout.Rigid(func(gtx C) D { return hline(gtx, colLine) }),
+			layout.Rigid(func(gtx C) D { return a.roomSettingsRow(gtx) }),
 		)
 	}))
 	items = append(items, a.section("Remembered devices", func(gtx C) D { return a.memberList(gtx, h) }))
 	items = append(items, a.section("Network", func(gtx C) D { return a.networkView(gtx, h.Network, s) }))
 	return items
+}
+
+// roomSettingsRow opens Settings on Hosting, where the room rules are: who can
+// share, who can play music and the video upload limit.
+func (a *App) roomSettingsRow(gtx C) D {
+	r := &a.room
+	return r.roomSet.Layout(gtx, func(gtx C) D {
+		pointer.CursorPointer.Add(gtx.Ops)
+		return layout.Inset{Top: 10}.Layout(gtx, func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Flexed(1, func(gtx C) D {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx C) D { return a.label(gtx, "Room settings", 14, colText) }),
+						layout.Rigid(func(gtx C) D { return a.sub(gtx, "Who can share, who can play music, upload limit.") }),
+					)
+				}),
+				layout.Rigid(spx(10).Layout),
+				layout.Rigid(func(gtx C) D { return a.icon(gtx, icChevronRight, 22, colDim) }),
+			)
+		})
+	})
 }

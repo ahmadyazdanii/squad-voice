@@ -200,6 +200,9 @@ const (
 	icStop
 	icCrown // drawn by hand, see icons.go
 	icMore  // three dots, drawn by hand
+	icChevronRight
+	icSearch
+	icChart
 )
 
 var iconData = map[iconID][]byte{
@@ -218,6 +221,7 @@ var iconData = map[iconID][]byte{
 	icPause: icons.AVPause, icPlay: icons.AVPlayArrow, icRefresh: icons.NavigationRefresh,
 	icTune: icons.ImageTune, icKeyboard: icons.HardwareKeyboard, icRouter: icons.HardwareRouter,
 	icMusic: icons.ImageMusicNote, icSkipNext: icons.AVSkipNext, icSkipPrev: icons.AVSkipPrevious, icStop: icons.AVStop,
+	icChevronRight: icons.NavigationChevronRight, icSearch: icons.ActionSearch, icChart: icons.EditorShowChart,
 }
 
 type iconKey struct {

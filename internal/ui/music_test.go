@@ -197,7 +197,7 @@ func musicScenarios() []scenario {
 	add("74b-music-ended-banner", 420, 640, 0, ended)
 
 	// Data usage with the Music row, and the settings entries.
-	data := func(name string, host bool, d func(*engine.DataView), tab settingsTab, w, h int) {
+	data := func(name string, host bool, d func(*engine.DataView), tab settingsPage, w, h int) {
 		out = append(out, scenario{name: name, w: w, h: h, app: settingsApp(tab, func(s *engine.Snapshot) {
 			if host {
 				*s = shareRoom(true)
@@ -216,13 +216,13 @@ func musicScenarios() []scenario {
 		d.DownBytes += d.MusicDownBytes
 		d.VoiceUpKbps, d.VoiceDownKbps = 51.2, 102.4
 	}
-	data("75-data-usage-music-guest", false, withMusic, tabGeneral, 420, 760)
-	data("75b-data-usage-music-host", true, withMusic, tabGeneral, 420, 860)
-	data("75c-data-usage-no-music", false, func(*engine.DataView) {}, tabGeneral, 420, 760)
-	data("76-settings-music-guest", false, func(*engine.DataView) {}, tabMusic, 420, 760)
-	data("76b-settings-music-host", true, func(*engine.DataView) {}, tabMusic, 420, 900)
-	data("76c-settings-music-host-narrow", true, func(*engine.DataView) {}, tabMusic, 340, 900)
-	data("76d-settings-general-without-music", false, func(*engine.DataView) {}, tabGeneral, 420, 640)
+	data("75-data-usage-music-guest", false, withMusic, pageData, 420, 760)
+	data("75b-data-usage-music-host", true, withMusic, pageData, 420, 860)
+	data("75c-data-usage-no-music", false, func(*engine.DataView) {}, pageData, 420, 760)
+	data("76-settings-music-guest", false, func(*engine.DataView) {}, pageMusic, 420, 760)
+	data("76b-settings-hosting-music-policy", true, func(*engine.DataView) {}, pageHosting, 420, 900)
+	data("76c-settings-hosting-music-policy-narrow", true, func(*engine.DataView) {}, pageHosting, 340, 1000)
+	data("76d-settings-home-without-music", false, func(*engine.DataView) {}, pageHome, 420, 640)
 	return out
 }
 
@@ -626,36 +626,44 @@ func TestAnimationOnlyWhileMusicFlowsAndVisible(t *testing.T) {
 }
 
 func TestMusicSettingsReachTheBackend(t *testing.T) {
-	a := settingsApp(tabMusic, func(s *engine.Snapshot) {
+	musicSnapHost := func(s *engine.Snapshot) {
 		*s = shareRoom(true)
 		s.Music = engine.MusicView{Supported: true, MayPlay: true, CaptureOK: true, Percent: 100}
-	}, nil)
-	fb := a.be.(*fakeBackend)
-	f := &frames{w: 420, h: 1100}
-	f.frame(a)
-	hit := func(want string) bool {
-		for _, c := range fb.music.called() {
+	}
+	sweep := func(a *App, until func() bool) {
+		f := &frames{w: 420, h: 1100}
+		f.frame(a)
+		for y := 60; y < 1000 && !until(); y += 3 {
+			f.click(a, image.Pt(f.w-50, y))
+			for x := 60; x < f.w-30; x += 35 {
+				f.click(a, image.Pt(x, y))
+			}
+		}
+	}
+	called := func(a *App, want string) bool {
+		for _, c := range a.be.(*fakeBackend).music.called() {
 			if c == want {
 				return true
 			}
 		}
 		return false
 	}
-	// Sweep the page from the top: the Music card has the ducking toggle, the
-	// quality buttons and the host's policy buttons.
-	for y := 150; y < 1000 && !(hit("duck off") && hit("quality low") && hit("policy host")); y += 3 {
-		f.click(a, image.Pt(f.w-50, y))
-		for x := 60; x < f.w-30; x += 70 {
-			f.click(a, image.Pt(x, y))
+	// The Music player page has the ducking toggle and the quality buttons.
+	a := settingsApp(pageMusic, musicSnapHost, nil)
+	sweep(a, func() bool { return called(a, "duck off") && called(a, "quality low") })
+	for _, w := range []string{"duck off", "quality low"} {
+		if !called(a, w) {
+			t.Errorf("%q never reached the backend: %v", w, a.be.(*fakeBackend).music.called())
 		}
 	}
-	for _, w := range []string{"duck off", "quality low", "policy host"} {
-		if !hit(w) {
-			t.Errorf("%q never reached the backend: %v", w, fb.music.called())
-		}
+	// The host's policy is a room rule, on the Hosting page.
+	h := settingsApp(pageHosting, musicSnapHost, nil)
+	sweep(h, func() bool { return called(h, "policy host") })
+	if !called(h, "policy host") {
+		t.Errorf("the music policy never reached the backend: %v", h.be.(*fakeBackend).music.called())
 	}
 	// A guest has no policy buttons.
-	g := settingsApp(tabGeneral, func(s *engine.Snapshot) {
+	g := settingsApp(pageHosting, func(s *engine.Snapshot) {
 		*s = shareRoom(false)
 		s.Music = engine.MusicView{Supported: true, MayPlay: true, Percent: 100}
 	}, nil)

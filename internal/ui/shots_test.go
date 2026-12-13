@@ -99,7 +99,7 @@ func (f *fakeBackend) Leave()                        {}
 func (f *fakeBackend) DismissEnded()                 {}
 func (f *fakeBackend) SetMuted(bool)                 {}
 func (f *fakeBackend) SetDeafened(bool)              {}
-func (f *fakeBackend) SetMicTest(bool)               {}
+func (f *fakeBackend) SetMicTest(on bool)            { f.rec("mictest %v", on) }
 func (f *fakeBackend) SetUserVolume(id uint8, p int) { f.rec("volume %d %d", id, p) }
 func (f *fakeBackend) SetUserMuted(id uint8, m bool) { f.rec("mute %d %v", id, m) }
 func (f *fakeBackend) CreateInvite(d time.Duration, n int) (string, error) {
@@ -570,7 +570,7 @@ func docApp(sn engine.Snapshot) *App {
 }
 
 // docSettings is the settings screen in a room with some of everything used.
-func docSettings(tab settingsTab, host bool) *App {
+func docSettings(tab settingsPage, host bool) *App {
 	sn := docRoom(host)
 	sn.Music = engine.MusicView{Supported: true, MayPlay: true, CaptureOK: true, Percent: 100}
 	d := dataFor(host, true)
@@ -587,7 +587,7 @@ func docSettings(tab settingsTab, host bool) *App {
 	a := newShotApp(&fakeBackend{snap: sn})
 	a.devCap = []audio.DeviceInfo{{ID: "a", Name: "Microphone (Realtek Audio)", IsDefault: true}, {ID: "b", Name: "Headset Mic (USB)"}}
 	a.devRen = a.devCap
-	a.settings.open, a.settings.tab = true, tab
+	a.settings.open, a.settings.page = true, tab
 	return a
 }
 
@@ -636,7 +636,7 @@ func TestDocScreenshots(t *testing.T) {
 
 	shotCrop(t, dir, "waiting", 420, 640, 0, newShotApp(&fakeBackend{snap: engine.Snapshot{Phase: engine.PhaseWaiting, SafetyCode: "K3QD-8M2V"}}))
 
-	shotCrop(t, dir, "settings", 420, 700, 0, docSettings(tabGeneral, false))
+	shotCrop(t, dir, "settings", 420, 700, 0, docSettings(pageHome, false))
 
 	// Share picker: Windows tab with a card selected.
 	pa := docApp(docRoom(false))
@@ -672,5 +672,6 @@ func TestDocScreenshots(t *testing.T) {
 	mp.music.apps, mp.music.loaded, mp.music.sel, mp.music.icons = docApps(), true, 4242, docIcons()
 	shotCrop(t, dir, "music-picker", 420, 640, 0, mp)
 
-	shotCrop(t, dir, "settings-tabs", 420, 900, 515, docSettings(tabMusic, true))
+	shotCrop(t, dir, "settings-microphone", 420, 760, 0, docSettings(pageMic, false))
+	shotCrop(t, dir, "settings-music", 420, 230, 0, docSettings(pageMusic, false))
 }

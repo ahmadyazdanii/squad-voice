@@ -526,10 +526,10 @@ Unknown values are clamped to the defaults. Old config files load without change
 
 ### Settings screen
 
-- Settings has six tabs: General, Audio, Voice, Screen, Shortcuts, and Hosting. Ctrl+Tab and Ctrl+Shift+Tab switch tabs; Esc closes Settings.
-- The Screen tab has a "Your screen share" card with the quality choice, the cursor option, and the "Hide SquadVoice from the share" option (the default for the picker). It also has the "Share sound" option (8.12).
-- The host also sees an "As the host" card on the Screen tab, with "Who can share" (labels Everyone, Only me, and Nobody, for the values `everyone`, `host`, and `nobody`) and "Upload limit for video (Mbit/s)". The upload limit choices are Auto, 3, 6, 10, and 20 Mbit/s.
-- The share hotkey is on the Shortcuts tab.
+- Settings is a home list with a search field, grouped into Voice, Sharing, and App. There are no tabs; Ctrl+Tab is not used. Each setting is a page of its own; Esc clears a search, then goes back.
+- The Screen share page has a "Quality" group and an "In your share" group with the cursor option, the "Hide SquadVoice from the share" option (the default for the picker), and the "Share sound" option (8.12).
+- The host also sees a "Room rules" group on the Hosting page (while hosting), with "Who can share screen" (labels Everyone, Only me, and Nobody, for the values `everyone`, `host`, and `nobody`) and "Video upload limit (Mbit/s)". The upload limit choices are Auto, 3, 6, 10, and 20 Mbit/s.
+- The share hotkey is on the Shortcuts page.
 
 ### Share hotkey
 
@@ -628,7 +628,7 @@ The video is never delayed for the sound. The receiver keeps a smoothed `arrival
 
 ### UI
 
-- The picker has a **Share sound** toggle on both tabs under the other toggles, saved at once, with the sub-line "Only this app's sound is sent." on the Windows tab and "Your computer's sound is sent, without SquadVoice." on the Screens tab. The same toggle is in Settings → Screen. When the system is too old the toggle is disabled with the reason. In the smallest window (420 x 520) the list of sources shrinks to make room.
+- The picker has a **Share sound** toggle on both tabs under the other toggles, saved at once, with the sub-line "Only this app's sound is sent." on the Windows tab and "Your computer's sound is sent, without SquadVoice." on the Screens tab. The same toggle is in Settings → Screen share. When the system is too old the toggle is disabled with the reason. In the smallest window (420 x 520) the list of sources shrinks to make room.
 - The status panel has a **Sound: On / Off** row (and says why when the sound was asked for but is not there).
 - A small speaker next to the LIVE chip in the user list marks a share with sound.
 

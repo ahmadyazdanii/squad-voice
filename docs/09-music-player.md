@@ -66,7 +66,7 @@ Details and byte layouts are in section 2.9.2. In short:
 
 The audio goes through the priority lane of the video pacer (the one share sound uses): it leaves before queued video and does not wait behind a keyframe, and the bytes still count against the aggregate budget so video pays for it. Voice never waits behind any of it.
 
-The meter has a Music category. The server counts relayed music (and repairs and track data) as music traffic; clients count what they send and receive. The Data usage card shows it as its own row, and the voice figure is what remains.
+The meter has a Music category. The server counts relayed music (and repairs and track data) as music traffic; clients count what they send and receive. The Data usage page shows it as its own row, and the voice figure is what remains.
 
 ## 9.6 Policy and control
 
@@ -95,7 +95,7 @@ None of this allocates on the render thread or on the voice path; the existing a
 - The picker sheet lists the apps that produce sound (icon from one of their windows, name, file, "Playing now"), a refresh button, the quality choice and **Start music**.
 - The music strip sits above the voice bar while music plays: the cover (or a note tile), the title with a small equalizer that moves only while sound flows, and "Artist · <player>'s <app>" ("your <app>" for the player). A listener has a speaker button that opens a volume row above the strip (mute at the left, the percentage at the right) and closes it again. The player has previous, play or pause, next and stop buttons instead, and a thin accent border. The host who is not the player gets a stop button in the opened volume row, and **Stop their music** in the player's sheet. End and busy messages are notices at the top of the room list.
 - The equalizer asks for frames only while the music is playing and the window is visible; nothing redraws when it is silent or minimized.
-- Settings, Music tab (after Screen): a Music player card with "Lower music while people talk", the music quality and, for the host, who can play music. Data usage has a Music row.
+- Settings, Music player page (in the Sharing group, after Screen share): a Playing group with "Lower music while people talk" and the music quality. For the host, "Who can play music" is in the Room rules group of the Hosting page. Data usage has a Music row.
 - The tray tooltip adds "Playing music" while you play, and the menu has **Stop music**.
 
 ## 9.9 Tests
