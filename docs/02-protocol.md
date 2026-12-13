@@ -185,6 +185,7 @@ The first byte of the decrypted payload is the message type.
 | `0x16` | MusicAudioC2S | client to server |
 | `0x17` | MusicAudioS2C | server to client |
 | `0x18` | MusicNack | both |
+| `0x19` | HostRestarting | S->C |
 
 Types `0x09` to `0x0F` are screen sharing. They were added after v1.1.0, and older peers ignore them. Types `0x10` and `0x11` carry the sound of a share and were added after v1.2.0; older peers ignore them too (the payload type is a different namespace from the datagram type `0x10` of section 2.3). The design is in [08-screen-share.md](08-screen-share.md).
 
@@ -496,6 +497,17 @@ As MusicAudioC2S with the player's user ID after the message type (set by the se
 | sequence numbers | 2 each | u16 |
 
 From a listener to the server: the server answers each number it still has (the last 128 frames of the stream) as a MusicAudioS2C to that listener only. From the server to the player: frames the uplink did not deliver; the player sends them again as MusicAudioC2S with the same sequence number and the server relays them to everyone.
+
+#### HostRestarting (0x19)
+
+Sent by a host that restarts to install an update and will host the same room again (see [10-updates.md](10-updates.md)). The server sends it three times to every connected client and then stops without a Bye. It is optional: older clients ignore it and use their normal reconnect.
+
+| Field | Bytes | Value |
+|-------|-------|-------|
+| message type | 1 | `0x19` |
+| seconds | 2 | big-endian: how long the host expects to need |
+
+A client keeps reconnecting for `seconds` (clamped to 10 to 180) instead of giving up after 2 minutes. The value is cleared when the client is admitted again. Because the message arrives over the encrypted session, only the host can send it.
 
 ### 2.9.3 Relay rules
 

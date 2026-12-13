@@ -17,6 +17,7 @@ const (
 	CmdStopShare
 	CmdQuit
 	CmdStopMusic
+	CmdUpdate
 )
 
 // Commands that other processes (or tests) can post to the tray window.
@@ -46,6 +47,8 @@ type State struct {
 	Sharing bool
 	// PlayingMusic: this user plays an app's sound to the room (music player).
 	PlayingMusic bool
+	// UpdateReady: a verified update is waiting; the menu offers to restart.
+	UpdateReady bool
 }
 
 // Item is one menu entry.
@@ -74,6 +77,9 @@ func BuildMenu(s State) []Item {
 		if s.PlayingMusic {
 			items = append(items, Item{ID: CmdStopMusic, Text: "Stop music"})
 		}
+	}
+	if s.UpdateReady {
+		items = append(items, Item{Separator: true}, Item{ID: CmdUpdate, Text: "Restart to update"})
 	}
 	return append(items, Item{Separator: true}, Item{ID: CmdQuit, Text: "Quit"})
 }

@@ -60,3 +60,15 @@ func decode(blob []byte) (proto.Keypair, error) {
 	}
 	return kp, nil
 }
+
+// Protect encrypts plain for the current Windows user (DPAPI) under a purpose
+// string, so a blob made for one purpose cannot be opened as another (for
+// example an update resume file cannot be read as the identity file).
+func Protect(purpose string, plain []byte) ([]byte, error) {
+	return protectWith([]byte("squadvoice "+purpose+" v1"), plain)
+}
+
+// Unprotect reverses Protect for the same purpose and user.
+func Unprotect(purpose string, blob []byte) ([]byte, error) {
+	return unprotectWith([]byte("squadvoice "+purpose+" v1"), blob)
+}

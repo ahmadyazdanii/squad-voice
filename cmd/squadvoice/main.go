@@ -19,9 +19,11 @@ import (
 	"squadvoice/internal/client"
 	"squadvoice/internal/config"
 	"squadvoice/internal/engine"
+	"squadvoice/internal/resume"
 	"squadvoice/internal/sched"
 	"squadvoice/internal/tray"
 	"squadvoice/internal/ui"
+	"squadvoice/internal/update"
 )
 
 // version is set at build time: -ldflags "-X main.version=1.2.3".
@@ -35,7 +37,14 @@ const shutdownBudget = 3 * time.Second
 func main() {
 	dataFlag := flag.String("data", "", "use this folder for settings and identity (allows several instances)")
 	portFlag := flag.Int("port", 0, "UDP port to host on (default 7788)")
+	selfTest := flag.Bool("update-selftest", false, "print the version and exit (used to check a downloaded update)")
+	updatedFrom := flag.String("updated-from", "", "set by the updater: the version this one replaced")
+	resumeTok := flag.String("resume", "", "set by the updater: token of the resume file of the room to restore")
 	flag.Parse()
+	if *selfTest {
+		// Before anything else: no window, socket or file.
+		os.Exit(runSelfTest(os.Stdout, version))
+	}
 
 	dir := *dataFlag
 	if dir == "" {
@@ -62,6 +71,13 @@ func main() {
 	class := tray.ClassFor(trayKey)
 	if *dataFlag == "" {
 		release, first := singleInstance()
+		if !first && *updatedFrom != "" {
+			// The old version is still closing: wait for it to let go.
+			for i := 0; i < 100 && !first; i++ {
+				time.Sleep(200 * time.Millisecond)
+				release, first = singleInstance()
+			}
+		}
 		if !first {
 			// Another instance runs, maybe hidden in the tray: ask it to show itself.
 			if !tray.PostCommand(class, tray.MsgOpen) {
@@ -84,6 +100,16 @@ func main() {
 	}
 
 	a := &application{dir: dir, cfg: cfg, eng: eng, openReq: make(chan struct{}, 1), seen: map[uint32]bool{}}
+	a.startUpdater(*dataFlag != "")
+	if *updatedFrom != "" && *resumeTok != "" {
+		// This start is the restart of an update during a call: put the room back.
+		go func() {
+			defer recoverToLog(dir)
+			_, _ = eng.ResumeAfterUpdate(*resumeTok)
+		}()
+	} else {
+		resume.Remove(dir) // never leave a resume file for a later start
+	}
 	a.tr, err = tray.New(class, tray.Callbacks{
 		Open:       a.open,
 		Command:    a.command,
@@ -96,6 +122,7 @@ func main() {
 	a.gui = ui.New(ui.Options{
 		Backend: eng, Config: cfg, Title: windowTitle, OnMinimized: a.trimMemory,
 		OnChange: a.onChange, TrayAvailable: a.tr.Available, Version: version, OnOpenRequest: a.open,
+		Update: a.updControl(),
 	})
 
 	go func() {
@@ -127,6 +154,12 @@ type application struct {
 	prevEnd   client.Reason
 
 	inRoom atomic.Bool // connected (or reconnecting) in a room
+
+	updater    *update.Updater
+	exePath    string
+	afterLeave atomic.Bool // install the update when the user leaves the room
+	installMu  sync.Mutex
+	wasInRoom  bool
 }
 
 // trimMemory is called when the window is minimized. Paging out the working
@@ -165,6 +198,8 @@ func (a *application) command(id int) {
 		a.eng.StopShare()
 	case tray.CmdStopMusic:
 		a.eng.StopMusic()
+	case tray.CmdUpdate:
+		go a.installNow()
 	case tray.CmdQuit:
 		a.quit()
 	}
@@ -196,12 +231,19 @@ func (a *application) quit() { a.quitWith(true) }
 // quitWith is quit; closeTray is false when called on the tray thread itself
 // (logoff), which cannot wait for its own shutdown.
 func (a *application) quitWith(closeTray bool) {
+	a.quitFlow(closeTray, a.eng.Close)
+}
+
+// quitFlow is quitWith with the way the engine is closed: Close, or
+// CloseForUpdate when the room is handed to the new version.
+func (a *application) quitFlow(closeTray bool, closeEngine func()) {
 	a.quitOnce.Do(func() {
 		// Settings first: a slow network step (UPnP unmap) must not lose them.
 		_ = a.cfg.Flush()
+		a.swapOnQuit()
 		done := make(chan struct{})
 		go func() {
-			a.eng.Close()
+			closeEngine()
 			_ = a.cfg.Close()
 			if closeTray {
 				a.tr.Close()
@@ -235,6 +277,7 @@ func (a *application) onChange() {
 	s := a.eng.Snapshot()
 	inRoom := s.Phase == engine.PhaseConnected || s.Phase == engine.PhaseReconnecting
 	a.inRoom.Store(inRoom)
+	a.afterLeaveCheck(inRoom)
 	if inRoom {
 		sched.Boost() // stay on time while a game uses the CPU
 	} else {
@@ -250,6 +293,7 @@ func (a *application) onChange() {
 		Talking: inRoom && s.Talking,
 		People:  len(s.Users), Sharing: inRoom && s.MyShare.Active,
 		PlayingMusic: inRoom && s.Music.MyMusic(),
+		UpdateReady:  a.updateReady(),
 	})
 
 	hidden := !a.gui.WindowOpen()

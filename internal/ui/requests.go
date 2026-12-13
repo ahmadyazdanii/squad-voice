@@ -20,7 +20,7 @@ func (a *App) roomNotices(snap engine.Snapshot) []W {
 			return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D { return a.notice(gtx, ic, col, msg, nil) })
 		})
 	}
-	if snap.Phase == engine.PhaseReconnecting {
+	if snap.Phase == engine.PhaseReconnecting && !snap.HostUpdating {
 		add(icWarning, colWarn, "Connection lost. Reconnecting…")
 	}
 	if snap.AudioError != "" {
@@ -28,6 +28,12 @@ func (a *App) roomNotices(snap engine.Snapshot) []W {
 	}
 	if snap.Self.ServerMuted {
 		add(icBlock, colWarn, "The host has muted you.")
+	}
+	if snap.HostUpdating {
+		add(icInfo, colWarn, "Host is updating — reconnecting…")
+	}
+	if w := a.roomUpdateNotice(snap); w != nil {
+		items = append(items, w)
 	}
 	if snap.MyShare.EndReason != "" && !snap.MyShare.Active {
 		items = append(items, a.shareEndBanner(snap))

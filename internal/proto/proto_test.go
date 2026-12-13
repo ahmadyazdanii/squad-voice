@@ -540,3 +540,21 @@ func TestSanitizeName(t *testing.T) {
 		}
 	}
 }
+
+func TestHostRestarting(t *testing.T) {
+	b := AppendHostRestarting(nil, 180)
+	if s, err := ParseHostRestarting(b); err != nil || s != 180 {
+		t.Fatalf("%d %v", s, err)
+	}
+	if s, _ := ParseHostRestarting(AppendHostRestarting(nil, 1)); s != 10 {
+		t.Fatalf("lower clamp %d", s)
+	}
+	if s, _ := ParseHostRestarting(AppendHostRestarting(nil, 65535)); s != MaxHostRestartSeconds {
+		t.Fatalf("upper clamp %d", s)
+	}
+	for _, bad := range [][]byte{nil, {MsgHostRestarting}, append(b, 0), {MsgBye, 0, 20}} {
+		if _, err := ParseHostRestarting(bad); err == nil {
+			t.Errorf("%x accepted", bad)
+		}
+	}
+}

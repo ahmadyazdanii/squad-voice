@@ -209,3 +209,63 @@ func (m *Manager) Consume(id [8]byte, key [32]byte) error {
 	}
 	return nil
 }
+
+// State is one invite as it is carried over a host restart (see
+// Manager.Export). It contains the secret, so it may only be stored in an
+// encrypted file.
+type State struct {
+	Code     string    `json:"code"`
+	Created  time.Time `json:"created"`
+	Expires  time.Time `json:"expires"`
+	Uses     int       `json:"uses"`
+	UsesLeft int       `json:"usesLeft"`
+	Reserved bool      `json:"reserved"`
+	Holder   [32]byte  `json:"holder"`
+}
+
+// Export returns the active invites.
+func (m *Manager) Export() []State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.purgeLocked()
+	out := make([]State, 0, len(m.m))
+	for _, e := range m.m {
+		out = append(out, State{Code: e.code, Created: e.info.Created, Expires: e.info.Expires,
+			Uses: e.info.Uses, UsesLeft: e.info.UsesLeft, Reserved: e.reserved, Holder: e.holder})
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Created.Before(out[b].Created) })
+	return out
+}
+
+// Restore loads invites exported before a restart. Entries that are expired,
+// used up, malformed, or for another host are dropped; the rest keep their
+// secret, expiry, remaining uses and reservation. It returns how many were
+// restored.
+func (m *Manager) Restore(hostKey [32]byte, states []State) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, st := range states {
+		if len(m.m) >= MaxActive {
+			break
+		}
+		inv, err := Decode(st.Code)
+		if err != nil || inv.HostKey != hostKey {
+			continue
+		}
+		if st.Uses < 1 || st.Uses > MaxUses || st.UsesLeft < 1 || st.UsesLeft > st.Uses || !m.now().Before(st.Expires) ||
+			st.Expires.Sub(st.Created) > MaxExpiry {
+			continue
+		}
+		e := &entry{
+			info:   Info{ID: inv.ID(), Created: st.Created, Expires: st.Expires, Uses: st.Uses, UsesLeft: st.UsesLeft},
+			secret: inv.Secret, code: st.Code,
+		}
+		if st.Reserved && st.Holder != ([32]byte{}) {
+			e.reserved, e.holder = true, st.Holder
+		}
+		m.m[e.info.ID] = e
+		n++
+	}
+	return n
+}

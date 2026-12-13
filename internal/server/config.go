@@ -106,6 +106,10 @@ type Config struct {
 	// while running with SetMusicPolicy.
 	MusicPolicy MusicPolicy
 
+	// Resume, if set, restores the state a previous run of this host exported
+	// with ExportResume before an update restart.
+	Resume *ResumeState
+
 	Timings Timings
 	// Clock is used for invite expiry and display times (default time.Now).
 	Clock func() time.Time

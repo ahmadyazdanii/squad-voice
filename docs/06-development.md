@@ -95,7 +95,7 @@ Steps:
    git push origin vX.Y.Z
    ```
 
-GitHub Actions (`.github/workflows/release.yml`) then runs the tests and security scans, builds on Windows, and publishes `SquadVoice.exe`, the zip archive, and `SHA256SUMS.txt` to GitHub Releases.
+GitHub Actions (`.github/workflows/release.yml`) then runs the tests and security scans, builds on Windows, **signs the update manifest** (stable releases), and publishes `SquadVoice.exe`, the zip archive, `update.json`, `update.json.sig` and `SHA256SUMS.txt` to GitHub Releases. Prereleases are not signed for the updater, which ignores them.
 
 Rules:
 
@@ -103,3 +103,40 @@ Rules:
 - Only admins can create `v*` tags. A tag must point to a commit on `main`.
 - Published tags cannot be moved or deleted, so never reuse one. Release a new patch version instead.
 - To build locally with a version number, run `.\build.ps1 -Version 1.2.3`.
+
+
+### Release signing and keys
+
+The in-app updater ([10-updates.md](10-updates.md)) accepts only releases signed with an Ed25519 key whose public half is in `internal/update/keys.go`.
+
+**First setup (once, on a trusted machine):**
+
+1. Make a key pair. The private seed goes to a file you name (it is never printed and an existing file is never overwritten); only the public key is printed:
+
+   ```
+   go run ./tools/signrelease -keygen update-key.seed
+   ```
+
+2. Put the printed public key (base64, 44 characters ending in `=`) into the list in `internal/update/keys.go`:
+
+   ```go
+   var trustedKeysB64 = []string{
+       "BASE64-PUBLIC-KEY-HERE",
+   }
+   ```
+
+3. Create the repository secret **`SQUADVOICE_UPDATE_KEY`** (Settings > Secrets and variables > Actions) with the content of the seed file: **one line, the base64 of the 32-byte seed** (44 characters), nothing else. Then delete the seed file, or keep it only in a password manager. Never commit it.
+4. Release as usual. A stable tag build fails if the secret is missing, or if its seed does not match a public key embedded in `internal/update/keys.go` (so a wrong secret can never publish a release that no client would accept).
+
+The workflow builds `tools/signrelease` in its own step (without the secret) and runs it in one step that has the secret in its environment. It writes `dist/update.json` and `dist/update.json.sig` (included in `SHA256SUMS.txt` and the provenance attestation).
+
+**Rotating the key** (so installed copies keep updating):
+
+1. Make a new key pair (`-keygen`) and add its public key to `trustedKeysB64` **next to the old one**. Release this version, signed with the **old** key. Everyone who updates now trusts both keys.
+2. Wait until most people run that version.
+3. Replace the secret `SQUADVOICE_UPDATE_KEY` with the new seed. Release signed with the **new** key.
+4. In a later release remove the old public key from the list.
+
+If the signing key may have leaked: do step 1 to 3 at once, and tell people to download the new version by hand, because an attacker who has the old key can sign updates that the old list still accepts. Installed copies that only know the leaked key cannot be rescued by an update.
+
+Checks you can run locally: `go test ./internal/update ./tools/signrelease` (signing round trip with test keys generated inside the tests).

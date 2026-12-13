@@ -136,3 +136,19 @@ func TestMenuAndTooltipWhilePlayingMusic(t *testing.T) {
 		t.Fatalf("%d chars: %q", len(got), got)
 	}
 }
+
+func TestMenuUpdateItem(t *testing.T) {
+	got := texts(BuildMenu(State{UpdateReady: true}))
+	if !eq(got, []string{"Open SquadVoice", "-", "Restart to update", "-", "Quit"}) {
+		t.Fatalf("%v", got)
+	}
+	got = texts(BuildMenu(State{InRoom: true, UpdateReady: true}))
+	if got[len(got)-2] != "Restart to update" && got[len(got)-3] != "Restart to update" {
+		t.Fatalf("%v", got)
+	}
+	for _, it := range BuildMenu(State{}) {
+		if it.ID == CmdUpdate {
+			t.Fatal("update item without an update")
+		}
+	}
+}

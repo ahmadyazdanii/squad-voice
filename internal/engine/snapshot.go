@@ -157,6 +157,12 @@ type Snapshot struct {
 	SharePickerRequests uint64
 	// Music is the state of the music player (see MusicView).
 	Music MusicView
+	// HostUpdating: the host announced a restart for an update and this client
+	// waits for it to come back.
+	HostUpdating bool
+	// Resuming is a short message while this app rejoins or restores a room
+	// after its own update ("Updating... rejoining"); empty otherwise.
+	Resuming string
 }
 
 // ReasonText turns an end reason into a message for the user.
@@ -219,6 +225,10 @@ func (e *Engine) Snapshot() Snapshot {
 	s.MyShare = e.myShareView()
 	s.ShareCaps = e.shareCapsView(sess)
 	s.SafetyCode = st.SafetyCode
+	s.HostUpdating = st.HostRestarting
+	e.mu.Lock()
+	s.Resuming = e.resuming
+	e.mu.Unlock()
 	switch st.State {
 	case client.StateConnecting:
 		s.Phase = PhaseConnecting

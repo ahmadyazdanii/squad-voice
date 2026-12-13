@@ -239,6 +239,9 @@ func Start(cfg Config) (*Server, error) {
 		s.mh.policy = SharePolicyEveryone
 	}
 	s.sh.limit = max(cfg.ShareUploadLimitKbps, 0)
+	if cfg.Resume != nil {
+		s.restore(cfg.Resume)
+	}
 	s.vp.limitBps.Store(int64(s.sh.limit) * 125)
 	empty := []*sess{}
 	s.room.Store(&empty)
@@ -303,9 +306,34 @@ func (s *Server) Stop() { s.shutdown(true) }
 // Abort stops without notifying clients, as if the process had crashed.
 func (s *Server) Abort() { s.shutdown(false) }
 
-func (s *Server) shutdown(bye bool) {
+func (s *Server) shutdown(bye bool) { s.shutdownWith(bye, 0) }
+
+// Handoff stops the server for a restart that brings the room back (an
+// update): instead of Bye(HostClosed), every connected client is told the host
+// is restarting and should be waited for.
+func (s *Server) Handoff() { s.shutdownWith(false, proto.MaxHostRestartSeconds) }
+
+func (s *Server) shutdownWith(bye bool, restartSeconds uint16) {
 	s.stopOnce.Do(func() {
 		s.stopped.Store(true)
+		if restartSeconds > 0 {
+			s.mu.RLock()
+			all := make([]*sess, 0, len(s.sessions))
+			for _, sc := range s.sessions {
+				if sc.confirmed.Load() {
+					all = append(all, sc)
+				}
+			}
+			s.mu.RUnlock()
+			var p [3]byte
+			pl := proto.AppendHostRestarting(p[:0], restartSeconds)
+			for i := 0; i < 3; i++ {
+				for _, sc := range all {
+					s.sendPayload(sc, pl)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
 		if bye {
 			s.mu.RLock()
 			all := make([]*sess, 0, len(s.sessions))

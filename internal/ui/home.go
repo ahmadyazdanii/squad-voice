@@ -126,10 +126,15 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 						layout.Rigid(func(gtx C) D { return a.sub(gtx, "Private voice chat for your squad") }),
 					)
 				}),
-				layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &h.settings, icSettings, colSub, 40) }),
+				layout.Rigid(func(gtx C) D {
+					return a.withUpdateDot(gtx, 40, a.updateReady(), func(gtx C) D { return a.iconButton(gtx, &h.settings, icSettings, colSub, 40) })
+				}),
 			)
 		})
 	})
+	if w := a.homeUpdateBanner(gtx, snap); w != nil {
+		items = append(items, w)
+	}
 	for _, m := range a.notices(snap) {
 		m := m
 		items = append(items, func(gtx C) D {

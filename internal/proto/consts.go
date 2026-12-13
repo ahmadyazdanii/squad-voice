@@ -50,6 +50,9 @@ const (
 	MsgMusicAudioC2S = 0x16 // client -> server: one Opus frame of music
 	MsgMusicAudioS2C = 0x17 // server -> client: the same, with the player user ID
 	MsgMusicNack     = 0x18 // both ways: sequence numbers of music frames to send again
+
+	// Host restart for an update (added after v1.3.0; older clients ignore it).
+	MsgHostRestarting = 0x19 // server -> client: the host restarts and the room comes back
 )
 
 // Handshake modes in the Init payload.
