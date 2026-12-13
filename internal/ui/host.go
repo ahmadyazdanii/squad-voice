@@ -25,66 +25,6 @@ var expiryChoices = []struct {
 	d     time.Duration
 }{{"15 minutes", 15 * time.Minute}, {"1 hour", time.Hour}, {"24 hours", 24 * time.Hour}}
 
-func (a *App) section(title string, body W) W {
-	return func(gtx C) D {
-		return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D {
-			return panel(gtx, colPanel, 12, 14, func(gtx C) D {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return a.label(gtx, title, 15, colText, bold) }),
-					layout.Rigid(sp(10).Layout),
-					layout.Rigid(body),
-				)
-			})
-		})
-	}
-}
-
-func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
-	r := &a.room
-	h := snap.Host
-	if r.invite.Clicked(gtx) {
-		a.inviteUI.open = true
-	}
-	if r.lock.Update(gtx) {
-		a.be.SetLocked(r.lock.Value)
-	} else {
-		r.lock.Value = h.Locked
-	}
-	if r.showAddrBtn.Clicked(gtx) {
-		r.showAddr = !r.showAddr
-	}
-
-	var items []W
-	items = append(items, a.section("Invite friends", func(gtx C) D {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx C) D {
-				return a.sub(gtx, "The invite is copied to your clipboard and never shown here, because it contains your IP address. Send it privately.")
-			}),
-			layout.Rigid(sp(10).Layout),
-			layout.Rigid(func(gtx C) D {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				return a.buttonIcon(gtx, &r.invite, icLink, "Create invite", btnPrimary, 44, true)
-			}),
-			layout.Rigid(func(gtx C) D { return a.inviteList(gtx, h) }),
-		)
-	}))
-	items = append(items, a.section("Room", func(gtx C) D {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, func(gtx C) D {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return a.label(gtx, "Lock room", 14, colText) }),
-					layout.Rigid(func(gtx C) D { return a.sub(gtx, "No new people can join. People already in can reconnect.") }),
-				)
-			}),
-			layout.Rigid(spx(10).Layout),
-			layout.Rigid(func(gtx C) D { return a.toggle(gtx, &r.lock) }),
-		)
-	}))
-	items = append(items, a.section("Remembered devices", func(gtx C) D { return a.memberList(gtx, h) }))
-	items = append(items, a.section("Network", func(gtx C) D { return a.networkView(gtx, h.Network, s) }))
-	return items
-}
-
 func (a *App) inviteList(gtx C, h *engine.HostView) D {
 	if len(h.Invites) == 0 {
 		return layout.Inset{Top: 10}.Layout(gtx, func(gtx C) D { return a.sub(gtx, "No active invites.") })

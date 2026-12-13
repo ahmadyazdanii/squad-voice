@@ -1,0 +1,115 @@
+package ui
+
+import (
+	"gioui.org/io/key"
+	"gioui.org/layout"
+
+	"squadvoice/internal/config"
+	"squadvoice/internal/engine"
+)
+
+// The host panel: a page of the room window, opened with the crown of the
+// header. It holds what only the host does: invites, the lock, the remembered
+// devices and the network. People who wait to be let in are answered in the room
+// list; the panel only points there.
+
+// hostPanelKeys closes the panel with Escape.
+func (a *App) hostPanelKeys(gtx C) {
+	for {
+		ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
+		if !ok {
+			return
+		}
+		if e, ok := ev.(key.Event); ok && e.State == key.Press {
+			a.room.hostOpen = false
+		}
+	}
+}
+
+// hostPageHeader is the top of the page: the back arrow and the title.
+func (a *App) hostPageHeader(gtx C) D {
+	return layout.Inset{Left: pagePad, Right: pagePad, Top: 12, Bottom: 6}.Layout(gtx, func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &a.room.hostBack, icBack, colText, 42) }),
+			layout.Rigid(spx(6).Layout),
+			layout.Rigid(func(gtx C) D { return a.h1(gtx, "Hosting") }),
+		)
+	})
+}
+
+func (a *App) section(title string, body W) W {
+	return func(gtx C) D {
+		return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D {
+			return panel(gtx, colPanel, 12, 14, func(gtx C) D {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx C) D { return a.label(gtx, title, 15, colText, bold) }),
+					layout.Rigid(sp(10).Layout),
+					layout.Rigid(body),
+				)
+			})
+		})
+	}
+}
+
+// hostPanel returns the cards of the page.
+func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
+	r := &a.room
+	h := snap.Host
+	if r.invite.Clicked(gtx) {
+		a.inviteUI.open = true
+	}
+	if r.lock.Update(gtx) {
+		a.be.SetLocked(r.lock.Value)
+	} else {
+		r.lock.Value = h.Locked
+	}
+	if r.showAddrBtn.Clicked(gtx) {
+		r.showAddr = !r.showAddr
+	}
+	if r.waiting.Clicked(gtx) {
+		r.hostOpen = false
+	}
+
+	var items []W
+	if n := len(h.Pending); n > 0 {
+		items = append(items, func(gtx C) D {
+			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D {
+				return r.waiting.Layout(gtx, func(gtx C) D {
+					txt := strconvI(n) + " people are waiting to join. Tap to answer."
+					if n == 1 {
+						txt = "Someone is waiting to join. Tap to answer."
+					}
+					return a.notice(gtx, icPerson, colWarn, txt, nil)
+				})
+			})
+		})
+	}
+	items = append(items, a.section("Invite friends", func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				return a.sub(gtx, "The invite is copied to your clipboard and never shown here, because it contains your IP address. Send it privately.")
+			}),
+			layout.Rigid(sp(10).Layout),
+			layout.Rigid(func(gtx C) D {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				return a.buttonIcon(gtx, &r.invite, icLink, "Create invite", btnPrimary, 44, true)
+			}),
+			layout.Rigid(func(gtx C) D { return a.inviteList(gtx, h) }),
+		)
+	}))
+	items = append(items, a.section("Room", func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, func(gtx C) D {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx C) D { return a.label(gtx, "Lock room", 14, colText) }),
+					layout.Rigid(func(gtx C) D { return a.sub(gtx, "No new people can join. People already in can reconnect.") }),
+				)
+			}),
+			layout.Rigid(spx(10).Layout),
+			layout.Rigid(func(gtx C) D { return a.toggle(gtx, &r.lock) }),
+		)
+	}))
+	items = append(items, a.section("Remembered devices", func(gtx C) D { return a.memberList(gtx, h) }))
+	items = append(items, a.section("Network", func(gtx C) D { return a.networkView(gtx, h.Network, s) }))
+	return items
+}

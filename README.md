@@ -28,11 +28,11 @@
 <table>
 <tr>
 <td align="center" width="240"><img src="docs/images/home.png" alt="Home screen with Host and Join options" width="240"><br><sub><b>Home</b><br>Host a room or join one</sub></td>
-<td align="center" width="240"><img src="docs/images/host.png" alt="Host view with the invite manager" width="240"><br><sub><b>Host</b><br>Create and manage invites</sub></td>
+<td align="center" width="240"><img src="docs/images/host.png" alt="Hosting page with the invite manager" width="240"><br><sub><b>Hosting</b><br>Create and manage invites</sub></td>
 <td align="center" width="240"><img src="docs/images/room.png" alt="Room view with the user list and voice controls" width="240"><br><sub><b>Room</b><br>Users and voice controls</sub></td>
 </tr>
 <tr>
-<td align="center" width="240"><img src="docs/images/music.png" alt="Music player card showing the current track and cover" width="240"><br><sub><b>Music player</b><br>Track, cover and volume</sub></td>
+<td align="center" width="240"><img src="docs/images/music.png" alt="Music strip showing the current track and cover" width="240"><br><sub><b>Music player</b><br>Track, cover and volume</sub></td>
 <td align="center" width="240"><img src="docs/images/music-picker.png" alt="Picker listing the applications that are playing sound" width="240"><br><sub><b>Music picker</b><br>Choose the app to play</sub></td>
 <td align="center" width="240"><img src="docs/images/share-picker.png" alt="Screen share picker with window and screen previews" width="240"><br><sub><b>Share picker</b><br>Choose a window or screen</sub></td>
 </tr>
@@ -107,7 +107,7 @@ A secondary feature. Share one window or monitor with the room.
 
 1. Open SquadVoice and click **Host a room**.
 2. Allow the Windows Firewall prompt.
-3. Go to the **Host** tab and click **Create invite**.
+3. Click the crown button at the top of the room and click **Create invite**.
 4. Send the invite privately to one friend.
 5. When they join, compare the **safety code** with them over another channel, such as a call or a message. If the codes match, choose **Allow once** or **Allow and remember**. If they differ, click **Deny**.
 

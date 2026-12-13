@@ -9,6 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+
 	"squadvoice/internal/config"
 	"squadvoice/internal/engine"
 	"squadvoice/internal/media"
@@ -148,43 +152,49 @@ func musicScenarios() []scenario {
 	noIcons.music.icons = nil
 	add("72h-picker-nothing-selected-no-icons", 420, 700, 0, noIcons)
 
-	// The Music player card, in every state.
-	card := func(name string, host bool, mod func(*engine.MusicView), w, h int) {
+	// The music strip above the voice bar, in every state.
+	card := func(name string, host bool, mod func(*engine.MusicView), w, h int, pre func(*App)) {
 		a, _ := musicApp(musicSnap(host, mod))
-		add(name, w, h, 330, a)
+		if pre != nil {
+			pre(a)
+		}
+		add(name, w, h, 0, a)
 	}
-	card("73-music-playing-art", false, listening, 420, 640)
-	card("73b-music-playing-no-art", false, func(m *engine.MusicView) { listening(m); m.Art, m.ArtVersion = nil, 2 }, 420, 640)
-	card("73c-music-silent", false, func(m *engine.MusicView) { listening(m); m.Playing = false }, 420, 640)
-	card("73d-music-self-controls", false, playing, 420, 640)
-	card("73e-music-self-paused", false, func(m *engine.MusicView) { playing(m); m.Playing, m.Paused = false, true }, 420, 640)
+	open := func(a *App) { a.music.strip.expanded = true }
+	card("73-music-playing-art", false, listening, 420, 640, nil)
+	card("73-music-playing-art-expanded", false, listening, 420, 640, open)
+	card("73b-music-playing-no-art", false, func(m *engine.MusicView) { listening(m); m.Art, m.ArtVersion = nil, 2 }, 420, 640, nil)
+	card("73c-music-silent", false, func(m *engine.MusicView) { listening(m); m.Playing = false }, 420, 640, nil)
+	card("73d-music-self-controls", false, playing, 420, 640, nil)
+	card("73e-music-self-paused", false, func(m *engine.MusicView) { playing(m); m.Playing, m.Paused = false, true }, 420, 640, nil)
 	card("73f-music-self-no-media-session", false, func(m *engine.MusicView) {
 		playing(m)
 		m.CanControl, m.Title, m.Artist, m.Art = false, "", "", nil
-	}, 420, 640)
-	card("73g-music-host-stop", true, listening, 420, 640)
-	card("73h-music-muted-and-quiet", false, func(m *engine.MusicView) { listening(m); m.Muted, m.Percent = true, 60 }, 420, 640)
-	card("73i-music-volume-150", false, func(m *engine.MusicView) { listening(m); m.Percent = 150 }, 420, 640)
+	}, 420, 640, nil)
+	card("73g-music-host-stop", true, listening, 420, 640, open)
+	card("73h-music-muted-and-quiet", false, func(m *engine.MusicView) { listening(m); m.Muted, m.Percent = true, 60 }, 420, 640, open)
+	card("73i-music-volume-150", false, func(m *engine.MusicView) { listening(m); m.Percent = 150 }, 420, 640, open)
 	card("73j-music-long-title", false, func(m *engine.MusicView) {
 		listening(m)
 		m.Title = "Sandstorm (Radio Edit) [Remastered 2009] - Extended Original Mix"
 		m.Artist = "Darude featuring several other artists"
 		m.PlayerName = "A person with a very long display name"
-	}, 420, 640)
+	}, 420, 640, nil)
 	card("73k-music-persian", false, func(m *engine.MusicView) {
 		listening(m)
 		m.Title, m.Artist, m.PlayerName = "ای ایران", "گروه ماهور", "علی رضایی"
-	}, 420, 640)
-	card("73l-music-app-name-only", false, func(m *engine.MusicView) { listening(m); m.Title, m.Artist, m.Art = "", "", nil }, 420, 640)
-	card("73m-music-narrow", false, listening, 340, 560)
-	card("73n-music-narrow-self", false, playing, 340, 560)
-	card("73o-music-narrow-host", true, listening, 340, 560)
+	}, 420, 640, nil)
+	card("73l-music-app-name-only", false, func(m *engine.MusicView) { listening(m); m.Title, m.Artist, m.Art = "", "", nil }, 420, 640, nil)
+	card("73m-music-narrow", false, listening, 340, 560, nil)
+	card("73m-music-narrow-expanded", false, listening, 340, 560, open)
+	card("73n-music-narrow-self", false, playing, 340, 560, nil)
+	card("73o-music-narrow-host", true, listening, 340, 560, open)
 	busy, _ := musicApp(musicSnap(false, listening))
 	busy.showToast("Sara is already playing music.")
 	busy.toastEnd = time.Now().Add(time.Hour) // still there when the picture is taken
 	add("74-music-busy-for-others-with-hint", 420, 640, 0, busy)
 	ended, _ := musicApp(musicSnap(false, func(m *engine.MusicView) { m.EndReason = "The host stopped your music." }))
-	add("74b-music-ended-banner", 420, 640, 330, ended)
+	add("74b-music-ended-banner", 420, 640, 0, ended)
 
 	// Data usage with the Music row, and the settings entries.
 	data := func(name string, host bool, d func(*engine.DataView), tab settingsTab, w, h int) {
@@ -228,9 +238,15 @@ func TestMusicScenariosLayOut(t *testing.T) {
 
 func roomFrames(a *App, w, h int) *frames { return &frames{w: w, h: h} }
 
-// headerMusicPoint is where the music action sits in a header of width w (the
-// gear is the last 40 dp, the music action the 40 before it).
-func headerMusicPoint(w int) image.Point { return image.Pt(w-pagePad-40-20, 14+20) }
+// The header buttons are 40 dp wide; the gear is the last, and the crown (host
+// only) and the music action are the ones before it. The glyph of a button
+// sits 9 dp inside its box, and the header leaves 10 dp at the right.
+func headerButtonPoint(w, fromRight int) image.Point {
+	return image.Pt(w-10-40*fromRight+20, 12+20)
+}
+
+// headerMusicPoint is where the music action sits in a guest's header.
+func headerMusicPoint(w int) image.Point { return headerButtonPoint(w, 2) }
 
 func TestMusicHeaderActionOpensPickerAndListsApps(t *testing.T) {
 	a, fb := musicApp(musicSnap(false, nil))
@@ -292,7 +308,7 @@ func TestMusicHeaderActionExplainsWhyNot(t *testing.T) {
 		"no capture": {musicSnap(false, func(m *engine.MusicView) {
 			m.CaptureOK, m.CaptureReason = false, "Needs Windows 10 version 2004 or newer."
 		}), "Needs Windows 10 version 2004 or newer."},
-		"playing": {musicSnap(false, playing), "Your music is playing. Stop it on the Music player card."},
+		"playing": {musicSnap(false, playing), "Your music is playing. Stop it with the stop button above the voice bar."},
 	} {
 		a, _ := musicApp(c.sn)
 		f := &frames{w: 420, h: 640}
@@ -359,19 +375,45 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-func TestMusicCardControls(t *testing.T) {
-	// Listener: the mute button and the slider reach the engine; no stop.
+// stripBand is the part of the window where the music strip is: above the voice
+// bar, which is about 165 dp high.
+func stripBand(h int) (from, to int) { return h - 340, h - 165 }
+
+// clickBand clicks along the vertical line x through the band until done. pre
+// runs before every click (to put a state back that an earlier click changed).
+func clickBand(f *frames, a layouter, x int, done func() bool, pre ...func()) bool {
+	from, to := stripBand(f.h)
+	for y := to; y >= from; y -= 3 {
+		for _, p := range pre {
+			p()
+		}
+		f.click(a, image.Pt(x, y))
+		if done() {
+			return true
+		}
+	}
+	return false
+}
+
+func TestMusicStripListenerControls(t *testing.T) {
 	a, fb := musicApp(musicSnap(false, listening))
 	f := &frames{w: 420, h: 640}
 	f.frame(a)
-	var muteHit bool
-	for y := 100; y < 330 && !muteHit; y += 4 {
-		f.click(a, image.Pt(pagePad+12+18, y))
-		fb.music.mu.Lock()
-		muteHit = len(fb.music.muted) > 0
-		fb.music.mu.Unlock()
+	st := &a.music.strip
+	if st.expanded {
+		t.Fatal("the volume row is open from the start")
 	}
-	if !muteHit {
+	// The speaker button expands the strip, a second click collapses it.
+	if !clickBand(f, a, f.w-pagePad-19, func() bool { return st.expanded }) {
+		t.Fatal("the speaker button did not expand the strip")
+	}
+	f.click(a, image.Pt(f.w-pagePad-19, 0)) // elsewhere: nothing
+	if !st.expanded {
+		t.Fatal("collapsed by a click elsewhere")
+	}
+	// The volume row has the mute button at the left and a slider.
+	muted := func() bool { fb.music.mu.Lock(); defer fb.music.mu.Unlock(); return len(fb.music.muted) > 0 }
+	if !clickBand(f, a, pagePad+18, muted) {
 		t.Fatal("the mute button did not reach the backend")
 	}
 	if fb.music.muted[0] != true {
@@ -379,46 +421,91 @@ func TestMusicCardControls(t *testing.T) {
 	}
 	// Dragging the slider sets the volume; the middle is 100%.
 	a2, fb2 := musicApp(musicSnap(false, func(m *engine.MusicView) { listening(m); m.Percent = 50 }))
+	a2.music.strip.expanded = true
 	f2 := &frames{w: 420, h: 640}
 	f2.frame(a2)
-	for y := 100; y < 330 && len(fb2.music.vol) == 0; y += 4 {
-		f2.click(a2, image.Pt(260, y))
+	vol := func() bool { fb2.music.mu.Lock(); defer fb2.music.mu.Unlock(); return len(fb2.music.vol) > 0 }
+	if !clickBand(f2, a2, 220, vol) {
+		t.Fatal("the slider did not reach the backend")
 	}
-	if len(fb2.music.vol) == 0 || fb2.music.vol[0] < 60 || fb2.music.vol[0] > 160 {
+	if v := fb2.music.vol[0]; v < 60 || v > 160 {
 		t.Fatalf("volume %v", fb2.music.vol)
+	}
+	// Collapse again with the speaker button.
+	if !clickBand(f, a, f.w-pagePad-19, func() bool { return !st.expanded }) {
+		t.Fatal("the speaker button did not collapse the strip")
+	}
+	// A listener has no stop button, not even expanded.
+	for _, c := range fb.music.called() {
+		if c == "stop" || c == "stop user 2" {
+			t.Fatalf("a listener stopped the music: %v", fb.music.called())
+		}
 	}
 }
 
-func TestMusicCardStopAndTransport(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		sn   engine.Snapshot
-		want string
-	}{
-		{"player stops", musicSnap(false, playing), "stop"},
-		{"host stops the player's music", musicSnap(true, listening), "stop user 2"},
-	} {
-		a, fb := musicApp(c.sn)
-		f := &frames{w: 420, h: 640}
-		f.frame(a)
-		hit := false
-		for y := 100; y < 360 && !hit; y += 4 {
-			f.click(a, image.Pt(f.w-60, y))
-			for _, call := range fb.music.called() {
-				hit = hit || call == c.want
+func TestMusicStripExpandedShowsTheVolume(t *testing.T) {
+	// The expanded strip is taller, by the volume row that opens above it.
+	height := func(expanded bool) int {
+		a, _ := musicApp(musicSnap(false, listening))
+		a.music.strip.expanded = expanded
+		var ops op.Ops
+		gtx := layout.Context{Ops: &ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Constraints{Max: image.Pt(420, 640)}}
+		return a.musicStrip(gtx, a.be.Snapshot()).Size.Y
+	}
+	c, e := height(false), height(true)
+	if c < 60 || e < c+36 {
+		t.Fatalf("collapsed %d, expanded %d", c, e)
+	}
+	// No music, no strip, and the state is forgotten.
+	a, _ := musicApp(musicSnap(false, nil))
+	a.music.strip.expanded = true
+	var ops op.Ops
+	gtx := layout.Context{Ops: &ops, Now: time.Now(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Constraints{Max: image.Pt(420, 640)}}
+	if d := a.musicStrip(gtx, a.be.Snapshot()); d.Size.Y != 0 || a.music.strip.expanded {
+		t.Fatalf("strip without music: %v expanded=%v", d.Size, a.music.strip.expanded)
+	}
+}
+
+func TestMusicStripStop(t *testing.T) {
+	// The player: the stop button is the last of the transport row.
+	a, fb := musicApp(musicSnap(false, playing))
+	f := &frames{w: 420, h: 640}
+	f.frame(a)
+	if !clickBand(f, a, f.w-pagePad-16, func() bool { return len(fb.music.called()) > 0 }) {
+		t.Fatal("no click reached the backend")
+	}
+	if got := fb.music.called(); got[0] != "stop" {
+		t.Fatalf("calls %v", got)
+	}
+	// The host who is not the player: the stop button is in the expanded row.
+	a, fb = musicApp(musicSnap(true, listening))
+	f = &frames{w: 420, h: 640}
+	f.frame(a)
+	a.music.strip.expanded = true
+	f.frame(a)
+	hit := func() bool {
+		for _, c := range fb.music.called() {
+			if c == "stop user 2" {
+				return true
 			}
 		}
-		if !hit {
-			t.Errorf("%s: calls %v", c.name, fb.music.called())
-		}
+		return false
 	}
-	// The player's transport buttons: previous, play/pause, next.
+	if !clickBand(f, a, f.w-pagePad-16, hit, func() { a.music.strip.expanded = true }) {
+		t.Fatalf("the host could not stop the music: %v", fb.music.called())
+	}
+}
+
+func TestMusicStripPlayerTransport(t *testing.T) {
 	a, fb := musicApp(musicSnap(false, playing))
 	f := &frames{w: 420, h: 640}
 	f.frame(a)
 	got := map[string]bool{}
-	for x := pagePad + 12; x < pagePad+12+140; x += 6 {
-		for y := 170; y < 330; y += 6 {
+	from, to := stripBand(f.h)
+	for x := f.w - pagePad - 150; x < f.w-pagePad-45; x += 5 {
+		for y := from; y < to; y += 5 {
 			f.click(a, image.Pt(x, y))
 		}
 	}
@@ -430,55 +517,48 @@ func TestMusicCardStopAndTransport(t *testing.T) {
 			t.Errorf("no %q in %v", want, fb.music.called())
 		}
 	}
+	if got["stop"] {
+		t.Errorf("the transport row stopped the music: %v", fb.music.called())
+	}
 	_ = media.Next
+	// A player cannot expand the strip: there is no speaker button.
+	if a.music.strip.expanded {
+		t.Fatal("the player's strip expanded")
+	}
 }
 
-func TestMusicCardOnlyWhileMusicPlays(t *testing.T) {
-	a, _ := musicApp(musicSnap(false, nil))
-	if len(a.musicCard(musicSnap(false, nil))) != 0 {
-		t.Fatal("a Music player card without music")
+func TestMusicStripOnlyWhileMusicPlays(t *testing.T) {
+	if musicStripShown(musicSnap(false, nil)) {
+		t.Fatal("a strip without music")
 	}
-	if len(a.musicCard(musicSnap(false, listening))) != 1 {
-		t.Fatal("no Music player card with music")
+	if !musicStripShown(musicSnap(false, listening)) {
+		t.Fatal("no strip with music")
 	}
-	_ = a
 }
 
 func TestMusicTextLines(t *testing.T) {
 	m := engine.MusicView{App: "Spotify", PlayerName: "Sara"}
-	if got := musicSubtitle(m); got != "Playing from Sara's Spotify" {
+	if got := musicOwner(m); got != "Sara's Spotify" {
 		t.Errorf("%q", got)
 	}
 	m.Self = true
-	if got := musicSubtitle(m); got != "Playing from your Spotify" {
+	if got := musicOwner(m); got != "your Spotify" {
 		t.Errorf("%q", got)
 	}
-	if got := musicSubtitle(engine.MusicView{}); got != "Playing from someone's an app" {
+	if got := musicOwner(engine.MusicView{}); got != "someone's an app" {
 		t.Errorf("%q", got)
 	}
 	for _, c := range []struct {
-		m    engine.MusicView
-		want string
+		m          engine.MusicView
+		title, sub string
 	}{
-		{engine.MusicView{Title: "T", Artist: "A"}, "T — A"},
-		{engine.MusicView{Title: "T"}, "T"},
-		{engine.MusicView{Artist: "A"}, "A"},
-		{engine.MusicView{}, ""},
+		{engine.MusicView{Title: "Blue Monday", Artist: "New Order", App: "Spotify", PlayerName: "Sara"}, "Blue Monday", "New Order · Sara's Spotify"},
+		{engine.MusicView{Title: "T", App: "Spotify", Self: true}, "T", "your Spotify"},
+		{engine.MusicView{Artist: "A", App: "Spotify", PlayerName: "Sara"}, "A", "Sara's Spotify"},
+		{engine.MusicView{App: "Spotify", PlayerName: "Sara"}, musicName, "Sara's Spotify"},
 	} {
-		if got := trackLine(c.m); got != c.want {
-			t.Errorf("trackLine %+v = %q", c.m, got)
-		}
-	}
-	for _, c := range []struct {
-		m    engine.MusicView
-		want string
-	}{
-		{engine.MusicView{Playing: true}, "PLAYING"},
-		{engine.MusicView{Self: true, Paused: true}, "PAUSED"},
-		{engine.MusicView{}, "SILENT"},
-	} {
-		if got, _, _ := musicStatus(c.m); got != c.want {
-			t.Errorf("status %+v = %q", c.m, got)
+		if title, sub := musicLines(c.m); title != c.title || sub != c.sub {
+			t.Errorf("musicLines %+v = %q, %q", c.m, title, sub)
 		}
 	}
 }
@@ -601,38 +681,22 @@ func TestDataUsageMusicRowText(t *testing.T) {
 	}
 }
 
-// With the host tabs a narrow header has no room for the music icon: the action
-// moves into the room list, and the title keeps its room.
-func TestMusicActionMovesIntoTheListWhenTheHeaderIsTight(t *testing.T) {
-	a, fb := musicApp(musicSnap(true, nil))
+// The narrow host header keeps all four buttons: the music action is reachable
+// at 340 dp, the crown and the gear sit to its right.
+func TestMusicActionReachableInNarrowHostHeader(t *testing.T) {
+	a, _ := musicApp(musicSnap(true, nil))
 	f := &frames{w: 340, h: 560}
 	f.frame(a)
-	if !a.music.tight {
-		t.Fatal("a 340 dp host header is not tight")
-	}
-	if rows := a.musicRow(fb.snap); len(rows) != 1 {
-		t.Fatal("no music row")
-	}
-	// The row opens the picker.
-	for y := 80; y < 260 && a.share.sheet != sheetMusic; y += 4 {
-		f.click(a, image.Pt(f.w/2, y))
-	}
+	f.click(a, headerButtonPoint(f.w, 3))
 	if a.share.sheet != sheetMusic {
-		t.Fatal("the row did not open the picker")
+		t.Fatal("the music action did not open the picker")
 	}
-	// Wide host header and guests keep the icon in the header.
-	for _, c := range []struct {
-		host bool
-		w    int
-	}{{true, 420}, {false, 340}, {false, 420}} {
-		b, _ := musicApp(musicSnap(c.host, nil))
-		(&frames{w: c.w, h: 560}).frame(b)
-		if b.music.tight {
-			t.Errorf("host=%v width=%d is tight", c.host, c.w)
-		}
-	}
-	// No row while music plays: the Music player card is there.
-	if len(a.musicRow(musicSnap(true, listening))) != 0 {
-		t.Fatal("music row beside the Music player card")
+	// The crown is the next one, then the gear.
+	b, _ := musicApp(musicSnap(true, nil))
+	g := &frames{w: 340, h: 560}
+	g.frame(b)
+	g.click(b, headerButtonPoint(g.w, 2))
+	if !b.room.hostOpen {
+		t.Fatal("the crown did not open the host panel")
 	}
 }

@@ -19,8 +19,8 @@ import (
 )
 
 // The music player UI of the main window: the header action, the app picker
-// sheet, and the glue between them. The Music player card of the room list is in
-// musiccard.go.
+// sheet, and the glue between them. The Music player strip above the voice bar is in
+// musicstrip.go.
 
 // musicQualities are the picker's quality choices, in button order.
 var musicQualities = [...]struct {
@@ -46,9 +46,7 @@ type musicUI struct {
 	list                layout.List
 	qual                [len(musicQualities)]widget.Clickable
 	dismiss             widget.Clickable
-	row                 widget.Clickable // the music action in the room list (tight header)
-	tight               bool
-	card                musicCardState
+	strip               musicStripState
 	ops                 map[uint32]opCache // GPU images of app icons by pid
 
 	// Written by background goroutines, guarded by App.mu.
@@ -210,7 +208,7 @@ func (a *App) musicButtonClicked(snap engine.Snapshot) {
 	m := snap.Music
 	switch {
 	case m.Self:
-		a.showToast("Your music is playing. Stop it on the Music player card.")
+		a.showToast("Your music is playing. Stop it with the stop button above the voice bar.")
 	case !m.Supported || !m.MayPlay:
 		a.showToast(musicReason(snap))
 	case !m.CaptureOK:
@@ -261,16 +259,9 @@ func (a *App) musicEndBanner(snap engine.Snapshot) W {
 		if a.music.dismiss.Clicked(gtx) {
 			a.be.DismissMusicEnd()
 		}
-		col := colWarn
 		return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-			return outlined(gtx, mix(colPanel, col, 0.14), mix(colPanel, col, 0.5), 10, 10, func(gtx C) D {
-				return layout.Flex{Alignment: layout.Start}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return a.icon(gtx, icMusic, 20, col) }),
-					layout.Rigid(spx(10).Layout),
-					layout.Flexed(1, func(gtx C) D { return a.label(gtx, snap.Music.EndReason, 13, colText) }),
-					layout.Rigid(spx(6).Layout),
-					layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &a.music.dismiss, icClose, colSub, 28) }),
-				)
+			return a.notice(gtx, icMusic, colWarn, snap.Music.EndReason, func(gtx C) D {
+				return a.iconButton(gtx, &a.music.dismiss, icClose, colSub, 28)
 			})
 		})
 	}
@@ -541,49 +532,9 @@ func (a *App) musicSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 			layout.Rigid(func(gtx C) D { return a.segmented(gtx, pb[:], pl[:], psel, 38) }),
 			layout.Rigid(sp(6).Layout),
 			layout.Rigid(func(gtx C) D {
-				return a.sub(gtx, "You can stop anyone's music from the Music player card. People are responsible for what they play.")
+				return a.sub(gtx, "You can stop anyone's music from the music strip or the person's sheet. People are responsible for what they play.")
 			}),
 		)
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
-}
-
-// musicRow is the music action as a slim row at the top of the room list, for a
-// header without room for its icon. It shows while no music plays (then the Music player
-// card is there instead).
-func (a *App) musicRow(snap engine.Snapshot) []W {
-	m := snap.Music
-	if m.Active {
-		return nil
-	}
-	return []W{func(gtx C) D {
-		mu := &a.music
-		if mu.row.Clicked(gtx) {
-			a.musicButtonClicked(snap)
-		}
-		enabled := m.Supported && m.MayPlay
-		return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-			return mu.row.Layout(gtx, func(gtx C) D {
-				pointer.CursorPointer.Add(gtx.Ops)
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				bg, fg := colPanel, colSub
-				if mu.row.Hovered() {
-					bg = colPanel2
-				}
-				if !enabled {
-					fg = colDim
-				}
-				return panel(gtx, bg, 12, 0, func(gtx C) D {
-					return layout.Inset{Left: 14, Right: 14, Top: 11, Bottom: 11}.Layout(gtx, func(gtx C) D {
-						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-							layout.Rigid(func(gtx C) D { return a.icon(gtx, icMusic, 20, fg) }),
-							layout.Rigid(spx(10).Layout),
-							layout.Flexed(1, func(gtx C) D { return a.label(gtx, "Play music for the room", 14, fg, bold, oneLine) }),
-							layout.Rigid(func(gtx C) D { return a.icon(gtx, icExpandMore, 20, colDim) }),
-						)
-					})
-				})
-			})
-		})
-	}}
 }

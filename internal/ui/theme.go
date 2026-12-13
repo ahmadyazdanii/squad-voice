@@ -134,6 +134,9 @@ func oneLine(l *material.LabelStyle)  { l.MaxLines = 1 }
 func center(l *material.LabelStyle)   { l.Alignment = text.Middle }
 func endAlign(l *material.LabelStyle) { l.Alignment = text.End }
 
+// mono sets the monospaced face (Go Mono, bundled), for codes people read aloud.
+func mono(l *material.LabelStyle) { l.Font.Typeface = "Go Mono" }
+
 func (a *App) label(gtx C, txt string, size unit.Sp, col color.NRGBA, opts ...labelOpt) D {
 	l := material.Label(a.th, size, txt)
 	l.Color = col
@@ -195,6 +198,8 @@ const (
 	icSkipNext
 	icSkipPrev
 	icStop
+	icCrown // drawn by hand, see icons.go
+	icMore  // three dots, drawn by hand
 )
 
 var iconData = map[iconID][]byte{
@@ -225,6 +230,10 @@ type iconKey struct {
 // color, so one instance is kept per combination.
 func (a *App) icon(gtx C, id iconID, size unit.Dp, col color.NRGBA) D {
 	px := gtx.Dp(size)
+	if draw := handIcons[id]; draw != nil {
+		draw(gtx, float32(px)/24, col)
+		return D{Size: image.Pt(px, px)}
+	}
 	k := iconKey{id, px, col}
 	ic := a.icons[k]
 	if ic == nil {

@@ -284,7 +284,7 @@ func shareScenarios() []scenario {
 	sn = shareRoom(true)
 	sn.Users[2].Sharing = true
 	a, _ = room(sn)
-	a.room.expanded = 3
+	a.room.sheet.id = 3
 	add("29b-host-stop-user-share", 420, 760, a)
 
 	settingsApp := func(host bool) *App {
