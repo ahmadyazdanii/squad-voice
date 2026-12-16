@@ -172,6 +172,7 @@ func FuzzRegistry(f *testing.F) {
 	f.Add([]byte{})
 	f.Add(bytes.Repeat([]byte{0xff}, MaxSignedRegistry+1))
 	withEnded := testRegistry(f, o, 4, newTestDevice(f, 2))
+	withEnded.MinPass = 0x01020304
 	withEnded.Ended = []PassID{{1}, {2}, {3}}
 	signedEnded, _ := withEnded.Sign(o.sign)
 	f.Add(signedEnded)
