@@ -783,6 +783,12 @@ func TestRelayMoveOfALocalRoom(t *testing.T) {
 	if _, still := bob.cfg.Get().Users[oldPref]; still {
 		t.Fatal("the old volume entry is still there")
 	}
+	// The old session still runs: what is changed now belongs to the moved room.
+	bob.e.SetUserVolume(bob.uid("Alice"), 70)
+	bob.e.SetMusicVolume(60)
+	if g := bob.cfg.Get(); g.User(config.UserKey(moved.HostKey, "Alice")).Percent != 70 || g.User(config.MusicPrefKey(moved.HostKey)).Percent != 60 {
+		t.Fatalf("a volume changed after the move was lost: %+v", g.Users)
+	}
 	if moved.RoomID != old.RoomID || moved.HostSign != old.HostSign || moved.HostDevice != old.HostDevice {
 		t.Fatal("the move changed who the owner is")
 	}

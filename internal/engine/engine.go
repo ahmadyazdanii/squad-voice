@@ -139,22 +139,26 @@ type Engine struct {
 	opMu sync.Mutex
 
 	// Lifecycle, guarded by mu.
-	mu          sync.Mutex
-	ident       *identity.Device
-	identErr    error
-	rstate      *roomstate.State
-	docs        atomic.Pointer[hostdocs.Docs] // the signed registry and rules of the room being hosted
-	dw          atomic.Pointer[docsWorker]    // keeps docs current while hosting
-	rhw         atomic.Pointer[relayHost]     // the same for a room on a relay
-	pinMu       sync.Mutex
-	pins        map[[32]byte][]byte // signing keys of the people allowed once, by device key
-	rooms       *client.RoomStore
-	mem         *members.Store
-	srv         *server.Server
-	rh          *relayHost // the relay the room is hosted on (instead of srv)
-	relays      *relaystore.Store
-	sess        *client.Session
-	hostKey     [32]byte // pinned host key of the current room, for per-user prefs
+	mu       sync.Mutex
+	ident    *identity.Device
+	identErr error
+	rstate   *roomstate.State
+	docs     atomic.Pointer[hostdocs.Docs] // the signed registry and rules of the room being hosted
+	dw       atomic.Pointer[docsWorker]    // keeps docs current while hosting
+	rhw      atomic.Pointer[relayHost]     // the same for a room on a relay
+	pinMu    sync.Mutex
+	pins     map[[32]byte][]byte // signing keys of the people allowed once, by device key
+	rooms    *client.RoomStore
+	mem      *members.Store
+	srv      *server.Server
+	rh       *relayHost // the relay the room is hosted on (instead of srv)
+	relays   *relaystore.Store
+	sess     *client.Session
+	hostKey  [32]byte // pinned host key of the current room
+	// prefKey is the host key the per-user prefs of the current room are kept
+	// under: hostKey, or the relay's key once the room has moved there while
+	// this session goes on.
+	prefKey     [32]byte
 	gen         uint64
 	endReason   client.Reason
 	dismissGen  uint64 // session generation whose end message the user dismissed
@@ -615,7 +619,7 @@ func (e *Engine) RemoveRoom(id string) {
 // beginLocked installs a new session. e.mu must be held.
 func (e *Engine) beginLocked(sess *client.Session, srv *server.Server, hostKey [32]byte, meter *udpsock.Meter) {
 	e.gen++
-	e.sess, e.srv, e.hostKey = sess, srv, hostKey
+	e.sess, e.srv, e.hostKey, e.prefKey = sess, srv, hostKey, hostKey
 	e.meter.Store(meter)
 	e.peerLoss.Store(0)
 	e.endReason = client.ReasonNone
@@ -810,7 +814,7 @@ func (e *Engine) onClientChange(s *client.Session) {
 		cues = e.diffRosterLocked(st.Roster, self)
 		e.saveLabelLocked(st.Roster)
 	}
-	hostKey := e.hostKey
+	hostKey := e.prefKey
 	e.mu.Unlock()
 
 	if st.State == client.StateConnected {
@@ -921,7 +925,7 @@ func (e *Engine) applyPrefLocked(rm *remote) {
 		return
 	}
 	e.mu.Lock()
-	hk := e.hostKey
+	hk := e.prefKey
 	e.mu.Unlock()
 	p := e.cfg.Get().User(config.UserKey(hk, rm.name.get()))
 	rm.setGain(float32(p.Percent) / 100)
@@ -1032,9 +1036,8 @@ func (e *Engine) setUserPref(id uint8, edit func(*config.UserPref), live func(*r
 		return
 	}
 	e.mu.Lock()
-	hk := e.hostKey
-	e.mu.Unlock()
-	key := config.UserKey(hk, name)
+	defer e.mu.Unlock() // a room move must not come in between
+	key := config.UserKey(e.prefKey, name)
 	p := e.cfg.Get().User(key)
 	edit(&p)
 	e.cfg.SetUser(key, p)
@@ -1045,9 +1048,8 @@ func (e *Engine) saveUserPref(rm *remote) {
 		return
 	}
 	e.mu.Lock()
-	hk := e.hostKey
-	e.mu.Unlock()
-	e.cfg.SetUser(config.UserKey(hk, rm.name.get()), config.UserPref{
+	defer e.mu.Unlock() // a room move must not come in between
+	e.cfg.SetUser(config.UserKey(e.prefKey, rm.name.get()), config.UserPref{
 		Percent: int(math.Round(float64(math.Float32frombits(rm.gain.Load())) * 100)), Muted: rm.muted.Load(),
 	})
 }

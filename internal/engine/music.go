@@ -473,10 +473,12 @@ func (e *Engine) setMusicPref(edit func(*config.UserPref)) {
 	edit(&p)
 	e.mus.applyPref(p)
 	e.mu.Lock()
-	hk, sess := e.hostKey, e.sess
+	sess := e.sess
+	if sess != nil {
+		e.cfg.SetUser(config.MusicPrefKey(e.prefKey), p)
+	}
 	e.mu.Unlock()
 	if sess != nil {
-		e.cfg.SetUser(config.MusicPrefKey(hk), p)
 		sess.SetMusicListen(!p.Muted)
 	}
 	e.notify()
