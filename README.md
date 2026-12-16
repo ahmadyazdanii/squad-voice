@@ -106,8 +106,8 @@ A secondary feature. Share one window or monitor with the room.
 
 ### Host
 
-1. Open SquadVoice and click **Host a room**.
-2. Allow the Windows Firewall prompt.
+1. Open SquadVoice and click **Host a room**. The first time, choose where the room should live: **On this PC**, or **On a private relay** (a small server you run; the room then stays open for remembered friends also when you are away, and your home IP address stays private).
+2. On this PC, SquadVoice asks whether it may ask your router to open a port; allow it or choose **Not now** (you can change it in **Settings → Hosting**). Allow the Windows Firewall prompt.
 3. Click the crown button at the top of the room and click **Create invite**.
 4. Send the invite privately to one friend.
 5. When they join, compare the **safety code** with them over another channel, such as a call or a message. If the codes match, choose **Allow once** or **Allow and remember**. If they differ, click **Deny**.
@@ -123,9 +123,9 @@ A secondary feature. Share one window or monitor with the room.
 
 | Problem | What to do |
 |---------|------------|
-| UPnP failed | Forward **UDP port 7788** to your PC on your router. |
+| The router did not open the port | Look at the **Network** card of the host panel. Forward **UDP port 7788** to your PC on your router, or host on a private relay. |
 | The host has a VPN on | Turn the VPN off while hosting, exclude SquadVoice from the VPN (split tunneling), or let someone without a VPN host. Guests can keep their VPN on. |
-| Behind CGNAT, so port forwarding is impossible | Use an overlay VPN such as Radmin VPN, Tailscale, or ZeroTier. Its address is included in the invite automatically. |
+| Behind CGNAT, so port forwarding is impossible (the host panel says so) | Host on a private relay, or use an overlay VPN such as Radmin VPN, Tailscale, or ZeroTier. Its address is included in the invite automatically. |
 | Invite rejected, or "Host unreachable" | Invites are single-use and expire after 1 hour by default. They are revoked when the host restarts. Ask the host for a new invite. |
 
 ## 🪟 Windows SmartScreen
