@@ -856,3 +856,48 @@ func TestRelayRemovedMemberCannotOpenAnythingAfterTheRekey(t *testing.T) {
 	hears(t, carol, dave, "Carol still hears Dave")
 	_ = carol
 }
+
+// A member that was offline when the owner added somebody gets the newer member
+// list from another member, with no owner, and saves it with the room.
+func TestRelayLateMemberGetsTheNewerDocumentsFromAnotherMember(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice := newNode(t, "Alice", nil)
+	bob := newNode(t, "Bob", nil)
+	carol := newNode(t, "Carol", nil)
+	erin := newNode(t, "Erin", nil)
+	dave := newNode(t, "Dave", nil)
+	claimAndHost(t, r, alice)
+	joinRelay(t, alice, bob, true)
+	joinRelay(t, alice, carol, true)
+	// the documents are saved with the room (a member), and the guest keeps its own pass
+	waitFor(t, "Bob saved the registry", func() bool { rs := bob.e.Rooms(); return len(rs) == 1 && len(rs[0].Registry) > 0 })
+	carol.e.Leave()
+	waitFor(t, "carol gone", func() bool { return len(alice.e.Snapshot().Users) == 2 })
+	v1 := carol.e.Rooms()[0].Registry
+	joinRelay(t, alice, erin, true) // registry version 2 lists Erin: Carol never saw it
+	joinRelay(t, alice, dave, false)
+	waitFor(t, "Dave saved his pass", func() bool { rs := dave.e.Rooms(); return len(rs) == 1 && len(rs[0].Pass) > 0 })
+	waitFor(t, "Bob holds the newer registry", func() bool {
+		return len(bob.e.Rooms()[0].Registry) > 0 && string(bob.e.Rooms()[0].Registry) != string(v1)
+	})
+	alice.e.Leave()
+	waitFor(t, "away", func() bool {
+		return bob.e.Snapshot().OwnerAway && erin.e.Snapshot().OwnerAway && dave.e.Snapshot().OwnerAway
+	})
+	if err := carol.e.JoinRoom(roomOf(carol)); err != nil {
+		t.Fatal(err)
+	}
+	carol.waitPhase(PhaseConnected)
+	waitFor(t, "Carol knows everybody", func() bool {
+		s := carol.e.Snapshot()
+		names := map[string]bool{}
+		for _, u := range s.Users {
+			names[u.Name] = true
+		}
+		return s.OwnerAway && names["Bob"] && names["Erin"] && names["Dave"]
+	})
+	waitFor(t, "Carol saved the newer registry", func() bool { return string(carol.e.Rooms()[0].Registry) != string(v1) })
+	waitFor(t, "audio streams", func() bool { return carol.fac.r() != nil && carol.fac.c() != nil })
+	hears(t, carol, erin, "Carol hears Erin")
+	hears(t, erin, carol, "Erin hears Carol")
+}

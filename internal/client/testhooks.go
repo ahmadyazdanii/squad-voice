@@ -32,4 +32,3 @@ func OpenVoiceWith(kr *e2e.Keyring, pl []byte) (uid uint8, opus []byte, err erro
 	opus, err = kr.OpenPacket(uid, e2e.StreamVoice, v.Epoch, aadVoice(v.Epoch, v.Seq, v.Flags), v.Sealed)
 	return uid, opus, err
 }
-

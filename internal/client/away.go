@@ -2,7 +2,6 @@ package client
 
 import (
 	"bytes"
-	"fmt"
 	"sort"
 	"time"
 
@@ -984,19 +983,4 @@ func (s *Session) relayMoved(mv *e2e.RelayMove, signed []byte) {
 	if f := s.cfg.OnRelayMove; f != nil {
 		f(mv, signed)
 	}
-}
-
-// DebugState describes the end-to-end state for diagnostics.
-func (s *Session) DebugState() string {
-	m := s.mp.Load()
-	if m == nil {
-		return "no member"
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	h := ""
-	for uid, p := range m.peers {
-		h += fmt.Sprintf(" [%d ch=%v acked=%v ver=%v]", uid, p.ch != nil, p.acked, p.ap.verified)
-	}
-	return fmt.Sprintf("mode=%d host=%d self=%d inRoster=%v roster=%v admitted=%v fwd=%v peers:%s", m.rl.mode, m.hostUID, m.selfUID.Load(), m.inRoster.Load(), m.roster != nil, m.rl.admitted, m.fwd, h)
 }
