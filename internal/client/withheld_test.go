@@ -84,3 +84,26 @@ func TestNormalRemovalDoesNotMakeAMemberAwayOrSilent(t *testing.T) {
 		t.Fatal("the removed member reads Ann")
 	}
 }
+
+// A person who is still in the newest registry is still a member, also when a
+// guest pass it held before it was remembered has ended: that is no sign of a
+// withheld list. Without a place in the registry the same ended pass is one.
+func TestEndedPassOfARememberedMemberIsNoWithheldList(t *testing.T) {
+	l, _, ann, bob, xan, docs := ownedLab(t)
+	*docs = l.registry(1, ann, bob, xan)
+	l.talkAll("hosted", ann, bob, xan)
+	ann.m.mu.Lock()
+	defer ann.m.mu.Unlock()
+	ann.m.rl.withheld = time.Time{}
+	ann.m.peers[xan.uid].ap.pass = &e2e.GuestPass{ID: e2e.PassID{1}, Issue: 1, Guest: xan.id, Name: "Xan"}
+	with := &e2e.Registry{MinPass: 2, Entries: []e2e.RegistryEntry{{Identity: bob.id, Name: "Bob"}, {Identity: xan.id, Name: "Xan"}}}
+	ann.m.noteWithheldLocked(with, with, time.Now())
+	if !ann.m.rl.withheld.IsZero() {
+		t.Fatal("a remembered member whose old pass ended counts as removed")
+	}
+	without := &e2e.Registry{MinPass: 2, Entries: with.Entries[:1]}
+	ann.m.noteWithheldLocked(without, without, time.Now())
+	if ann.m.rl.withheld.IsZero() {
+		t.Fatal("a guest whose pass ended does not count as removed")
+	}
+}

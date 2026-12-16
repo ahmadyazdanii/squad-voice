@@ -200,3 +200,21 @@ func TestShareKeyIsReplacedForAWatcherThatRestarted(t *testing.T) {
 		t.Fatal("the share key was given again to a watcher that restarted")
 	}
 }
+
+// The same device under another user ID (it reconnected while the forwarder still
+// lists its old one) opens a first channel there: the key it was given before must
+// not be given to it again.
+func TestKeyIsNotGivenAgainToTheSameDeviceUnderAnotherUserID(t *testing.T) {
+	l, ns := awayRoom(t, "Ann", "Bob")
+	l.talkAll("both", ns...)
+	ann, bob := ns[0], ns[1]
+	ann.m.mu.Lock()
+	defer ann.m.mu.Unlock()
+	rs := ann.m.keyForPeersLocked()
+	if !ann.m.mayGiveLocked(ann.m.peers[bob.uid], rs) {
+		t.Fatal("the key cannot be repeated on the channel it was given on")
+	}
+	if ann.m.mayGiveLocked(&peer{uid: 200, id: bob.id}, rs) {
+		t.Fatal("the same key is given to the device over another channel")
+	}
+}

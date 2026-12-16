@@ -78,10 +78,29 @@ func (m *member) markLostLocked(dev [32]byte) {
 }
 
 // mayGiveLocked reports whether ss may be given to p: it was made after the last
-// time the device behind p lost its state.
+// time the device behind p lost its state, and that device did not get it over
+// another channel. The second rule covers a device that comes back under another
+// user ID while the forwarder still lists the old one: that is a first channel of
+// a new peer entry, so nothing was replaced, but its keyring is empty all the same.
 func (m *member) mayGiveLocked(p *peer, ss *sealState) bool {
 	dev, ok := p.deviceKey()
-	return ok && ss.gen > m.floorOf(dev)
+	if !ok {
+		return false
+	}
+	if via := ss.given[dev]; via != nil && via != p.ch {
+		m.markLostLocked(dev)
+	}
+	return ss.gen > m.floorOf(dev)
+}
+
+// gaveLocked records the channel over which ss was given to the device behind p.
+func (ss *sealState) gaveLocked(p *peer) {
+	if dev, ok := p.channelKey(); ok {
+		if ss.given == nil {
+			ss.given = map[[32]byte]*pairLink{}
+		}
+		ss.given[dev] = p.ch
+	}
 }
 
 // channelReplacedLocked runs when p's channel was replaced by a new one that a
@@ -209,12 +228,13 @@ func (m *member) noteWithheldLocked(prev, reg *e2e.Registry, now time.Time) {
 		if mb.UserID == self || mb.Identity.Equal(m.self) || mb.Identity.Equal(m.host) {
 			continue
 		}
+		if _, is := reg.Find(mb.Identity.X25519); is {
+			continue // still a member, also if a guest pass it held before ended
+		}
 		if prev != nil {
 			if _, was := prev.Find(mb.Identity.X25519); was {
-				if _, is := reg.Find(mb.Identity.X25519); !is {
-					r.withheld = now.Add(withheldWait)
-					return
-				}
+				r.withheld = now.Add(withheldWait)
+				return
 			}
 		}
 		if p := m.peers[mb.UserID]; p != nil && p.ap.pass != nil && reg.EndsPass(p.ap.pass) {
