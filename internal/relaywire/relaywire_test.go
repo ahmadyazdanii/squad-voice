@@ -165,7 +165,7 @@ func TestMessageRoundTrips(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, d := range []Decide{{Seq: 1, WaitID: 5, Decision: DecideDeny}, {Seq: 2, WaitID: 5, Decision: DecideRemember},
-		{Seq: 3, WaitID: 5, Decision: DecideOnce, Pass: make([]byte, SignedGuestPassLen)}} {
+		{Seq: 3, WaitID: 5, Decision: DecideOnce, Pass: make([]byte, MinSignedGuestPassLen)}} {
 		got, err := ParseDecide(AppendDecide(nil, d))
 		if err != nil || got.Seq != d.Seq || got.Decision != d.Decision || !bytes.Equal(got.Pass, d.Pass) {
 			t.Fatal(err, got)
@@ -234,13 +234,13 @@ func TestParsersAreStrict(t *testing.T) {
 			t.Errorf("RegisterInvite %s accepted", name)
 		}
 	}
-	d := AppendDecide(nil, Decide{Seq: 1, WaitID: 3, Decision: DecideOnce, Pass: make([]byte, SignedGuestPassLen)})
 	for name, b := range map[string][]byte{
 		"once without pass": AppendDecide(nil, Decide{Seq: 1, WaitID: 3, Decision: DecideOnce}),
 		"deny with pass":    AppendDecide(nil, Decide{Seq: 1, WaitID: 3, Decision: DecideDeny, Pass: []byte{1}}),
 		"unknown decision":  AppendDecide(nil, Decide{Seq: 1, WaitID: 3, Decision: 9}),
 		"zero id":           AppendDecide(nil, Decide{Seq: 1, WaitID: 0, Decision: DecideDeny}),
-		"long pass":         append(bytes.Clone(d), 0),
+		"long pass":         AppendDecide(nil, Decide{Seq: 1, WaitID: 3, Decision: DecideOnce, Pass: make([]byte, MaxSignedGuestPassLen+1)}),
+		"short pass":        AppendDecide(nil, Decide{Seq: 1, WaitID: 3, Decision: DecideOnce, Pass: make([]byte, MinSignedGuestPassLen-1)}),
 	} {
 		if _, err := ParseDecide(b); err == nil {
 			t.Errorf("Decide %s accepted", name)
@@ -300,7 +300,7 @@ func TestChunks(t *testing.T) {
 	if _, err := Chunks(make([]byte, MaxChunk*MaxChunks+1)); err == nil {
 		t.Fatal("too big")
 	}
-	if SignedGuestPassLen != 1+8+8+32+32+ed25519.SignatureSize {
+	if MinSignedGuestPassLen != 1+8+8+32+32+1+1+ed25519.SignatureSize || MaxSignedGuestPassLen != 1+8+8+32+32+1+32+ed25519.SignatureSize {
 		t.Fatal("pass length")
 	}
 }

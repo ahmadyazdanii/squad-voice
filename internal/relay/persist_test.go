@@ -427,7 +427,7 @@ func TestRegistryFlagMatchesTheCryptoPackage(t *testing.T) {
 	if server.MaxGuestPasses < 16 {
 		t.Fatal("too few passes")
 	}
-	if relaywire.SignedGuestPassLen != e2e.SignedGuestPassLen || relaywire.MaxChunk*relaywire.MaxChunks < e2e.MaxSignedRegistry {
+	if relaywire.MinSignedGuestPassLen != e2e.MinSignedGuestPassLen || relaywire.MaxSignedGuestPassLen != e2e.MaxSignedGuestPassLen || relaywire.MaxChunk*relaywire.MaxChunks < e2e.MaxSignedRegistry {
 		t.Fatal("wire limits do not cover the documents")
 	}
 }

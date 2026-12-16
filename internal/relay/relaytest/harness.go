@@ -267,7 +267,7 @@ func (o *Owner) Rules(t testing.TB, version uint32, share, music e2e.Policy, lim
 // Pass signs a guest pass for a device.
 func (o *Owner) Pass(t testing.TB, guest *Device) ([]byte, e2e.PassID) {
 	t.Helper()
-	b, id, err := relayctl.NewGuestPass(o.Sign, o.Room, guest.ID)
+	b, id, err := relayctl.NewGuestPass(o.Sign, o.Room, guest.ID, "Guest")
 	if err != nil {
 		t.Fatal(err)
 	}

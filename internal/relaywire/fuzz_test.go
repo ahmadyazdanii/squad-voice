@@ -14,7 +14,7 @@ func FuzzOwnerMessages(f *testing.F) {
 		AppendRegisterInvite(nil, RegisterInvite{Seq: 1, Secret: secret, TTLSeconds: 5, Uses: 1}),
 		AppendRevokeInvite(nil, RevokeInvite{}),
 		AppendDecide(nil, Decide{WaitID: 1, Decision: DecideDeny}),
-		AppendDecide(nil, Decide{WaitID: 1, Decision: DecideOnce, Pass: make([]byte, SignedGuestPassLen)}),
+		AppendDecide(nil, Decide{WaitID: 1, Decision: DecideOnce, Pass: make([]byte, MinSignedGuestPassLen)}),
 		AppendPushDoc(nil, PushDoc{Kind: DocRules, Count: 1, Chunk: []byte{1}}),
 		AppendUserCmd(nil, MsgKick, UserCmd{UID: 1}),
 		AppendServerMute(nil, ServerMute{UID: 1, On: true}),

@@ -154,6 +154,11 @@ func hexN(s string, n int) ([]byte, bool) {
 	return b, err == nil && len(b) == n
 }
 
+func hexRange(s string, lo, hi int) ([]byte, bool) {
+	b, err := hex.DecodeString(s)
+	return b, err == nil && len(b) >= lo && len(b) <= hi
+}
+
 // ----------------------------------------------------------------- key
 
 type keyFile struct {
@@ -418,7 +423,7 @@ func (s *Store) LoadPasses() (server.PassState, error) {
 		return out, fmt.Errorf("%w: %s", ErrCorrupt, PassesFile)
 	}
 	for _, a := range f.Active {
-		b, good := hexN(a, e2e.SignedGuestPassLen)
+		b, good := hexRange(a, e2e.MinSignedGuestPassLen, e2e.MaxSignedGuestPassLen)
 		if !good {
 			return out, fmt.Errorf("%w: %s", ErrCorrupt, PassesFile)
 		}

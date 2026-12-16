@@ -12,9 +12,11 @@ const LabelGuestPass = "squadvoice e2e v2 guest pass"
 
 // Guest pass sizes.
 const (
-	guestPassBodyLen = 1 + 8 + 8 + 32 + 32
-	// SignedGuestPassLen is the exact length of a signed guest pass.
-	SignedGuestPassLen = guestPassBodyLen + ed25519.SignatureSize
+	guestPassFixed = 1 + 8 + 8 + 32 + 32 + 1
+	// MinSignedGuestPassLen and MaxSignedGuestPassLen bound a signed guest pass
+	// (its length depends on the name it carries).
+	MinSignedGuestPassLen = guestPassFixed + 1 + ed25519.SignatureSize
+	MaxSignedGuestPassLen = guestPassFixed + MaxNameBytes + ed25519.SignatureSize
 	// MaxEndedPasses is how many ended pass IDs a PassSet remembers.
 	MaxEndedPasses = 1024
 )
@@ -30,26 +32,32 @@ type PassID [8]byte
 
 // GuestPass lets a person who was allowed once stay in a relay room while the
 // owner is away (design 11.7.1). It has no expiry: it ends when the guest
-// leaves, which the relay and the members record in a PassSet.
+// leaves, which the relay and the members record in a PassSet. It carries the
+// name the owner approved for the guest, so that members can show a name that
+// the owner signed (and not one the relay or the guest chose) while the owner
+// is away.
 //
-//	format(1)=1 | room(8) | pass ID(8) | guest X25519(32) | guest Ed25519(32) | signature(64)
+//	format(1)=1 | room(8) | pass ID(8) | guest X25519(32) | guest Ed25519(32) | nameLen(1) | name | signature(64)
 //	signature = Ed25519(owner, "squadvoice e2e v2 guest pass" || everything before it)
 type GuestPass struct {
 	Room  RoomID
 	ID    PassID
 	Guest PublicIdentity
+	Name  string // canonical, non-empty (as for roster members)
 }
 
 func (p *GuestPass) marshalBody() ([]byte, error) {
-	if !p.Guest.wellFormed() {
+	if !p.Guest.wellFormed() || !validName(p.Name) {
 		return nil, ErrMalformed
 	}
-	b := make([]byte, 0, SignedGuestPassLen)
+	b := make([]byte, 0, MaxSignedGuestPassLen)
 	b = append(b, 1)
 	b = append(b, p.Room[:]...)
 	b = append(b, p.ID[:]...)
 	b = append(b, p.Guest.X25519[:]...)
-	return append(b, p.Guest.Ed25519...), nil
+	b = append(b, p.Guest.Ed25519...)
+	b = append(b, byte(len(p.Name)))
+	return append(b, p.Name...), nil
 }
 
 // Sign returns the signed pass; owner is the room owner's signing key.
@@ -65,16 +73,21 @@ func (p *GuestPass) Sign(owner ed25519.PrivateKey) ([]byte, error) {
 }
 
 func parseGuestPassStructure(b []byte) (*GuestPass, []byte, []byte, error) {
-	if len(b) != SignedGuestPassLen || b[0] != 1 {
+	if len(b) < MinSignedGuestPassLen || len(b) > MaxSignedGuestPassLen || b[0] != 1 {
 		return nil, nil, nil, ErrMalformed
 	}
-	body, sig := b[:guestPassBodyLen], b[guestPassBodyLen:]
+	n := int(b[guestPassFixed-1])
+	if n == 0 || n > MaxNameBytes || len(b) != guestPassFixed+n+ed25519.SignatureSize {
+		return nil, nil, nil, ErrMalformed
+	}
+	body, sig := b[:guestPassFixed+n], b[guestPassFixed+n:]
 	p := &GuestPass{}
 	copy(p.Room[:], b[1:9])
 	copy(p.ID[:], b[9:17])
 	copy(p.Guest.X25519[:], b[17:49])
 	p.Guest.Ed25519 = bytes.Clone(b[49:81])
-	if !p.Guest.wellFormed() {
+	p.Name = string(b[guestPassFixed : guestPassFixed+n])
+	if !p.Guest.wellFormed() || !validName(p.Name) {
 		return nil, nil, nil, ErrMalformed
 	}
 	return p, body, sig, nil
