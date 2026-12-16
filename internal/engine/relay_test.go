@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	"squadvoice/internal/client"
 	"squadvoice/internal/relay/relaytest"
 )
 
@@ -195,6 +198,7 @@ func gapAround(t *testing.T, listener, speaker *node, settle time.Duration, tran
 func TestRelayTransitionsHaveNoAudibleGap(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{})
 	alice, bob, carol, dave := awayRoom(t, r)
+	kw := watchKeys(t, alice, bob, carol, dave)
 	rel := alice.e.Relays()[0].ID
 	// owner leaves while Bob talks and Carol listens
 	gap1, pk1 := gapAround(t, carol, bob, 2*time.Second, func() {
@@ -226,4 +230,113 @@ func TestRelayTransitionsHaveNoAudibleGap(t *testing.T) {
 	}
 	hears(t, alice, dave, "Alice hears Dave")
 	hears(t, dave, alice, "Dave hears Alice")
+	if n := kw.Check(); n < 8 {
+		t.Fatalf("only %d keys seen across both transitions", n)
+	} else {
+		t.Logf("%d sealing keys seen, none reused", n)
+	}
 }
+
+// keyWatcher watches the sealing keys of some nodes (E2EStats) and fails when a
+// key is used twice: the same (epoch, key ID) with another secret, the same
+// secret under another name, or a key that comes back after it was replaced.
+type keyWatcher struct {
+	t     *testing.T
+	nodes []*node
+	stop  chan struct{}
+	done  chan struct{}
+
+	mu   sync.Mutex
+	seen map[string]*keyLog // per node name and class
+}
+
+type keyLog struct {
+	order  []client.KeyInfo
+	byName map[[2]uint64]uint64 // (epoch, id) -> fingerprint
+	byFp   map[uint64][2]uint64
+	err    string
+}
+
+func watchKeys(t *testing.T, nodes ...*node) *keyWatcher {
+	w := &keyWatcher{t: t, nodes: nodes, stop: make(chan struct{}), done: make(chan struct{}), seen: map[string]*keyLog{}}
+	go w.run()
+	t.Cleanup(w.Stop)
+	return w
+}
+
+func (w *keyWatcher) sample() {
+	for _, n := range w.nodes {
+		s := n.e.cur.Load()
+		if s == nil {
+			continue
+		}
+		st := s.E2EStats()
+		for class, k := range map[string]client.KeyInfo{"room": st.RoomKey, "share": st.ShareKey} {
+			if k.Fingerprint == 0 {
+				continue
+			}
+			id := n.cfgName() + "/" + class
+			w.mu.Lock()
+			l := w.seen[id]
+			if l == nil {
+				l = &keyLog{byName: map[[2]uint64]uint64{}, byFp: map[uint64][2]uint64{}}
+				w.seen[id] = l
+			}
+			name := [2]uint64{uint64(k.Epoch), uint64(k.KeyID)}
+			if len(l.order) == 0 || l.order[len(l.order)-1] != k {
+				// a new key: it must never have been seen before
+				if _, again := l.byFp[k.Fingerprint]; again && l.err == "" {
+					l.err = fmt.Sprintf("%s: a key came back after it was replaced: %+v", id, k)
+				}
+				if fp, used := l.byName[name]; used && fp != k.Fingerprint && l.err == "" {
+					l.err = fmt.Sprintf("%s: the name (epoch %d, id %d) was used for two keys", id, k.Epoch, k.KeyID)
+				}
+				l.order = append(l.order, k)
+				l.byName[name], l.byFp[k.Fingerprint] = k.Fingerprint, name
+			}
+			w.mu.Unlock()
+		}
+	}
+}
+
+func (w *keyWatcher) run() {
+	defer close(w.done)
+	t := time.NewTicker(5 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-w.stop:
+			return
+		case <-t.C:
+			w.sample()
+		}
+	}
+}
+
+// Stop ends the watching (idempotent).
+func (w *keyWatcher) Stop() {
+	select {
+	case <-w.stop:
+	default:
+		close(w.stop)
+	}
+	<-w.done
+}
+
+// Check fails the test on a reused key and reports how many keys were seen.
+func (w *keyWatcher) Check() int {
+	w.t.Helper()
+	w.sample()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	total := 0
+	for _, l := range w.seen {
+		if l.err != "" {
+			w.t.Error(l.err)
+		}
+		total += len(l.order)
+	}
+	return total
+}
+
+func (n *node) cfgName() string { return n.cfg.Get().Name }
