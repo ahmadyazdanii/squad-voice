@@ -70,9 +70,9 @@ Client is the Noise initiator. The client pins the host static public key from t
 | Field | Size | Notes |
 |-------|------|-------|
 | timestamp | 8 (u64) | Unix time, milliseconds |
-| mode | 1 (u8) | `0` = member, `1` = invite |
-| invite ID | 8 | zeros if mode is member |
-| reserved | 33 | must be zero. In v1 these bytes were the user name; in v2 the forwarder never learns a name (it is in the signed member list, 2.12) |
+| mode | 1 (u8) | `0` = member, `1` = invite, `2` = claim (private relay only, see 2.13) |
+| invite ID | 8 | zeros if mode is member or claim |
+| reserved | 33 | must be zero. In claim mode bytes 17 to 48 are the claim proof and byte 49 is zero. In v1 these bytes were the user name; in v2 the forwarder never learns a name (it is in the signed member list, 2.12) |
 
 ### 2.4.4 mac1
 
@@ -603,7 +603,7 @@ Raw bytes, in order:
 
 | Field | Size | Notes |
 |-------|------|-------|
-| mode | 1 (u8) | `0` = local (the forwarder is the host's own app). `1` is reserved for a relay |
+| mode | 1 (u8) | `0` = local (the forwarder is the host's own app), `1` = relay (the forwarder is a private relay, 2.13) |
 | forwarder static public key | 32 | X25519; the key the Init is made to and mac1 is made with. In local mode it is the host device key |
 | host Ed25519 public key | 32 | the room authority; the member pins it and accepts member lists signed by it only |
 | host device X25519 public key | 32 | the responder of the member's pairwise channel to the host |
@@ -780,3 +780,67 @@ In local mode the host only maintains them; the relay phases will hand them to m
 - **Rules** (`"squadvoice e2e v2 rules"`): who may share (everyone, only the owner, nobody), who may play music, the video upload limit and the lock.
 
 A new version is signed only when the content changes.
+
+## 2.13 Private relay additions (phase 3)
+
+The private relay `squadvoice-relay` is the same forwarder as the host's own (2.9.3 relay rules, 2.8 limits), with these additions. The design is in [11-e2e-and-relay.md](11-e2e-and-relay.md), the operation in [12-relay.md](12-relay.md).
+
+### 2.13.1 Who may connect
+
+All Inits are Noise IKpsk2 v2 with mac1 made with the relay's public key. Everything not listed is dropped without any reply; the one exception is the update-required answer (2.5.2) to a mac1-valid Init of another version.
+
+| Init mode | PSK | The relay answers when |
+|---|---|---|
+| claim (2) | `HKDF-SHA256(claim code bytes, info "squadvoice relay claim psk")` | the relay has no owner, a claim code that is not expired (10 minutes) and unused, and the Init's claim proof matches |
+| member (0), owner | zero | the static key is the owner's X25519 key |
+| member (0), remembered | zero | the key is in the newest owner-signed registry and either the owner is connected or the entry has "can join without the owner" |
+| member (0), guest | zero | the key holds an active guest pass: allowed once and not left (Bye) or gone for more than the 2 minute reconnect window; ended pass IDs are kept for ever (the newest 1024) |
+| invite (1) | the invite secret | the owner registered the invite, it is not expired, used up or revoked, **and the owner is connected** |
+
+Claim proof (Init payload bytes 17 to 48): `HKDF-SHA256(claim code bytes, info "squadvoice relay claim proof")`. The relay stores the PSK and `SHA-256("squadvoice relay claim proof hash" || proof)`, never the code. The proof is what makes a wrong code fail silently: Noise IKpsk2 mixes the PSK in only after the first message, so the PSK alone would not stop the relay from answering.
+
+A claim code is 16 Crockford base32 characters (80 bits, `XXXX-XXXX-XXXX-XXXX`), single use, valid 10 minutes.
+
+### 2.13.2 Status and the owner
+
+The Status message (2.9.2) carries the user ID of the owner while the owner is connected and admitted, and **0 ("no host")** otherwise. In a relay the owner's session is the host's.
+
+### 2.13.3 Owner control messages (Data payload types 0x20 to 0x2E)
+
+Only the owner's own admitted session may send 0x21 to 0x29; from any other session they are dropped without an answer. 0x20 is accepted only on a claim session. Parsers demand the exact length; all integers are big endian. Messages 0x21 to 0x29 start with `type | seq(2)`; the relay answers each with an Ack and answers a retransmission (same seq, remembered for the last 128) with the first result without doing the work again. The sender retransmits until it is answered.
+
+| Type | Message | Layout after the type byte |
+|---|---|---|
+| 0x20 | Claim | seq(2) room(8) ed25519(32) binding(64): the owner's room ID, signing key and `Sign(ed25519, "squadvoice e2e v2 id" \|\| session X25519)` |
+| 0x21 | RegisterInvite | seq(2) id(8) secret(32) ttl seconds(4, 1 to 86400) uses(1, 1 to 15); `id` must be the invite ID of `secret`. Registering again changes nothing |
+| 0x22 | RevokeInvite | seq(2) id(8) |
+| 0x23 | Decide | seq(2) waiting id(4) decision(1): 0 deny, 1 allow once (followed by the 145 byte signed guest pass), 2 allow and remember (the owner then pushes a registry that holds the member) |
+| 0x24 | PushDoc | seq(2) kind(1: 1 registry, 2 rules) xfer(1) index(1) count(1, 1 to 7) chunk(1 to 1000): a signed document in chunks; the ack of the chunk that completes it carries the result |
+| 0x25 | Kick | seq(2) uid(1) |
+| 0x26 | ServerMute | seq(2) uid(1) on(1: 0 or 1) |
+| 0x27 | StopShare | seq(2) uid(1) |
+| 0x28 | StopMusic | seq(2) uid(1) |
+| 0x29 | Sync | seq(2): send the state now |
+| 0x2A | Ack | seq(2) code(1): 0 ok, 1 not found, 2 rejected, 3 full, 4 more chunks needed, 5 could not save |
+| 0x2B | RelayStatus | proto(1) flags(1) registry version(4) rules version(4) members(1) max members(1) waiting(1) invites(1) egress kbit/s(4) ingress kbit/s(4) uptime s(4) version length(1) version(0 to 24, printable ASCII) |
+| 0x2C | Waiting | count(1, at most 16) then per person: id(4) uid(1) transport key(32) age s(2). Names are not known to the relay: they come from the person's pairwise join request |
+| 0x2D | Invites | count(1, at most 32) then per invite: id(8) uses left(1) seconds left(4) reserved(1). Never the secret |
+| 0x2E | Members | count(1, at most 32) then per user: uid(1) transport key(32) flags(1: 1 owner, 2 guest, 4 server muted, 8 sharing, 16 music, 32 remembered) |
+
+The relay sends 0x2B to 0x2E to the owner on every change and at least every 2 seconds.
+
+The relay verifies every signed document with the owner's Ed25519 key stored at claim time, for the room ID stored at claim time, and accepts a registry or rules version only if it is strictly newer than the newest it holds (resending the held one is acknowledged). Guest passes are checked the same way and must be for the key of the waiting person. A removed registry member is disconnected at once. Rules (share and music policy, video upload limit, lock) are applied by the relay itself, also while the owner is away.
+
+### 2.13.4 Relay address `SQR1`
+
+`SQR1-` followed by Crockford base32 (case, spaces and dashes ignored) of:
+
+| Field | Size | Notes |
+|-------|------|-------|
+| format | 1 | `1` |
+| relay X25519 public key | 32 | the Noise static key and the key mac1 is made with |
+| candidate count | 1 | 1 to 8 |
+| candidates | per candidate: kind(1) = 4 or 6, address(4 or 16), port(2) | public addresses |
+| checksum | 2 | first 2 bytes of `SHA-256("squadvoice sqr1 checksum" \|\| everything before)` |
+
+The bytes without the checksum (at most 186) are what a signed relay move (2.12) carries. Relay invites (2.10) use mode `1` and put the relay key, the relay's candidates, and the owner's signing and device keys and room ID.

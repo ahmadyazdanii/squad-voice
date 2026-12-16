@@ -19,9 +19,13 @@ const Prefix = "SQ2-"
 // Decode tells them apart from garbage with ErrOldVersion.
 const OldPrefix = "SQ1-"
 
-// ModeLocal is the invite mode of a room hosted on the host's own PC. (Relay
-// mode is added with the relay.)
+// ModeLocal is the invite mode of a room hosted on the host's own PC.
 const ModeLocal = 0
+
+// ModeRelay is the invite mode of a room on a private relay (docs/12): the
+// forwarder key is the relay's, the candidates are the relay's addresses and the
+// host keys are the owner's.
+const ModeRelay = 1
 
 // MaxCandidates is the largest number of candidate addresses in an invite.
 const MaxCandidates = 8
@@ -82,7 +86,7 @@ func (i *Invite) Encode() (string, error) {
 	if len(i.Candidates) == 0 || len(i.Candidates) > MaxCandidates {
 		return "", ErrInvalid
 	}
-	if i.Mode != ModeLocal || i.HostSign == ([32]byte{}) || i.HostDevice == ([32]byte{}) {
+	if i.Mode > ModeRelay || i.HostSign == ([32]byte{}) || i.HostDevice == ([32]byte{}) {
 		return "", ErrInvalid
 	}
 	raw := make([]byte, 0, fixedLen+MaxCandidates*19+2)
@@ -151,7 +155,7 @@ func Decode(s string) (*Invite, error) {
 		return nil, ErrInvalid
 	}
 	inv := &Invite{Mode: body[0]}
-	if inv.Mode != ModeLocal {
+	if inv.Mode > ModeRelay {
 		return nil, ErrInvalid
 	}
 	copy(inv.HostKey[:], body[1:33])

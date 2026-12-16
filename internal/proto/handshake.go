@@ -91,21 +91,27 @@ func ParseUpdateRequired(d []byte) (hostVersion uint8, err error) {
 
 // InitPayload is the encrypted payload of an Init. Bytes 18 to 49 of the
 // marshalled form were the user name in protocol v1; in v2 the forwarder never
-// learns names, so they are reserved and must be zero.
+// learns names, so they are reserved and must be zero. Only in ModeClaim (a private
+// relay, docs/12) bytes 17 to 49 hold the claim proof and the invite ID is zero.
 type InitPayload struct {
 	TimestampMs uint64
 	Mode        uint8
 	InviteID    [8]byte
+	Claim       [32]byte
 }
 
 func (p *InitPayload) marshal() ([]byte, error) {
-	if p.Mode != ModeMember && p.Mode != ModeInvite {
+	if p.Mode != ModeMember && p.Mode != ModeInvite && p.Mode != ModeClaim {
+		return nil, ErrMalformed
+	}
+	if (p.Mode == ModeClaim && p.InviteID != ([8]byte{})) || (p.Mode != ModeClaim && p.Claim != ([32]byte{})) {
 		return nil, ErrMalformed
 	}
 	b := make([]byte, InitPayloadLen)
 	binary.BigEndian.PutUint64(b, p.TimestampMs)
 	b[8] = p.Mode
 	copy(b[9:17], p.InviteID[:])
+	copy(b[17:49], p.Claim[:])
 	return b, nil
 }
 
@@ -116,10 +122,20 @@ func parseInitPayload(b []byte) (InitPayload, error) {
 	}
 	p.TimestampMs = binary.BigEndian.Uint64(b)
 	p.Mode = b[8]
-	if p.Mode != ModeMember && p.Mode != ModeInvite {
+	if p.Mode != ModeMember && p.Mode != ModeInvite && p.Mode != ModeClaim {
 		return p, ErrMalformed
 	}
 	copy(p.InviteID[:], b[9:17])
+	if p.Mode == ModeClaim {
+		if p.InviteID != ([8]byte{}) {
+			return p, ErrMalformed
+		}
+		if b[49] != 0 {
+			return p, ErrMalformed
+		}
+		copy(p.Claim[:], b[17:49])
+		return p, nil
+	}
 	for _, v := range b[17:] {
 		if v != 0 {
 			return p, ErrMalformed // reserved: the name of protocol v1

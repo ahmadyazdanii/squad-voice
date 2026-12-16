@@ -1,0 +1,527 @@
+// Package relay is the program logic of squadvoice-relay: the state directory,
+// the command line and the run loop around internal/server's relay mode (see
+// docs/12-relay.md). It imports nothing that is specific to Windows.
+package relay
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"squadvoice/internal/atomicfile"
+	"squadvoice/internal/e2e"
+	"squadvoice/internal/invite"
+	"squadvoice/internal/proto"
+	"squadvoice/internal/relaywire"
+	"squadvoice/internal/server"
+)
+
+// File names in the data directory. Everything is mode 0600 in a 0700
+// directory. Nothing holds content or names.
+const (
+	KeyFile      = "relay.key"    // the relay's X25519 private key
+	ConfigFile   = "config.json"  // the public addresses and the port
+	OwnerFile    = "owner.json"   // the owner's public keys and room ID
+	ClaimFile    = "claim.json"   // a pending claim code (hashes only)
+	RegistryFile = "registry.sig" // newest owner-signed registry
+	RulesFile    = "rules.sig"    // newest owner-signed rules
+	InvitesFile  = "invites.json" // active invites, secrets included
+	PassesFile   = "passes.json"  // active and ended guest passes
+	StatusFile   = "status.json"  // written by a running relay, counts only
+	maxFileSize  = 1 << 20
+	formatNumber = 1
+)
+
+// ClaimTTL is how long a claim code stays valid.
+const ClaimTTL = 10 * time.Minute
+
+// ErrNotInitialized means the data directory holds no relay key.
+var ErrNotInitialized = errors.New("relay: not initialised (run `squadvoice-relay init`)")
+
+// ErrCorrupt wraps every failure to read saved state. The relay refuses to
+// start on it: it never replaces damaged state with an empty one, because an
+// empty state is an unclaimed relay.
+var ErrCorrupt = errors.New("relay: saved state is damaged")
+
+// Store is the state directory. It implements server.RelayStore.
+type Store struct{ dir string }
+
+// OpenDir prepares dir (created with mode 0700; an existing one must not be
+// accessible to others) and returns the store. It reads nothing.
+func OpenDir(dir string) (*Store, error) {
+	if dir == "" {
+		return nil, errors.New("relay: no data directory")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := tighten(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return &Store{dir: dir}, nil
+}
+
+// tighten makes sure path is not accessible to group and others (Unix only).
+func tighten(path string, perm fs.FileMode) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	if err := os.Chmod(path, perm); err != nil {
+		return fmt.Errorf("relay: %s is accessible to others and cannot be fixed: %w", path, err)
+	}
+	return nil
+}
+
+func (s *Store) path(name string) string { return filepath.Join(s.dir, name) }
+
+// Dir returns the directory.
+func (s *Store) Dir() string { return s.dir }
+
+func (s *Store) write(name string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(s.path(name), append(b, '\n'), 0o600)
+}
+
+func (s *Store) remove(name string) error {
+	err := os.Remove(s.path(name))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// readFile reads a state file with a size bound. ok is false for a file that
+// does not exist.
+func (s *Store) readFile(name string) (b []byte, ok bool, err error) {
+	p := s.path(name)
+	f, err := os.Open(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	if err := tighten(p, 0o600); err != nil {
+		return nil, false, err
+	}
+	b, err = io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(b) > maxFileSize {
+		return nil, false, fmt.Errorf("%w: %s is too large", ErrCorrupt, name)
+	}
+	return b, true, nil
+}
+
+func (s *Store) readJSON(name string, v any) (ok bool, err error) {
+	b, ok, err := s.readFile(name)
+	if err != nil || !ok {
+		return false, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return false, fmt.Errorf("%w: %s: %v", ErrCorrupt, name, err)
+	}
+	if dec.More() {
+		return false, fmt.Errorf("%w: %s: trailing data", ErrCorrupt, name)
+	}
+	return true, nil
+}
+
+func hexN(s string, n int) ([]byte, bool) {
+	b, err := hex.DecodeString(s)
+	return b, err == nil && len(b) == n
+}
+
+// ----------------------------------------------------------------- key
+
+type keyFile struct {
+	Version int    `json:"version"`
+	Private string `json:"private"`
+}
+
+// SaveKey stores the relay key (0600). It refuses to overwrite one.
+func (s *Store) SaveKey(k proto.Keypair) error {
+	if _, err := os.Stat(s.path(KeyFile)); err == nil {
+		return errors.New("relay: a relay key exists already")
+	}
+	return s.write(KeyFile, keyFile{Version: formatNumber, Private: hex.EncodeToString(k.Private[:])})
+}
+
+// LoadKey reads the relay key.
+func (s *Store) LoadKey() (proto.Keypair, error) {
+	var f keyFile
+	ok, err := s.readJSON(KeyFile, &f)
+	if err != nil {
+		return proto.Keypair{}, err
+	}
+	if !ok {
+		return proto.Keypair{}, ErrNotInitialized
+	}
+	b, good := hexN(f.Private, 32)
+	if f.Version != formatNumber || !good {
+		return proto.Keypair{}, fmt.Errorf("%w: %s", ErrCorrupt, KeyFile)
+	}
+	var priv [32]byte
+	copy(priv[:], b)
+	kp, err := proto.KeypairFromPrivate(priv)
+	if err != nil || kp.Public == ([32]byte{}) {
+		return proto.Keypair{}, fmt.Errorf("%w: %s", ErrCorrupt, KeyFile)
+	}
+	return kp, nil
+}
+
+// ---------------------------------------------------------------- config
+
+// Config is what `init` saves about the relay's public address.
+type Config struct {
+	Version int      `json:"version"`
+	Port    int      `json:"port"`
+	Public  []string `json:"public"` // ip:port candidates
+	Address string   `json:"address"`
+}
+
+// SaveConfig stores the config.
+func (s *Store) SaveConfig(c Config) error { c.Version = formatNumber; return s.write(ConfigFile, c) }
+
+// LoadConfig reads the config and checks that its address matches the key.
+func (s *Store) LoadConfig(key [32]byte) (Config, error) {
+	var c Config
+	ok, err := s.readJSON(ConfigFile, &c)
+	if err != nil {
+		return c, err
+	}
+	if !ok {
+		return c, fmt.Errorf("%w: %s is missing", ErrCorrupt, ConfigFile)
+	}
+	a, err := relaywire.DecodeAddress(c.Address)
+	if c.Version != formatNumber || c.Port < 1 || c.Port > 65535 || err != nil || a.Key != key {
+		return c, fmt.Errorf("%w: %s", ErrCorrupt, ConfigFile)
+	}
+	return c, nil
+}
+
+// ----------------------------------------------------------------- owner
+
+type ownerFile struct {
+	Version int    `json:"version"`
+	X25519  string `json:"x25519"`
+	Ed25519 string `json:"ed25519"`
+	Room    string `json:"room"`
+	Claimed string `json:"claimed"`
+}
+
+// SaveOwner implements server.RelayStore.
+func (s *Store) SaveOwner(o server.OwnerRecord) error {
+	return s.write(OwnerFile, ownerFile{Version: formatNumber, X25519: hex.EncodeToString(o.X25519[:]),
+		Ed25519: hex.EncodeToString(o.Ed25519[:]), Room: hex.EncodeToString(o.Room[:]), Claimed: o.Claimed.UTC().Format(time.RFC3339)})
+}
+
+// LoadOwner reads the owner (nil: unclaimed).
+func (s *Store) LoadOwner() (*server.OwnerRecord, error) {
+	var f ownerFile
+	ok, err := s.readJSON(OwnerFile, &f)
+	if err != nil || !ok {
+		return nil, err
+	}
+	x, ok1 := hexN(f.X25519, 32)
+	e, ok2 := hexN(f.Ed25519, 32)
+	r, ok3 := hexN(f.Room, 8)
+	t, terr := time.Parse(time.RFC3339, f.Claimed)
+	if f.Version != formatNumber || !ok1 || !ok2 || !ok3 || terr != nil {
+		return nil, fmt.Errorf("%w: %s", ErrCorrupt, OwnerFile)
+	}
+	o := &server.OwnerRecord{Claimed: t}
+	copy(o.X25519[:], x)
+	copy(o.Ed25519[:], e)
+	copy(o.Room[:], r)
+	if o.X25519 == ([32]byte{}) || o.Ed25519 == ([32]byte{}) || o.Room == ([8]byte{}) {
+		return nil, fmt.Errorf("%w: %s", ErrCorrupt, OwnerFile)
+	}
+	return o, nil
+}
+
+// ----------------------------------------------------------------- claim
+
+type claimFile struct {
+	Version   int    `json:"version"`
+	PSK       string `json:"psk"`
+	ProofHash string `json:"proofHash"`
+	Created   string `json:"created"`
+	Expires   string `json:"expires"`
+	Reset     bool   `json:"reset,omitempty"`
+}
+
+// SaveClaim implements server.RelayStore (nil removes the claim).
+func (s *Store) SaveClaim(c *server.ClaimRecord) error {
+	if c == nil {
+		return s.remove(ClaimFile)
+	}
+	return s.write(ClaimFile, claimFile{Version: formatNumber, PSK: hex.EncodeToString(c.PSK[:]),
+		ProofHash: hex.EncodeToString(c.ProofHash[:]), Created: c.Created.UTC().Format(time.RFC3339),
+		Expires: c.Expires.UTC().Format(time.RFC3339), Reset: c.Reset})
+}
+
+// LoadClaim reads the pending claim (nil: none).
+func (s *Store) LoadClaim() (*server.ClaimRecord, error) {
+	var f claimFile
+	ok, err := s.readJSON(ClaimFile, &f)
+	if err != nil || !ok {
+		return nil, err
+	}
+	p, ok1 := hexN(f.PSK, 32)
+	h, ok2 := hexN(f.ProofHash, 32)
+	cr, e1 := time.Parse(time.RFC3339, f.Created)
+	ex, e2 := time.Parse(time.RFC3339, f.Expires)
+	if f.Version != formatNumber || !ok1 || !ok2 || e1 != nil || e2 != nil {
+		return nil, fmt.Errorf("%w: %s", ErrCorrupt, ClaimFile)
+	}
+	c := &server.ClaimRecord{Created: cr, Expires: ex, Reset: f.Reset}
+	copy(c.PSK[:], p)
+	copy(c.ProofHash[:], h)
+	return c, nil
+}
+
+// NewClaim makes a fresh claim code and its record. The code is shown once and
+// not stored.
+func NewClaim(now time.Time, reset bool) (code string, rec *server.ClaimRecord, err error) {
+	code, err = relaywire.NewClaimCode()
+	if err != nil {
+		return "", nil, err
+	}
+	psk, proof, err := relaywire.ClaimSecrets(code)
+	if err != nil {
+		return "", nil, err
+	}
+	return code, &server.ClaimRecord{PSK: psk, ProofHash: relaywire.ProofHash(proof), Created: now, Expires: now.Add(ClaimTTL), Reset: reset}, nil
+}
+
+// -------------------------------------------------------------- documents
+
+// SaveRegistry implements server.RelayStore.
+func (s *Store) SaveRegistry(b []byte) error { return atomicfile.Write(s.path(RegistryFile), b, 0o600) }
+
+// SaveRules implements server.RelayStore.
+func (s *Store) SaveRules(b []byte) error { return atomicfile.Write(s.path(RulesFile), b, 0o600) }
+
+func (s *Store) loadDoc(name string, max int) ([]byte, error) {
+	b, ok, err := s.readFile(name)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if len(b) == 0 || len(b) > max {
+		return nil, fmt.Errorf("%w: %s", ErrCorrupt, name)
+	}
+	return b, nil
+}
+
+// ---------------------------------------------------------------- invites
+
+type inviteFile struct {
+	Version int            `json:"version"`
+	Invites []inviteRecord `json:"invites"`
+}
+
+type inviteRecord struct {
+	Secret   string `json:"secret"`
+	Created  string `json:"created"`
+	Expires  string `json:"expires"`
+	Uses     int    `json:"uses"`
+	UsesLeft int    `json:"usesLeft"`
+}
+
+// SaveInvites implements server.RelayStore.
+func (s *Store) SaveInvites(list []invite.Secret) error {
+	f := inviteFile{Version: formatNumber, Invites: []inviteRecord{}}
+	for _, in := range list {
+		f.Invites = append(f.Invites, inviteRecord{Secret: hex.EncodeToString(in.Secret[:]),
+			Created: in.Created.UTC().Format(time.RFC3339), Expires: in.Expires.UTC().Format(time.RFC3339), Uses: in.Uses, UsesLeft: in.UsesLeft})
+	}
+	return s.write(InvitesFile, f)
+}
+
+// LoadInvites reads the saved invites.
+func (s *Store) LoadInvites() ([]invite.Secret, error) {
+	var f inviteFile
+	ok, err := s.readJSON(InvitesFile, &f)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if f.Version != formatNumber || len(f.Invites) > invite.MaxActive {
+		return nil, fmt.Errorf("%w: %s", ErrCorrupt, InvitesFile)
+	}
+	out := make([]invite.Secret, 0, len(f.Invites))
+	for _, r := range f.Invites {
+		sb, ok := hexN(r.Secret, 32)
+		c, e1 := time.Parse(time.RFC3339, r.Created)
+		x, e2 := time.Parse(time.RFC3339, r.Expires)
+		if !ok || e1 != nil || e2 != nil {
+			return nil, fmt.Errorf("%w: %s", ErrCorrupt, InvitesFile)
+		}
+		in := invite.Secret{Created: c, Expires: x, Uses: r.Uses, UsesLeft: r.UsesLeft}
+		copy(in.Secret[:], sb)
+		out = append(out, in)
+	}
+	return out, nil
+}
+
+// ----------------------------------------------------------------- passes
+
+type passFile struct {
+	Version int      `json:"version"`
+	Active  []string `json:"active"`
+	Ended   []string `json:"ended"`
+}
+
+// SavePasses implements server.RelayStore.
+func (s *Store) SavePasses(p server.PassState) error {
+	f := passFile{Version: formatNumber, Active: []string{}, Ended: []string{}}
+	for _, a := range p.Active {
+		f.Active = append(f.Active, hex.EncodeToString(a))
+	}
+	for _, e := range p.Ended {
+		f.Ended = append(f.Ended, hex.EncodeToString(e[:]))
+	}
+	return s.write(PassesFile, f)
+}
+
+// LoadPasses reads the saved guest passes.
+func (s *Store) LoadPasses() (server.PassState, error) {
+	var f passFile
+	var out server.PassState
+	ok, err := s.readJSON(PassesFile, &f)
+	if err != nil || !ok {
+		return out, err
+	}
+	if f.Version != formatNumber || len(f.Active) > server.MaxGuestPasses || len(f.Ended) > e2e.MaxEndedPasses {
+		return out, fmt.Errorf("%w: %s", ErrCorrupt, PassesFile)
+	}
+	for _, a := range f.Active {
+		b, good := hexN(a, e2e.SignedGuestPassLen)
+		if !good {
+			return out, fmt.Errorf("%w: %s", ErrCorrupt, PassesFile)
+		}
+		out.Active = append(out.Active, b)
+	}
+	for _, e := range f.Ended {
+		b, good := hexN(e, 8)
+		if !good {
+			return out, fmt.Errorf("%w: %s", ErrCorrupt, PassesFile)
+		}
+		var id [8]byte
+		copy(id[:], b)
+		out.Ended = append(out.Ended, id)
+	}
+	return out, nil
+}
+
+// ClearOwnerState implements server.RelayStore: it removes everything that
+// belongs to an owner, the owner file last (so an interrupted clean-up is
+// finished by the next start, see Load).
+func (s *Store) ClearOwnerState() error {
+	for _, n := range []string{RegistryFile, RulesFile, InvitesFile, PassesFile, OwnerFile} {
+		if err := s.remove(n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ------------------------------------------------------------------- load
+
+// State is everything a relay loads at start.
+type State struct {
+	Key      proto.Keypair
+	Config   Config
+	Address  *relaywire.Address
+	Owner    *server.OwnerRecord
+	Claim    *server.ClaimRecord
+	Registry []byte
+	Rules    []byte
+	Invites  []invite.Secret
+	Passes   server.PassState
+}
+
+// Load reads and checks the whole directory. Any damaged or inconsistent file
+// is an error wrapping ErrCorrupt; nothing is ever repaired or reset here,
+// except the completion of a reset-owner that was interrupted.
+func (s *Store) Load() (*State, error) {
+	k, err := s.LoadKey()
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := s.LoadConfig(k.Public)
+	if err != nil {
+		return nil, err
+	}
+	addr, _ := relaywire.DecodeAddress(cfg.Address)
+	st := &State{Key: k, Config: cfg, Address: addr}
+	if st.Claim, err = s.LoadClaim(); err != nil {
+		return nil, err
+	}
+	if st.Owner, err = s.LoadOwner(); err != nil {
+		return nil, err
+	}
+	if st.Claim != nil && st.Claim.Reset && st.Owner != nil {
+		// reset-owner was interrupted after it wrote the new claim: finish it.
+		if err := s.ClearOwnerState(); err != nil {
+			return nil, err
+		}
+		st.Owner = nil
+	}
+	if st.Owner != nil {
+		st.Claim = nil // a claim file left behind by an interrupted claim
+		_ = s.SaveClaim(nil)
+	}
+	if st.Registry, err = s.loadDoc(RegistryFile, e2e.MaxSignedRegistry); err != nil {
+		return nil, err
+	}
+	if st.Rules, err = s.loadDoc(RulesFile, e2e.SignedRulesLen); err != nil {
+		return nil, err
+	}
+	if st.Invites, err = s.LoadInvites(); err != nil {
+		return nil, err
+	}
+	if st.Passes, err = s.LoadPasses(); err != nil {
+		return nil, err
+	}
+	if st.Owner == nil && (st.Registry != nil || st.Rules != nil || len(st.Invites) > 0 || len(st.Passes.Active) > 0) {
+		return nil, fmt.Errorf("%w: owner state without an owner (run `reset-owner` to start over)", ErrCorrupt)
+	}
+	if st.Owner != nil {
+		// Verify the documents now so the error names the file.
+		oid := OwnerIdentity(st.Owner)
+		if st.Registry != nil {
+			if r, err := e2e.ParseSignedRegistry(st.Registry, oid); err != nil || r.Room != e2e.RoomID(st.Owner.Room) {
+				return nil, fmt.Errorf("%w: %s does not verify under the owner key", ErrCorrupt, RegistryFile)
+			}
+		}
+		if st.Rules != nil {
+			if r, err := e2e.ParseSignedRules(st.Rules, oid); err != nil || r.Room != e2e.RoomID(st.Owner.Room) {
+				return nil, fmt.Errorf("%w: %s does not verify under the owner key", ErrCorrupt, RulesFile)
+			}
+		}
+	}
+	return st, nil
+}

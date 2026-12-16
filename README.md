@@ -192,7 +192,8 @@ All documentation is in [docs/](docs/):
 - [08-screen-share.md](docs/08-screen-share.md): screen sharing design, quality control, relay, and UI
 - [09-music-player.md](docs/09-music-player.md): music player design, capture, relay, repair, ducking, and UI
 - [10-updates.md](docs/10-updates.md): signed in-app updates and how a call survives one
-- [11-e2e-and-relay.md](docs/11-e2e-and-relay.md): design of end-to-end encryption and the private relay (planned)
+- [11-e2e-and-relay.md](docs/11-e2e-and-relay.md): design of end-to-end encryption and the private relay
+- [12-relay.md](docs/12-relay.md): the private relay server `squadvoice-relay` (Linux): install, claim, limits
 
 ## 🤝 Contributing
 

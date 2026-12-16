@@ -730,23 +730,50 @@ func TestMusicMetaRekeyedCopiesAreForwardedAtOnce(t *testing.T) {
 	w := ls[0]
 	a.startMusic(t, h, 2)
 	txt := proto.MusicMeta{Epoch: 2, Version: 1, Kind: proto.MetaText, Title: "A Song", Artist: "The Band"}
+	// copies counts the text copies w got that are sealed under key epoch ke.
+	// Counting per key epoch matters: the first copy can arrive twice, because
+	// the relay of a new track and the catch-up for members who lack it may both
+	// send it (a harmless duplicate).
+	copies := func(ke uint32) int {
+		n := 0
+		for _, p := range w.find(proto.MsgMusicMetaS2C, nil) {
+			if _, m, err := proto.ParseMusicMetaWireS2C(p); err == nil && m.Kind == proto.MetaText && m.KeyEpoch == ke {
+				n++
+			}
+		}
+		return n
+	}
+	// refill lets the player's own message limit recover, so that what is held
+	// back below is held back by the rule under test and not by that limit.
+	refill := func() { time.Sleep(time.Duration(1.5 / musicMetaRate * float64(time.Second))) }
+
+	start := time.Now()
 	a.send(appendMusicMetaKE(txt, 1))
-	eventually(t, 10*time.Second, "first copy", func() bool { return w.textMetas() == 1 })
-	for i := 0; i < 3; i++ {
+	eventually(t, 10*time.Second, "first copy", func() bool { return copies(1) >= 1 })
+	for i := 0; i < musicRekeyForwards; i++ {
 		a.send(appendMusicMetaKE(txt, 2))
 	}
-	eventually(t, 2*time.Second, "three copies of the new key epoch", func() bool { return w.textMetas() == 4 })
-	// A fourth copy of the same key epoch waits for the rate limit.
+	eventually(t, 10*time.Second, "three copies of the new key epoch", func() bool { return copies(2) >= musicRekeyForwards })
+	// A fourth copy of the same key epoch waits. The server repeats new track
+	// data once by itself after musicMetaRepeat; on a slow machine that repeat
+	// falls inside this test and is one more.
+	refill()
 	a.send(appendMusicMetaKE(txt, 2))
 	settle()
-	if n := w.textMetas(); n != 4 {
+	n, most := copies(2), musicRekeyForwards
+	if time.Since(start) >= musicMetaRepeat {
+		most++
+	}
+	if n > most {
 		t.Fatalf("%d copies forwarded, the fourth of a key epoch should wait", n)
 	}
 	// An older key epoch does not replace the cached copy, and is not forwarded.
+	refill()
+	old := copies(1)
 	a.send(appendMusicMetaKE(txt, 1))
 	settle()
-	if n := w.textMetas(); n != 4 {
-		t.Fatalf("a copy under an older key epoch was forwarded (%d)", n)
+	if n := copies(1); n != old {
+		t.Fatalf("a copy under an older key epoch was forwarded (%d, had %d)", n, old)
 	}
 	// A late joiner gets the newest copy from the cache.
 	late := h.shareMember(t)

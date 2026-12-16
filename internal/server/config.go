@@ -120,6 +120,11 @@ type Config struct {
 	// while running with SetMusicPolicy.
 	MusicPolicy MusicPolicy
 
+	// Relay, if set, makes the server a private relay's room (relay.go). Identity
+	// is then the relay key; HostClientKey, Members, Resume and the policies are
+	// not used (the owner sets rules by pushing signed documents).
+	Relay *RelayConfig
+
 	// Resume, if set, restores the state a previous run of this host exported
 	// with ExportResume before an update restart.
 	Resume *ResumeState

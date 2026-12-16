@@ -614,3 +614,50 @@ func TestPairMessages(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimPayload(t *testing.T) {
+	host, cli := mustKP(t), mustKP(t)
+	var proof [32]byte
+	proof[0], proof[31] = 7, 9
+	psk := [32]byte{1, 2, 3}
+	in, err := NewInitiator(cli, host.Public, psk, InitPayload{TimestampMs: 5, Mode: ModeClaim, Claim: proof})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewResponder(host, in.Datagram())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Payload.Mode != ModeClaim || r.Payload.Claim != proof || r.Payload.InviteID != ([8]byte{}) {
+		t.Fatalf("payload %+v", r.Payload)
+	}
+	resp, _, err := r.Respond(psk, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := in.Finish(resp); err != nil {
+		t.Fatal(err)
+	}
+	// a claim does not carry an invite ID, and the other modes carry no proof
+	if _, err := NewInitiator(cli, host.Public, psk, InitPayload{Mode: ModeClaim, InviteID: [8]byte{1}}); err == nil {
+		t.Fatal("claim with an invite ID")
+	}
+	for _, m := range []uint8{ModeMember, ModeInvite} {
+		if _, err := NewInitiator(cli, host.Public, psk, InitPayload{Mode: m, Claim: proof}); err == nil {
+			t.Fatalf("mode %d with a claim proof", m)
+		}
+	}
+	b := make([]byte, InitPayloadLen)
+	b[8], b[9] = ModeClaim, 1
+	if _, err := parseInitPayload(b); err == nil {
+		t.Fatal("claim payload with an invite ID parsed")
+	}
+	b[9], b[30] = 0, 1
+	if p, err := parseInitPayload(b); err != nil || p.Claim[13] != 1 {
+		t.Fatal("claim payload", err)
+	}
+	b[8] = ModeMember
+	if _, err := parseInitPayload(b); err == nil {
+		t.Fatal("member payload with reserved bytes parsed")
+	}
+}

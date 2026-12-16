@@ -70,6 +70,11 @@ const (
 const (
 	ModeMember = 0
 	ModeInvite = 1
+	// ModeClaim is used only towards a private relay (docs/12): the first
+	// connection of a new owner, keyed by the claim code. The payload then
+	// carries a claim proof (InitPayload.Claim); a forwarder that is not a
+	// relay drops it.
+	ModeClaim = 2
 )
 
 // Status values.

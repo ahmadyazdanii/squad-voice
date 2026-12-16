@@ -1,6 +1,6 @@
 # 11. End-to-end encryption and the private relay (design)
 
-Status: **design; phases 1 and 2 are implemented** (see "Implemented in phase 2" at the end). This document is the phase 0 deliverable of the roadmap in section 11.12. The wire layouts of what is implemented are in [02-protocol.md](02-protocol.md) (protocol v2); where this design and that chapter differ, the chapter is right and the difference is listed in the note below.
+Status: **design; phases 1 to 3 are implemented** (see "Implemented in phase 2" and "Implemented in phase 3" at the end). This document is the phase 0 deliverable of the roadmap in section 11.12. The wire layouts of what is implemented are in [02-protocol.md](02-protocol.md) (protocol v2); where this design and that chapter differ, the chapter is right and the difference is listed in the note below.
 
 ## 11.1 Goals
 
@@ -108,7 +108,7 @@ Binding the two keys of a device: a device proves its Ed25519 key by sending it 
 - **Stored on the relay** (`/var/lib/squadvoice-relay`, mode 0700): relay key, owner keys, remembered members, active invites, room rules. Never content, never names.
 - **Limits:** handshakes per IP and global (as v1), unconfirmed sessions, members per room (default 16), total forwarding bandwidth (configurable), per-member packet rates (as v1). Invalid packets are dropped before any expensive work.
 - **Logs:** start, stop, owner claimed, room opened and closed, counts. No names, no content, no IP addresses unless debug logging is turned on.
-- **Platforms:** Linux `amd64` and `arm64` binaries and a Docker image, built and signed by the release workflow. No Windows build.
+- **Platforms:** a Linux `amd64` binary and a Docker image, built and signed by the release workflow. No ARM build (owner's decision, 2026-12-16; the code is portable) and no Windows build.
 
 ### 11.7.1 The room without its owner (relay mode)
 
@@ -220,3 +220,21 @@ Phase 2 is done: protocol v2 in local mode, content end to end, `SQ2` invites, w
 - **v1 saved rooms.** The member opens a bootstrap channel (Noise IK with an empty room ID, since a v1 room has no room ID), the host answers a `HelloRequest` with a `HostHello` (its Ed25519 key, the binding to its device key, the room ID), the member checks the binding against the pinned device key, pins both, and the room is saved with them. Nothing else is accepted on a bootstrap channel.
 - **Registry and rules** are kept by the host (`hostdocs`): the registry holds remembered members that have a known signing key (the newest 64), a name (`Member` if empty) and the flag "can join without the owner" (on by default, stored inverted in `members.json`); the rules mirror the share and music policies, the video limit and the lock. Versions come from counters in `room.json` that are stored ahead of use, so a crash or a lost file cannot repeat a version; the signed documents are in `registry.sig` and `rules.sig` and travel in the resume file. Guest passes are not made yet.
 - **No UI for the per-member "can join without the owner" switch** yet (it matters only with a relay).
+
+
+## 11.14 Implemented in phase 3 (the private relay)
+
+Phase 3 is done: `squadvoice-relay` (Linux amd64, Docker image), its owner control messages, persistence, limits, CI and release. The operator's guide is [12-relay.md](12-relay.md); the wire formats are in [02-protocol.md](02-protocol.md) section 2.13. The Windows app's relay mode is phase 4: the owner-side library `internal/relayctl` and the in-process harness `internal/relay/relaytest` exist so that phase 4 only wires them into the app. Deviations from the design above:
+
+- **Claim handshake.** Noise IKpsk2 mixes the PSK in only after the first message, so a PSK alone cannot make a wrong code fail silently. The claim Init therefore carries a 32 byte claim proof (derived from the code) in the reserved bytes of its payload (mode 2), and the relay answers only a matching proof. The relay stores the derived PSK and a hash of the proof, never the code.
+- **No separate guest-pass Init mode.** A guest reconnects in member mode; the relay finds the pass by the transport key. The pass is handed over with the "allow once" decision, not in the Init.
+- **Host in Status.** The "no host" value is `0`, as before; the owner's user ID is announced only while the owner is connected.
+- **Owner messages** are reliable by sequence numbers and acknowledgements (UDP), and signed documents travel in chunks of at most 1000 bytes (a full registry is about 6.5 KB). The relay sends its state (status, waiting room with user IDs and transport keys, invites without secrets, members) at least every 2 seconds.
+- **"Allow and remember"** admits the person for the run; the owner then pushes a registry that holds them. Until then the admission is like "allow once" without a pass.
+- **When the owner leaves**, people waiting for a decision are sent away, and remembered members whose switch "can join without me" is off are disconnected; guests with a pass and members with the switch on stay. A kick bans the key until the relay restarts (bans are not persisted; the owner removes the member from the registry for good).
+- **One place for the owner.** While the owner is away the room holds at most `max members - 1` other people, so the owner can always come back (the roster cannot hold more than 16).
+- **Lock** keeps out new people (invites); remembered members and guests already admitted can still join.
+- **`reset-owner` and a running relay.** The command writes the new claim file and removes the owner's files; a running relay checks the claim file every second and closes its room. An interrupted `reset-owner` is finished by the next start.
+- **Verification is injected.** `internal/server` still links no end-to-end code; signature checks are done by `internal/relay` (`server.RelayCrypto`).
+- **Bandwidth cap** limits what the relay sends (`--max-mbps`); the bucket drops video and music before voice.
+- The relay binary is not built for Windows; its packages are portable so that the tests run on every development machine.

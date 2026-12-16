@@ -53,6 +53,45 @@ jobs:
         shell: pwsh
         run: ./build.ps1
 
+  relay:
+    name: Relay (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Vet the relay and every package it uses
+        run: go vet ./cmd/squadvoice-relay/... ./internal/relay/... ./internal/relayctl/... ./internal/relaywire/... ./internal/server/... ./internal/proto/... ./internal/invite/... ./internal/e2e/... ./internal/client/...
+
+      - name: Test the relay and every package it uses
+        run: go test -count=1 ./internal/relay/... ./internal/relayctl/... ./internal/relaywire/... ./internal/server/... ./internal/proto/... ./internal/invite/... ./internal/e2e/... ./internal/client/...
+
+      - name: Build for amd64
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/squadvoice-relay
+
+      - name: Build the Docker image
+        run: docker build -t squadvoice-relay:ci .
+
+      - name: Smoke test the image (init, then status)
+        run: |
+          set -euo pipefail
+          docker volume create relay-smoke
+          docker run --rm -v relay-smoke:/var/lib/squadvoice-relay squadvoice-relay:ci init --public 203.0.113.5
+          docker run --rm -v relay-smoke:/var/lib/squadvoice-relay squadvoice-relay:ci status | tee status.txt
+          grep -q "initialised: yes" status.txt
+          grep -q "owner: not set" status.txt
+
   vuln:
     runs-on: windows-latest
     timeout-minutes: 15
