@@ -844,3 +844,64 @@ The relay verifies every signed document with the owner's Ed25519 key stored at 
 | checksum | 2 | first 2 bytes of `SHA-256("squadvoice sqr1 checksum" \|\| everything before)` |
 
 The bytes without the checksum (at most 186) are what a signed relay move (2.12) carries. Relay invites (2.10) use mode `1` and put the relay key, the relay's candidates, and the owner's signing and device keys and room ID.
+
+## 2.15 The room without its owner (relay mode, phase 4)
+
+A relay room goes on while the owner is away (docs/11 11.7.1). Then nobody signs a member list, so who is in the room and which keys exist have to be decided by the members themselves, from the documents only the owner can sign. This section is the whole rule set. It applies only to a session of a room that lives on a relay; in local mode the host is always the authority and nothing here is used.
+
+### 2.15.1 Two modes, decided by the member
+
+A member of a relay room is in one of two modes at any moment.
+
+- **Hosted**: it holds a member list (2.12) of the pinned owner that names this device under its user ID on the current link, and the forwarder's Status names an owner (host user ID not 0). Everything in 2.12 applies unchanged.
+- **Away**: every other time: the Status says "no owner", or a link just came up and no list has arrived yet. The rules below apply.
+
+The switch is made locally and from verified data only. Hosted to away: the Status host becomes 0 (a forwarder that lies about it only makes the members talk to each other directly). Away to hosted: a member list signed by the pinned owner, naming this device, arrives on the channel to the user ID the Status calls the owner (a list with the epoch already held counts: the owner repeats it). A forwarder that claims "the owner is back" without the owner's list changes nothing.
+
+### 2.15.2 Who is a verified peer (away mode)
+
+The forwarder tells a member which user IDs are in the room; it does not tell it who they are. A user ID is only a routing handle. A member opens a pairwise channel to each of them (2.15.3) and decides by the **static key the Noise handshake proved**:
+
+1. The key is in the newest owner-signed registry (2.14) with the flag "can join without the owner": the peer is that entry, with the name and signing key of the entry.
+2. Otherwise the peer sent a **guest pass** (2.12.3, type 13) that the owner signed for this room, whose guest is this key, and which this member has not seen end: the peer is that guest, with the name of the pass.
+3. Otherwise the peer is **not verified**: it is sent no key and nothing it sends is played.
+
+Nothing about a person comes from the forwarder: not a key, not a name, not a membership. Names shown while the owner is away are the names in the registry entry or the pass, which the owner signed.
+
+### 2.15.3 Finding the peers: Intro
+
+The pairwise channel between two members is Noise KK, which needs the peer's key beforehand. In hosted mode it comes from the member list. In away mode a member announces itself: it sends every other user ID in the forwarder's roster an **Intro** (opaque kind `5`, then its own 32 byte X25519 key; repeated on the decaying schedule of 2.12.3 until a channel exists). The key in an Intro is public and is only a hint: the member with the lower key starts the KK handshake to the hinted key, and a handshake can only complete with the holder of that key, so a forged hint (or a forwarder that swaps user IDs) makes the handshake fail and nothing else. An Intro that names another key than the one already known for that user ID means the user ID changed hands: its channel, keys and verification are dropped. A new handshake from a peer whose channel already exists means the peer lost its state (it restarted): its keys are dropped too, it sends new ones.
+
+Sending the key hint costs nothing in secrecy (the forwarder sees every member's transport key anyway).
+
+### 2.15.4 Documents and their gossip
+
+The registry, the rules and a guest pass are **self-verifying**: a member takes one only when the owner's signature, the room and a newer version check out (versions never go back, 2.14), whoever sent it. They need no trusted channel, so any peer, verified or not, may hand them over, and a member that meets a peer with a newer one catches up without the owner.
+
+Pairwise types (2.12.3): `10` DocHave (registry version u32, rules version u32), `11` DocRegistry, `12` DocRules, `13` GuestPass, `14` PassEnd (pass ID). On every channel a member sends DocHave (repeated on the decaying schedule, and again after it accepted a newer document); a peer that holds a newer version answers with the document, repeated on the same schedule until a DocHave shows the peer caught up. The owner's own session sends the same messages, so members get the documents while the owner is present; a member keeps the newest of each (and writes them to the saved room, so it can verify people the next time without having met the owner). Sizes: a registry is at most 6.5 KB, so the pairwise plaintext limit is 8192 bytes (7 datagrams). A member verifies a signature only for a version newer than the one it holds.
+
+The owner also sends each person it allowed once their own pass (type 13, on the channel to that person); the guest keeps it, presents it on every channel, and says PassEnd on all of them when it leaves.
+
+### 2.15.5 Epochs and keys (the epoch rule)
+
+A key is named `(epoch u32, key ID u8)` and a receiver orders the keys of one sender by it (2.11.3).
+
+- **Hosted epochs** (top bit 0) are the epochs of the owner's lists: a counter the owner stores, never reaching 2^31. The key of a member for list epoch E is `(E, 0)`. A member never accepts a list whose epoch has the top bit set.
+- **Away epochs** (top bit 1) are made by each member for its own keys: `0x80000000 | n`, where `n` is a counter that starts at 1 when the program starts, goes up by one for **every key the member makes while it can be in away mode** (room keys, and the share keys of a relay room) and is never persisted or reused. The key ID is always 0. So a name never repeats for a sender in one run; a new run starts at 1 again, which is safe because a receiver drops every key of a sender whose channel was replaced (2.15.3) or who left the roster, and a key is random, never derived from its name.
+- **The send set** of a member is the set of pairs (user ID, X25519 key) of verified peers that have an open channel and are in the forwarder's roster. **The room key is replaced whenever the send set changes** (somebody added, somebody gone, somebody no longer verified), with a fresh random key and a new counter value, sent at once to every peer in the new send set and to nobody else. Changes within 100 ms make one new key.
+- **When the new key starts to seal.** A key that only **adds** peers, or one made because peers left the forwarder's roster, starts to seal after a hold of 250 ms (all current peers already hold the old key and get the new one first; the newcomer hears the member after the hold). A key made because a peer is **no longer verified** (the registry dropped it, its flag was switched off, its pass ended) seals at once, so that peer reads nothing sent from then on.
+- **Receiving.** In away mode a key is taken only from a verified peer, on that peer's own channel, with an away epoch, key ID 0, newer than the sender's current away key. In hosted mode only list epoch keys equal to the list's epoch are taken (as before), plus share keys of any epoch space from a sharer that was asked. Across the two spaces the numbers do not compare, so the first key of the other space replaces the current key of that sender (`Keyring.AddSwitch`); the replaced key stays usable for 5 s (2.11.3). A key whose epoch is of the wrong space for the member's mode is dropped.
+- **Hosted to away** (the owner leaves): every member makes its away key, sends it to its verified peers, keeps sealing with its list-epoch key for the 250 ms hold, then switches. Receivers switch to the new key on arrival and keep the old for 5 s: voice never stops. **Away to hosted** (the owner returns): the owner's list is accepted, every member makes its list-epoch key as in 2.12.3, announces it, and keeps sealing with the away key for 250 ms before it switches; receivers keep the away key for 5 s. In both directions no key is used twice: every key is a fresh random 32 byte secret with a fresh sealer and a fresh counter, and the names never repeat.
+- **Share keys** of a relay room are always named with an away epoch `(0x80000000 | n, 0)`, a new `n` for every replacement, so one rule orders them in both modes.
+
+### 2.15.6 Guest passes in away mode
+
+A guest's pass ends for a member when the guest sends PassEnd (a leave), or when the guest has not been in the forwarder's roster for the reconnect window (2 minutes) after it disappeared from it. A member never takes an ended pass again (a set of the newest 1024 ended IDs, `e2e.PassSet`), so a guest who left cannot come back to the members that saw it leave, even if a forwarder readmits it. A guest that only lost its connection and is back inside the window is verified again with the same pass.
+
+### 2.15.7 What a forwarder can and cannot do to an away room
+
+It can drop, delay and reorder packets, and withhold documents. It cannot make a member send a key to a key that is not in an owner-signed document, make a member play a packet that the real sender did not seal, change a name, add a member, or bring back a registry or rules of an older version. It can show a member an older (validly signed) registry until someone with a newer one meets that member; it can keep an allowed-once guest connected to members that did not see the guest's PassEnd and were not watching its user ID leave (docs/11 11.11).
+
+### 2.15.8 Moving a room to a relay (RelayMove)
+
+While members are connected to the owner's room on its own PC, the owner's session sends each of them the signed RelayMove (type 7, 2.12.3) over its channel, repeated on the decaying schedule, and again in every later local session for members that were absent. A member verifies it against the pinned owner key and room, accepts only a version above the one it saved, and replaces the saved room's address with the relay's (the room ID, owner keys, registry and rules stay). The owner's copy of the version counter is stored ahead of use like the other counters.
