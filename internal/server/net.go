@@ -124,7 +124,8 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	sc.lastRecv.Store(now)
 	if newest {
 		if ep := sc.loc.Load(); ep.addr != from || ep.conn != r.conn {
-			sc.loc.Store(&endpoint{addr: from, conn: r.conn})
+			sc.roamed(&endpoint{addr: from, conn: r.conn})
+			r.roamNotice(sc, now)
 			s.qosNotify(sc)
 		}
 	}
@@ -132,6 +133,7 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 		if !s.confirm(sc) {
 			return
 		}
+		sc.confirmedAt(from)
 	}
 	if len(pl) == 0 {
 		return
@@ -149,7 +151,7 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	case proto.MsgVoiceC2S:
 		r.voice(sc, pl, now)
 	case proto.MsgPing:
-		r.ping(sc, pl)
+		r.ping(sc, pl, from)
 	case proto.MsgShareState:
 		r.shareState(sc, pl, now)
 	case proto.MsgWatch:
@@ -221,11 +223,12 @@ func (r *reader) voice(sc *sess, pl []byte, now int64) {
 	}
 }
 
-func (r *reader) ping(sc *sess, pl []byte) {
+func (r *reader) ping(sc *sess, pl []byte, from netip.AddrPort) {
 	p, err := proto.ParsePing(pl)
 	if err != nil {
 		return
 	}
+	sc.echoed(from, p.Echo)
 	muted := p.State&proto.PingMuted != 0
 	deaf := p.State&proto.PingDeafened != 0
 	changed := sc.muted.Swap(muted) != muted
@@ -240,7 +243,7 @@ func (r *reader) ping(sc *sess, pl []byte) {
 	if changed && sc.state.Load() == stAdmitted {
 		r.s.kickMaintenance()
 	}
-	r.out = proto.AppendPong(r.out[:0], p.TimestampMs)
+	r.out = proto.AppendPong(r.out[:0], p.TimestampMs, sc.token())
 	ep := sc.loc.Load()
 	if dg, err := sc.ps.AppendData(r.dg[:0], r.out); err == nil {
 		if _, err := ep.conn.WriteToUDPAddrPort(dg, ep.addr); err == nil {

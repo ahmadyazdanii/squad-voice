@@ -394,15 +394,20 @@ func TestMessagesRoundTrip(t *testing.T) {
 		}
 	}
 	pg := AppendPing(nil, Ping{TimestampMs: 1 << 40, State: 3, RTTMs: 999, LossPercent: 12})
-	if len(pg) != 13 {
+	if len(pg) != PingLen || PingLen != 21 {
 		t.Fatal(len(pg))
 	}
 	pp, err := ParsePing(pg)
-	if err != nil || pp != (Ping{1 << 40, 3, 999, 12}) {
+	if err != nil || pp != (Ping{1 << 40, 3, 999, 12, [TokenLen]byte{}}) {
 		t.Fatal(err, pp)
 	}
-	if ts, err := ParsePong(AppendPong(nil, 77)); err != nil || ts != 77 {
-		t.Fatal(err)
+	if ts, tok, err := ParsePong(AppendPong(nil, 77, [TokenLen]byte{9, 8, 7})); err != nil || ts != 77 || tok != ([TokenLen]byte{9, 8, 7}) {
+		t.Fatal(err, ts, tok)
+	}
+	for _, bad := range [][]byte{nil, {MsgPong}, AppendPong(nil, 1, [TokenLen]byte{})[:PongLen-1], append(AppendPong(nil, 1, [TokenLen]byte{}), 0)} {
+		if _, _, err := ParsePong(bad); err == nil {
+			t.Fatalf("accepted pong of %d bytes", len(bad))
+		}
 	}
 	if st, h, err := ParseStatus(AppendStatus(nil, StatusLocked, 7)); err != nil || st != 4 || h != 7 {
 		t.Fatal(err)

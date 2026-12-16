@@ -194,6 +194,7 @@ func (s *Server) processInit(job *initJob) {
 	}
 	sc.lastRecv.Store(now)
 	sc.loc.Store(&endpoint{addr: job.from, conn: job.conn})
+	sc.tok = newToken()
 
 	s.mu.Lock()
 	if _, banned := s.banned[key]; banned {

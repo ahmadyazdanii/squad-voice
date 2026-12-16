@@ -3,6 +3,7 @@ package relayctl
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
@@ -78,6 +79,7 @@ type Conn struct {
 	ctl  *Controller
 
 	remote atomic.Pointer[netip.AddrPort]
+	token  atomic.Uint64 // the newest roaming token a Pong carried; Pings echo it
 	done   chan struct{}
 	once   sync.Once
 	err    error
@@ -321,7 +323,9 @@ func (c *Conn) SendPayload(pl []byte) error {
 }
 
 func (c *Conn) sendPing() {
-	_ = c.SendPayload(proto.AppendPing(nil, proto.Ping{TimestampMs: uint64(time.Now().UnixMilli())}))
+	p := proto.Ping{TimestampMs: uint64(time.Now().UnixMilli())}
+	binary.BigEndian.PutUint64(p.Echo[:], c.token.Load())
+	_ = c.SendPayload(proto.AppendPing(nil, p))
 }
 
 func (c *Conn) pingLoop() {
@@ -368,6 +372,12 @@ func (c *Conn) readLoop() {
 			c.end(ErrEnded)
 			return
 		case proto.MsgPong:
+			// A new roaming token: show the relay that we receive here, at once.
+			if _, tok, err := proto.ParsePong(pl); err == nil {
+				if old := c.token.Swap(binary.BigEndian.Uint64(tok[:])); old != binary.BigEndian.Uint64(tok[:]) {
+					c.sendPing()
+				}
+			}
 		default:
 			c.mu.Lock()
 			f := c.other

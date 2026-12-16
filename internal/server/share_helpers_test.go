@@ -15,7 +15,8 @@ type sclient struct {
 	mu    sync.Mutex
 	in    []got
 	keep  [][]byte
-	state byte // the State of the pings (PingMusic, PingDeafened, ...)
+	state byte                 // the State of the pings (PingMusic, PingDeafened, ...)
+	tok   [proto.TokenLen]byte // the newest roaming token a Pong carried; pings echo it
 	stop  chan struct{}
 	once  sync.Once
 }
@@ -61,9 +62,9 @@ func (c *sclient) loop() {
 		}
 		if now := time.Now(); !now.Before(next) {
 			c.mu.Lock()
-			st := c.state
+			st, tok := c.state, c.tok
 			c.mu.Unlock()
-			c.send(proto.AppendPing(nil, proto.Ping{TimestampMs: uint64(now.UnixMilli()), State: st}))
+			c.send(proto.AppendPing(nil, proto.Ping{TimestampMs: uint64(now.UnixMilli()), State: st, Echo: tok}))
 			// Sent under the lock: once dropKeep returns, no refresh of a
 			// dropped message is still on its way.
 			c.mu.Lock()
@@ -80,6 +81,9 @@ func (c *sclient) loop() {
 		if pl, _, err := c.ps.Open(nil, dg); err == nil && len(pl) > 0 {
 			c.mu.Lock()
 			c.in = append(c.in, got{time.Now(), pl})
+			if _, tok, err := proto.ParsePong(pl); err == nil {
+				c.tok = tok
+			}
 			c.mu.Unlock()
 		}
 	}

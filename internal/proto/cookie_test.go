@@ -235,3 +235,18 @@ func b0(b []byte) byte {
 	}
 	return b[0]
 }
+
+func TestPingEchoRoundTrip(t *testing.T) {
+	p := Ping{TimestampMs: 5, State: PingMuted, RTTMs: 7, LossPercent: 1, Echo: [TokenLen]byte{1, 2, 3, 4, 5, 6, 7, 8}}
+	b := AppendPing(nil, p)
+	if len(b) != PingLen {
+		t.Fatal(len(b))
+	}
+	got, err := ParsePing(b)
+	if err != nil || got != p {
+		t.Fatal(got, err)
+	}
+	if _, err := ParsePing(b[:13]); err == nil {
+		t.Fatal("a Ping without an echo is not accepted")
+	}
+}

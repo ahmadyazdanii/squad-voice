@@ -207,7 +207,7 @@ func TestLinkStatsAndPingBitRoundTrip(t *testing.T) {
 		}
 	}
 	// A v1.0.0 Ping (state bits 0 and 1 only) still parses, and the new bit
-	// does not change the 13-byte layout.
+	// does not change the layout.
 	old := AppendPing(nil, Ping{TimestampMs: 1, State: PingMuted | PingDeafened, RTTMs: 5, LossPercent: 3})
 	nu := AppendPing(nil, Ping{TimestampMs: 1, State: PingMuted | PingLinkLoss, RTTMs: 5, LossPercent: 3})
 	if len(old) != PingLen || len(nu) != PingLen || old[9] != 3 || nu[9] != 5 {
@@ -221,7 +221,8 @@ func TestLinkStatsAndPingBitRoundTrip(t *testing.T) {
 // Payloads exactly as v1.0.0 encodes them (docs/02-protocol.md, 2.9.2) still
 // parse, and what we encode with the old fields is byte-identical.
 func TestV100PayloadsGolden(t *testing.T) {
-	ping := []byte{0x03, 0, 0, 0, 0, 0, 0, 0x01, 0x2C, 0x03, 0x00, 0x2A, 0x07}
+	// (v2 adds the 8 byte roaming echo at the end of the Ping, zero before the first Pong.)
+	ping := []byte{0x03, 0, 0, 0, 0, 0, 0, 0x01, 0x2C, 0x03, 0x00, 0x2A, 0x07, 0, 0, 0, 0, 0, 0, 0, 0}
 	p, err := ParsePing(ping)
 	if err != nil || p != (Ping{TimestampMs: 300, State: PingMuted | PingDeafened, RTTMs: 42, LossPercent: 7}) {
 		t.Fatal(p, err)

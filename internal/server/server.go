@@ -102,6 +102,7 @@ type sess struct {
 	mnl      voiceLimiter // MusicNack messages from a listener
 	mrl      voiceLimiter // music frames repaired for a listener
 	nackl    voiceLimiter // video retransmissions served to this viewer
+	rml      voiceLimiter // roaming notices (roam.go)
 
 	// Screen sharing; sh and shStopped are guarded by Server.sh.mu.
 	sh        *stream
@@ -114,6 +115,12 @@ type sess struct {
 	musicStopped bool
 	musicListen  atomic.Bool
 	metaKey      atomic.Uint32
+
+	// Roaming (roam.go): tok is the token a Pong carries, guarded by rm; proven
+	// says the current address echoed it (or the session was confirmed there).
+	rm     sync.Mutex
+	tok    [proto.TokenLen]byte
+	proven atomic.Bool
 
 	waitSince  int64 // guarded by Server.mu
 	lastStatus int64 // maintenance goroutine only
@@ -505,6 +512,9 @@ func (s *Server) sendPayloadKind(sc *sess, payload []byte, kind trafficKind) {
 	ep := sc.loc.Load()
 	if ep == nil {
 		return
+	}
+	if len(payload) > 0 && bulkType(payload[0]) && !sc.proven.Load() {
+		return // the address has not shown that it receives (roam.go)
 	}
 	if t := s.cfg.Tap; t != nil {
 		t(false, sc.uid, payload)

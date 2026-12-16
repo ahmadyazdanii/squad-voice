@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"sync"
@@ -57,6 +58,8 @@ type link struct {
 	ended  chan endSignal
 
 	lastRecv atomic.Int64
+	// token is the newest roaming token a Pong carried; Pings echo it.
+	token atomic.Uint64
 
 	sendMu sync.Mutex
 	pbuf   [proto.MaxDatagram]byte
@@ -337,8 +340,16 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 			l.applyCaps(c)
 		}
 	case proto.MsgPong:
-		if ts, err := proto.ParsePong(pl); err == nil {
-			l.pong(ts, s.nowMs())
+		if ts, tok, err := proto.ParsePong(pl); err == nil {
+			if ts != 0 { // zero: the forwarder's notice of a new address, no answer to a Ping
+				l.pong(ts, s.nowMs())
+			}
+			// A new token means the forwarder sees us at a new address: show it that we
+			// receive here (it sends no screen share until we do), at once and not at
+			// the next ping, so a share is interrupted for about one round trip.
+			if old := l.token.Swap(binary.BigEndian.Uint64(tok[:])); old != binary.BigEndian.Uint64(tok[:]) {
+				l.sendPing()
+			}
 		}
 	case proto.MsgLinkStats:
 		// Added after v1.0.0; v1.0.0 clients ignore it like any unknown type.
@@ -705,11 +716,13 @@ func (l *link) sendPing() {
 		loss = uint8(pct)
 	}
 	var buf [proto.PingLen]byte
-	pl := proto.AppendPing(buf[:0], proto.Ping{
+	p := proto.Ping{
 		TimestampMs: s.nowMs(), State: st,
 		RTTMs:       uint16(min(s.rttMs.Load(), 65535)),
 		LossPercent: loss,
-	})
+	}
+	binary.BigEndian.PutUint64(p.Echo[:], l.token.Load())
+	pl := proto.AppendPing(buf[:0], p)
 	_ = l.sendPayload(pl)
 }
 
