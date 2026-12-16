@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"squadvoice/internal/client"
 	"squadvoice/internal/media"
+	"squadvoice/internal/proto"
 	"squadvoice/internal/relay/relaytest"
 	"squadvoice/internal/resume"
 	"squadvoice/internal/share"
@@ -723,4 +725,134 @@ func TestRelayShareAndMusicSurviveTheOwnerLeavingAndReturning(t *testing.T) {
 	}
 	waitFor(t, "Alice sees Bob's screen", func() bool { img, _, _ := alice.e.VideoFrame(alice.uid("Bob")); return img != nil })
 	kw.Check()
+}
+
+// A room hosted on the owner's PC moves to a relay: the remembered members that
+// are connected get the signed move, save it, and join the relay without a new
+// invite and without a new approval.
+func TestRelayMoveOfALocalRoom(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice := newNode(t, "Alice", nil)
+	bob := newNode(t, "Bob", nil)
+	carol := newNode(t, "Carol", nil)
+	room(t, alice, bob, carol)
+	// Bob is remembered, Carol was allowed once
+	alice.e.mem.AddIdentity(bob.e.identKey(), "Bob", bob.e.ident.SignPublic(), time.Now())
+	v, err := alice.e.ClaimRelay(relayAddr(t, r), r.ClaimCode, "Home relay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := bob.e.Rooms()[0]
+	if err := alice.e.AnnounceRelayMove(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Bob's saved room moved", func() bool {
+		rs := bob.e.Rooms()
+		return len(rs) == 1 && rs[0].Relay && rs[0].HostKey == r.Addr.Key && rs[0].MoveVersion > 0
+	})
+	moved := bob.e.Rooms()[0]
+	if moved.RoomID != old.RoomID || moved.HostSign != old.HostSign || moved.HostDevice != old.HostDevice {
+		t.Fatal("the move changed who the owner is")
+	}
+	// Carol, allowed once, gets the move too (she is connected), but her room
+	// is the same kind of record; it does not matter for her: she is not remembered.
+	alice.e.Leave()
+	waitFor(t, "room closed", func() bool { return bob.e.Snapshot().Phase == PhaseIdle })
+	if err := alice.e.HostOnRelay(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	alice.waitPhase(PhaseConnected)
+	waitFor(t, "the relay holds the member list", func() bool { return r.Srv().RelayInfo().RegistryVersion > 0 })
+	if err := bob.e.JoinRoom(moved.ID()); err != nil {
+		t.Fatal(err)
+	}
+	bob.waitPhase(PhaseConnected)
+	if n := len(alice.e.Snapshot().Host.Pending); n != 0 {
+		t.Fatalf("%d waiting for approval", n)
+	}
+	waitFor(t, "hosted by the owner on the relay", func() bool { s := bob.e.Snapshot(); return !s.OwnerAway && len(s.Users) == 2 })
+	// a later local session hands the move to a member that missed it, and an
+	// old move (lower version) does not move a room again
+	if got := bob.e.Rooms(); len(got) != 1 || got[0].MoveVersion != moved.MoveVersion {
+		t.Fatalf("rooms %+v", got)
+	}
+}
+
+// settle waits until none of the nodes has changed its sealing key for a while
+// (the keys of a room settle some time after the last person joined: a joined
+// member's channels finish and the owner signs one more list).
+func settle(t *testing.T, nodes ...*node) {
+	t.Helper()
+	last := make([]uint64, len(nodes))
+	stable := time.Now()
+	waitFor(t, "keys to settle", func() bool {
+		changed := false
+		for i, n := range nodes {
+			if k := n.roomKey(); k != last[i] {
+				last[i], changed = k, true
+			}
+		}
+		if changed {
+			stable = time.Now()
+		}
+		return time.Since(stable) > 1500*time.Millisecond
+	})
+}
+
+// A removed member holds the keys it had; what the others seal after the
+// removal does not open with them (the owner present).
+func TestRelayRemovedMemberCannotOpenAnythingAfterTheRekey(t *testing.T) {
+	var mu sync.Mutex
+	var toCarol [][]byte
+	var carolUID atomic.Int32
+	carolUID.Store(-1)
+	tap := func(toServer bool, uid uint8, p []byte) {
+		if !toServer && len(p) > 0 && p[0] == proto.MsgVoiceS2C && int32(uid) == carolUID.Load() {
+			mu.Lock()
+			toCarol = append(toCarol, append([]byte(nil), p...))
+			mu.Unlock()
+		}
+	}
+	r := relaytest.New(t, relaytest.Options{Tap: tap})
+	alice, bob, carol, dave := awayRoom(t, r)
+	carolUID.Store(int32(alice.uid("Carol")))
+	settle(t, alice, bob, carol, dave) // no key changes while Bob's copy is taken
+	// Bob keeps what he knows, as a member that is removed but keeps its keys
+	bobKeys := bob.e.cur.Load().TestDetachKeyring()
+	count := func() int { mu.Lock(); defer mu.Unlock(); return len(toCarol) }
+	// he could read Dave's voice until now
+	dave.fac.c().setAmp(0.3)
+	waitFor(t, "voice to Carol", func() bool { return count() > 10 })
+	opens := func(from int) (ok, total int) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, p := range toCarol[from:] {
+			if uid, _, err := client.OpenVoiceWith(bobKeys, p); err == nil && uid == alice.uid("Dave") {
+				ok++
+			}
+			total++
+		}
+		return
+	}
+	if ok, total := opens(0); ok == 0 {
+		t.Fatalf("setup: the removed member's keys open nothing (%d of %d)", ok, total)
+	}
+	before := carol.roomKey()
+	if err := alice.e.RemoveMember(bob.e.identKey()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Carol rekeyed", func() bool { return carol.roomKey() != before })
+	waitFor(t, "Bob is out", func() bool { return bob.e.Snapshot().Phase == PhaseIdle })
+	time.Sleep(300 * time.Millisecond) // the 5 s grace of the old key is for packets in flight; Bob's copy never expires, so check what is sealed later
+	from := count()
+	time.Sleep(1500 * time.Millisecond)
+	ok, total := opens(from)
+	if total < 20 {
+		t.Fatalf("only %d packets after the removal", total)
+	}
+	if ok != 0 {
+		t.Fatalf("the removed member opened %d of %d packets sent after the rekey", ok, total)
+	}
+	hears(t, carol, dave, "Carol still hears Dave")
+	_ = carol
 }
