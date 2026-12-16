@@ -81,7 +81,7 @@ func (r *reader) relayOwnerMsg(sc *sess, pl []byte, now int64) {
 	s := r.s
 	st := sc.state.Load()
 	if pl[0] == relaywire.MsgClaim {
-		if sc.mode == proto.ModeClaim && st == stClaim && sc.ctll.allowAt(now, 5, 5) {
+		if sc.mode == proto.ModeClaim && st == stClaim && sc.claiml.allowAt(now, 5, 5) {
 			s.relayClaim(sc, pl)
 		}
 		return

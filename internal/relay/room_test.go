@@ -838,6 +838,37 @@ func TestRetransmittedControlMessageIsNotRepeated(t *testing.T) {
 	}
 }
 
+// The session that claimed the relay goes on as the owner's. The claim message
+// has a small limit of its own; it must not shrink the owner's: right after a
+// claim the app sends its documents and invites at once.
+func TestOwnerMessagesRightAfterTheClaimAreAllAnswered(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, relaytest.Options{})
+	const n = 40
+	acks := make(chan relaywire.Ack, 4*n)
+	g.oc.Controller().Observe(func(pl []byte) {
+		if a, err := relaywire.ParseAck(pl); err == nil {
+			acks <- a
+		}
+	})
+	for i := 0; i < n; i++ {
+		if err := g.oc.SendPayload(relaywire.AppendSync(nil, relaywire.Sync{Seq: uint16(5000 + i)})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[uint16]bool{}
+	for dl := time.After(5 * time.Second); len(got) < n; {
+		select {
+		case a := <-acks:
+			if a.Seq >= 5000 && a.Seq < 5000+n {
+				got[a.Seq] = true
+			}
+		case <-dl:
+			t.Fatalf("only %d of %d owner messages were answered", len(got), n)
+		}
+	}
+}
+
 func TestOwnerReconnectReplacesItsSession(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, relaytest.Options{})

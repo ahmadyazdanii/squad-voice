@@ -98,6 +98,7 @@ type sess struct {
 	msl      voiceLimiter // MusicState messages (stop and refresh of the stream)
 	pairl    voiceLimiter // pairwise messages between members
 	ctll     voiceLimiter // owner control messages (relay mode)
+	claiml   voiceLimiter // claim messages (relay mode); apart from ctll, which has a larger burst
 	mnl      voiceLimiter // MusicNack messages from a listener
 	mrl      voiceLimiter // music frames repaired for a listener
 	nackl    voiceLimiter // video retransmissions served to this viewer
