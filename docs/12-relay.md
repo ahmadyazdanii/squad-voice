@@ -1,6 +1,6 @@
 # 12. The private relay (`squadvoice-relay`)
 
-`squadvoice-relay` is a small Linux program that a host runs on a VPS so that the room does not depend on the host's home connection (no port to open at home, CGNAT and VPNs stop mattering, and the home upload is no longer multiplied by the number of members). It is the same forwarder as the host's own PC runs, plus admission control. The design and its reasons are in [11-e2e-and-relay.md](11-e2e-and-relay.md); the wire formats are in [02-protocol.md](02-protocol.md) (section 2.13). The Windows app's relay mode is a later phase: this chapter is about the relay itself.
+`squadvoice-relay` is a small Linux program that a host runs on a VPS so that the room does not depend on the host's home connection (no port to open at home, CGNAT and VPNs stop mattering, and the home upload is no longer multiplied by the number of members). It is the same forwarder as the host's own PC runs, plus admission control. The design and its reasons are in [11-e2e-and-relay.md](11-e2e-and-relay.md); the wire formats are in [02-protocol.md](02-protocol.md) (section 2.13). This chapter is about the relay itself; the app's side is in 11.15.
 
 ## 12.1 What it is and what it never does
 
@@ -42,7 +42,7 @@ AmbientCapabilities=
 WantedBy=multi-user.target
 ```
 
-`sudo systemctl enable --now squadvoice-relay`. Stopping the service (SIGTERM) sends every session a goodbye.
+`sudo systemctl enable --now squadvoice-relay`. Stopping the service (SIGTERM) sends every session a goodbye (Bye reason 5, "relay stopped"): the apps of the room reconnect by themselves when the service is back.
 
 ## 12.3 Install with Docker
 
@@ -57,7 +57,7 @@ The image is `distroless/static`, runs as user 65532 and holds only the binary. 
 
 ## 12.4 Claim
 
-In the app (Settings, Hosting, Add relay; app support comes with a later phase) paste the relay address and the claim code. The claim code is single use and valid for **10 minutes**; the relay stores only hashes of it. The app opens a claim session, sends its signing key and a room ID, and the relay stores the device as owner. From then on the relay accepts the owner only by its device key. If the code expired or was lost, `squadvoice-relay reset-owner` makes a new one.
+In the app (the engine calls `ClaimRelay`; the Settings screen for it comes with phase 5) paste the relay address and the claim code. The claim code is single use and valid for **10 minutes**; the relay stores only hashes of it. The app opens a claim session, sends its signing key and a room ID, and the relay stores the device as owner. From then on the relay accepts the owner only by its device key. If the code expired or was lost, `squadvoice-relay reset-owner` makes a new one.
 
 ## 12.5 Commands
 

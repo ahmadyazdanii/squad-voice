@@ -715,8 +715,9 @@ The opaque part, in the client:
 |------------|---------|
 | `1` | Noise handshake message 1 |
 | `2` | Noise handshake message 2 |
-| `3` | one fragment of a sealed message: msgNo (u16), index (u8), count (u8), up to 1000 bytes |
+| `3` | one fragment of a sealed message: msgNo (u16), index (u8), count (u8), up to 1000 bytes; a message is at most 8192 bytes before sealing |
 | `4` | "hello": the sender lost its channel state, please start a new handshake |
+| `5` | "intro" (relay rooms, 2.15.3): the sender's own 32 byte transport key, a hint for the handshake |
 
 ### 2.12.2 Channels
 
@@ -737,9 +738,14 @@ Each sealed plaintext is one type byte and a fixed layout; every decoder demands
 | `4` | ShareKey | sharer to watcher | sharer user ID(1) epoch(4) keyID(1) key(32) |
 | `5` | WatchRequest | watcher to sharer | sharer user ID(1) |
 | `6` | WatchStop | watcher to sharer | sharer user ID(1) |
-| `7` | RelayMove | owner to member | reserved for the relay phases |
+| `7` | RelayMove | owner to member | `type(1)=7 \| room(8) \| version(4) \| addrLen(1) \| SQR1 bytes \| signature(64)` (2.15.8) |
 | `8` | HostHello | host to member | Ed25519(32) binding(64) room ID(8) |
 | `9` | HelloRequest | member to host | nothing |
+| `10` | DocHave | member to member | registry version(4) rules version(4) (2.15.4) |
+| `11` | DocRegistry | member to member | the signed registry |
+| `12` | DocRules | member to member | the signed rules |
+| `13` | GuestPass | owner to guest, guest to member | the signed guest pass (2.15.6) |
+| `14` | PassEnd | guest to member | pass ID(8): the guest is leaving |
 
 The sender user ID inside a key message must be the user ID whose channel it arrived on, so a forwarder that swaps IDs only causes failures. A key is accepted only from a member of the current list, on the channel of the device the list holds under that ID.
 
@@ -814,7 +820,7 @@ Only the owner's own admitted session may send 0x21 to 0x29; from any other sess
 | 0x20 | Claim | seq(2) room(8) ed25519(32) binding(64): the owner's room ID, signing key and `Sign(ed25519, "squadvoice e2e v2 id" \|\| session X25519)` |
 | 0x21 | RegisterInvite | seq(2) id(8) secret(32) ttl seconds(4, 1 to 86400) uses(1, 1 to 15); `id` must be the invite ID of `secret`. Registering again changes nothing |
 | 0x22 | RevokeInvite | seq(2) id(8) |
-| 0x23 | Decide | seq(2) waiting id(4) decision(1): 0 deny, 1 allow once (followed by the 145 byte signed guest pass), 2 allow and remember (the owner then pushes a registry that holds the member) |
+| 0x23 | Decide | seq(2) waiting id(4) decision(1): 0 deny, 1 allow once (followed by the signed guest pass, 147 to 178 bytes: it carries the name the owner approved, 2.15.6), 2 allow and remember (the owner then pushes a registry that holds the member) |
 | 0x24 | PushDoc | seq(2) kind(1: 1 registry, 2 rules) xfer(1) index(1) count(1, 1 to 7) chunk(1 to 1000): a signed document in chunks; the ack of the chunk that completes it carries the result |
 | 0x25 | Kick | seq(2) uid(1) |
 | 0x26 | ServerMute | seq(2) uid(1) on(1: 0 or 1) |
@@ -895,6 +901,8 @@ A key is named `(epoch u32, key ID u8)` and a receiver orders the keys of one se
 - **Share keys** of a relay room are always named with an away epoch `(0x80000000 | n, 0)`, a new `n` for every replacement, so one rule orders them in both modes.
 
 ### 2.15.6 Guest passes in away mode
+
+A guest pass is `format(1)=1 | room(8) | pass ID(8) | guest X25519(32) | guest Ed25519(32) | nameLen(1) | name | signature(64)`, the signature `Ed25519(owner, "squadvoice e2e v2 guest pass" || everything before it)`, 147 to 178 bytes. The name is the one the owner approved for the person (made unique among the people in the room and in the registry); it is what members show for the guest while the owner is away.
 
 A guest's pass ends for a member when the guest sends PassEnd (a leave), or when the guest has not been in the forwarder's roster for the reconnect window (2 minutes) after it disappeared from it. A member never takes an ended pass again (a set of the newest 1024 ended IDs, `e2e.PassSet`), so a guest who left cannot come back to the members that saw it leave, even if a forwarder readmits it. A guest that only lost its connection and is back inside the window is verified again with the same pass.
 

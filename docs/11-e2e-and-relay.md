@@ -1,6 +1,6 @@
 # 11. End-to-end encryption and the private relay (design)
 
-Status: **design; phases 1 to 3 are implemented** (see "Implemented in phase 2" and "Implemented in phase 3" at the end). This document is the phase 0 deliverable of the roadmap in section 11.12. The wire layouts of what is implemented are in [02-protocol.md](02-protocol.md) (protocol v2); where this design and that chapter differ, the chapter is right and the difference is listed in the note below.
+Status: **design; phases 1 to 4 are implemented** (see "Implemented in phase 2", "3" and "4" at the end). This document is the phase 0 deliverable of the roadmap in section 11.12. The wire layouts of what is implemented are in [02-protocol.md](02-protocol.md) (protocol v2); where this design and that chapter differ, the chapter is right and the difference is listed in the note below.
 
 ## 11.1 Goals
 
@@ -238,3 +238,18 @@ Phase 3 is done: `squadvoice-relay` (Linux amd64, Docker image), its owner contr
 - **Verification is injected.** `internal/server` still links no end-to-end code; signature checks are done by `internal/relay` (`server.RelayCrypto`).
 - **Bandwidth cap** limits what the relay sends (`--max-mbps`); the bucket drops video and music before voice.
 - The relay binary is not built for Windows; its packages are portable so that the tests run on every development machine.
+
+## 11.15 Implemented in phase 4 (the app in relay mode)
+
+Phase 4 is done: the Windows app claims a relay, hosts its room on it, joins relay rooms, and the members run the room without the owner. The rules of the room without its owner (modes, who is accepted, epochs and keys, document gossip, guest passes, RelayMove) are in [02-protocol.md](02-protocol.md) section 2.15 and the checklist in 7.10. The UI is phase 5; the engine API is `Engine.Relays`, `ClaimRelay`, `ForgetRelay`, `HostOnRelay`, `AnnounceRelayMove` / `StopRelayMove`, `SetMemberCanJoinWithoutOwner` and the snapshot fields `HostMode`, `RelayRoom`, `OwnerAway`, `HostView.Relay` and `HostView.Members[].CanJoinWithoutOwner`. Deviations from the design above:
+
+- **Keys of the room without its owner use their own epoch space** (top bit set, a counter per member and run), and the key IDs stay 0; the design said a member rotates its own key whenever its peers change, which is what happens, but it did not say how the epochs stay unique and ordered across the owner's two states. A member holds the old key for 5 seconds after a switch across the spaces (`Keyring.AddSwitch`).
+- **Make before break.** A new key is announced to the peers 250 ms before it seals (at once when the change removes a peer that is still connected, so it reads nothing more). Measured with a speaker that never pauses: the longest time without an opened voice packet at a listener was one packet interval (about 21 ms) at both transitions, over loopback.
+- **Finding the peers (Intro).** The design said members open Noise KK channels to every connected member; KK needs the peer's key, which the forwarder does not give. Each member announces its own transport key to every user ID in the forwarder's roster (a hint a handshake proves or refutes).
+- **The guest pass carries the name** the owner approved (format change, new vectors). The relay therefore also sees that name (it already sees the names in the registry).
+- **PassEnd**: a guest that leaves tells the members, so they end its pass at once; otherwise the 2 minute window of the relay applies.
+- **Relay restart** makes members reconnect: a relay that stops says Bye reason 5 (relay stopped), not "host closed".
+- **Phase 3 fix**: a person allowed and remembered was admitted "for the run" for good, so the switch "can join without the owner" could not drop them when the owner left; the registry alone admits a remembered member now.
+- **One room ID per owner.** `ClaimRelay` registers the room ID of the owner's room (the same one the local room uses), so moving a room to a relay needs no new ID, and an owner has one room. A relay claimed for another ID (the room file was replaced) must be claimed again.
+- **Names while the owner is away** are the registry's (or the pass's); while the owner is present they are the names in the owner's member list, as before. A name two people share gets a number in each member's view.
+- **Per-person volume** (`config.UserKey`) is stored per host key; a room that moved to a relay has a new key, so those settings start again.
