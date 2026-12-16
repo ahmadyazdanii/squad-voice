@@ -61,11 +61,13 @@ func (r *reader) handle(d []byte, from netip.AddrPort) {
 
 func (r *reader) init(d []byte, from netip.AddrPort) {
 	s := r.s
+	now := time.Now()
 	if !proto.CheckInitMAC1(&s.mac1, d) {
 		// An app of another protocol version that knows this host's key (its mac1
 		// is valid) is told to update, with one datagram far smaller than its
-		// Init. Anything else gets no answer at all.
-		if proto.CheckOtherVersionInit(&s.mac1, d) && s.lim.allow(from.Addr(), time.Now()) {
+		// Init. It has no cookie to show, so it is charged to the bucket of Inits
+		// that did not prove their address. Anything else gets no answer at all.
+		if proto.CheckOtherVersionInit(&s.mac1, d) && s.lim.unprovenAllow(now) {
 			var b [proto.UpdateRequiredLen]byte
 			if out := proto.AppendUpdateRequired(b[:0], d); len(out) == proto.UpdateRequiredLen {
 				if _, err := r.conn.WriteToUDPAddrPort(out, from); err == nil {
@@ -75,7 +77,24 @@ func (r *reader) init(d []byte, from netip.AddrPort) {
 		}
 		return
 	}
-	if !s.lim.allow(from.Addr(), time.Now()) {
+	// The sender knows the host's key. Whether it can also receive at the address
+	// it sends from is what mac2 shows. Everything below costs a few hashes at
+	// most, no curve work, and keeps no state per source address.
+	if s.cookies.CheckInitMAC2(from, d, now) {
+		if !s.lim.allow(from.Addr(), now) {
+			return
+		}
+	} else if !s.lim.unprovenAllow(now) {
+		// Too many Inits from senders that did not prove their address: say so
+		// with one small datagram (it carries the cookie to answer with), unless
+		// the host has sent enough of these already.
+		if s.lim.replyAllow(now) {
+			var b [proto.CookieReplyLen]byte
+			out := proto.AppendCookieReply(b[:0], proto.InitMAC1(d), s.cookies.Cookie(from, now))
+			if _, err := r.conn.WriteToUDPAddrPort(out, from); err == nil {
+				s.meter.Sent(from.Addr(), len(out))
+			}
+		}
 		return
 	}
 	var job initJob

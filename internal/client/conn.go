@@ -19,6 +19,15 @@ import (
 type sock struct {
 	conn *net.UDPConn
 	v6   bool
+	port uint16 // local port: a host's cookie is made for it
+}
+
+func newSock(c *net.UDPConn, v6 bool) *sock {
+	sk := &sock{conn: c, v6: v6}
+	if a, ok := c.LocalAddr().(*net.UDPAddr); ok {
+		sk.port = uint16(a.Port)
+	}
+	return sk
 }
 
 type endpoint struct {
@@ -76,13 +85,13 @@ func (s *Session) newLink(cands []netip.AddrPort, init *proto.Initiator) (*link,
 	if want4 {
 		if a, err := netip.ParseAddrPort(s.cfg.Bind4); err == nil {
 			if c, err := udpsock.Listen("udp4", a); err == nil {
-				l.socks = append(l.socks, &sock{conn: c})
+				l.socks = append(l.socks, newSock(c, false))
 			}
 		}
 	}
 	if want6 {
 		if c, err := udpsock.Listen("udp6", netip.AddrPortFrom(netip.IPv6Unspecified(), 0)); err == nil {
-			l.socks = append(l.socks, &sock{conn: c, v6: true})
+			l.socks = append(l.socks, newSock(c, true))
 		}
 	}
 	if len(l.socks) == 0 {
@@ -113,15 +122,24 @@ func (l *link) dropOthers(keep *sock) {
 }
 
 func (l *link) sendInit() {
-	d := l.init.Datagram()
 	for _, c := range l.cands {
 		for _, sk := range l.socks {
 			if sk.v6 == c.Addr().Is6() {
-				if _, err := sk.conn.WriteToUDPAddrPort(d, c); err == nil {
-					l.s.cfg.Meter.Sent(c.Addr(), len(d))
-				}
+				l.sendInitTo(sk, c)
 			}
 		}
+	}
+}
+
+// sendInitTo sends the Init to one candidate, with the cookie that candidate
+// gave this socket (and that is still valid) in mac2.
+func (l *link) sendInitTo(sk *sock, c netip.AddrPort) {
+	d := l.init.Datagram()
+	if ck, ok := l.s.cookies.Get(c, sk.port, time.Now()); ok {
+		d = l.init.DatagramWithCookie(ck)
+	}
+	if _, err := sk.conn.WriteToUDPAddrPort(d, c); err == nil {
+		l.s.cfg.Meter.Sent(c.Addr(), len(d))
 	}
 }
 
@@ -162,6 +180,15 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 			switch d[0] {
 			case proto.TypeResponse:
 				l.accept(sk, from, d)
+			case proto.TypeCookieReply:
+				// The host is busy and wants proof that we can receive where we send
+				// from. Only its answer to our own current Init counts (it echoes our
+				// mac1), and only from the address we sent to. We repeat the Init at once
+				// with mac2, once for each new cookie: a reply that brings the cookie we
+				// already use does nothing, so replies cannot make us loop.
+				if ck, ok := l.init.AcceptCookieReply(d); ok && l.s.cookies.Put(from, sk.port, ck, time.Now()) {
+					l.sendInitTo(sk, from)
+				}
 			case proto.TypeUpdateRequired:
 				// The host speaks another protocol version. Only the answer to
 				// our own Init counts (it echoes our ephemeral key prefix).

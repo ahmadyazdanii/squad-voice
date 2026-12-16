@@ -51,7 +51,8 @@ func (s *Server) processInit(job *initJob) {
 	// Byte-identical retransmit: replay the cached Response without any
 	// curve work.
 	s.mu.RLock()
-	old := s.byInit[job.d]
+	ik := initKeyOf(&job.d)
+	old := s.byInit[ik]
 	s.mu.RUnlock()
 	if old != nil {
 		s.writeTo(job, old.resp)
@@ -170,7 +171,7 @@ func (s *Server) processInit(job *initJob) {
 	}
 	now := time.Now().UnixNano()
 	sc := &sess{
-		id: sid, uid: uid, key: key, ps: ps, init: job.d, resp: resp,
+		id: sid, uid: uid, key: key, ps: ps, init: ik, resp: resp,
 		mode: pl.Mode, inviteID: pl.InviteID, reserved: reservedNow, approved: approved,
 		reject: reject, created: now, claimTag: claimTag,
 	}
@@ -184,7 +185,7 @@ func (s *Server) processInit(job *initJob) {
 		return
 	}
 	s.sessions[sid] = sc
-	s.byInit[job.d] = sc
+	s.byInit[ik] = sc
 	for _, o := range s.sessions {
 		if o != sc && o.key == key && !o.confirmed.Load() {
 			s.removeLocked(o) // at most one unconfirmed session per key

@@ -56,7 +56,7 @@ type sess struct {
 	uid  uint8
 	key  [32]byte
 	ps   *proto.Session
-	init [proto.InitLen]byte
+	init initKey // the Init without its mac2: a retransmit with a cookie is the same Init
 	resp []byte
 
 	mode     uint8
@@ -149,15 +149,16 @@ type Server struct {
 	rel      *relayState // non-nil in relay mode
 	egress   *egressCap  // optional total bandwidth cap (relay mode)
 
-	conns  []*net.UDPConn
-	addr4  netip.AddrPort
-	stun   *nat.STUN
-	lim    *handshakeLimiter
-	hsQ    chan initJob
-	room   atomic.Pointer[[]*sess]
-	wake   chan struct{}
-	change chan struct{}
-	qosQ   chan *sess
+	conns   []*net.UDPConn
+	addr4   netip.AddrPort
+	stun    *nat.STUN
+	lim     *handshakeLimiter
+	cookies proto.CookieSecrets
+	hsQ     chan initJob
+	room    atomic.Pointer[[]*sess]
+	wake    chan struct{}
+	change  chan struct{}
+	qosQ    chan *sess
 
 	done      chan struct{}
 	wg        sync.WaitGroup
@@ -169,7 +170,7 @@ type Server struct {
 	mu          sync.RWMutex
 	sessions    map[uint32]*sess
 	byKey       map[[32]byte]*sess // confirmed session per key
-	byInit      map[[proto.InitLen]byte]*sess
+	byInit      map[initKey]*sess
 	pending     map[[32]byte]*pendingEntry
 	nextPendID  uint32
 	admittedRun map[[32]byte]struct{}
@@ -257,7 +258,7 @@ func Start(cfg Config) (*Server, error) {
 		done:        make(chan struct{}),
 		sessions:    map[uint32]*sess{},
 		byKey:       map[[32]byte]*sess{},
-		byInit:      map[[proto.InitLen]byte]*sess{},
+		byInit:      map[initKey]*sess{},
 		pending:     map[[32]byte]*pendingEntry{},
 		admittedRun: map[[32]byte]struct{}{},
 		banned:      map[[32]byte]struct{}{},
@@ -579,4 +580,13 @@ func randUint32() uint32 {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return binary.BigEndian.Uint32(b[:])
+}
+
+// initKey identifies an Init for retransmits: its bytes before mac2. A sender
+// that resends its Init with a cookie changes only mac2.
+type initKey [proto.InitBodyLen]byte
+
+func initKeyOf(d *[proto.InitLen]byte) (k initKey) {
+	copy(k[:], d[:proto.InitBodyLen])
+	return k
 }

@@ -324,6 +324,7 @@ type Session struct {
 	haveRoster  bool
 	admittedOne bool // reconnect in member mode from now on
 	lastTS      uint64
+	cookies     proto.CookieJar // what hosts gave this session for mac2 (docs/02 2.5.3)
 
 	// restartUntil is when the wait for a restarting host ends (unix nanos; 0 none).
 	restartUntil atomic.Int64

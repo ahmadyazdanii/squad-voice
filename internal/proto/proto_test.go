@@ -34,7 +34,7 @@ func handshake(t testing.TB, psk [32]byte, clientPSK [32]byte) (*pair, error) {
 	}
 	k := MAC1Key(host.Public)
 	d := in.Datagram()
-	if len(d) != 164 {
+	if len(d) != 180 {
 		t.Fatalf("init size %d", len(d))
 	}
 	if !CheckInitMAC1(&k, d) {
@@ -133,7 +133,7 @@ func TestInitTamper(t *testing.T) {
 	host, cli := mustKP(t), mustKP(t)
 	in, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember})
 	k := MAC1Key(host.Public)
-	for i := 0; i < InitLen; i++ {
+	for i := 0; i < InitBodyLen; i++ { // mac2 is not covered by mac1
 		d := append([]byte(nil), in.Datagram()...)
 		d[i] ^= 1
 		if CheckInitMAC1(&k, d) {
@@ -148,7 +148,7 @@ func TestInitTamper(t *testing.T) {
 			}
 		}
 	}
-	for _, n := range []int{0, 1, 163, 165, 1200} {
+	for _, n := range []int{0, 1, 163, 164, 165, 179, 181, 1200} {
 		if CheckInitMAC1(&k, make([]byte, n)) {
 			t.Fatal("bad length accepted")
 		}
@@ -568,8 +568,8 @@ func TestOtherVersionInitGetsUpdateRequired(t *testing.T) {
 	}
 	// An Init of protocol v1: the same bytes with version 1 and a valid mac1.
 	d[1] = 1
-	mac := computeMAC1(&k, d[:InitLen-16])
-	copy(d[InitLen-16:], mac[:])
+	mac := computeMAC1(&k, d[:InitNoiseEnd])
+	copy(d[InitNoiseEnd:InitBodyLen], mac[:])
 	if CheckInitMAC1(&k, d) || !CheckOtherVersionInit(&k, d) {
 		t.Fatal("v1 Init not recognised")
 	}

@@ -312,16 +312,16 @@ func TestHandshakeLimiter(t *testing.T) {
 	if !l.allow(ip, now.Add(400*time.Millisecond)) { // 2 tokens refilled
 		t.Fatal("no refill")
 	}
-	// global cap: many IPs share 50/s
+	// global cap of proven Inits: many IPs share 500/s
 	g := newLimiter()
 	total := 0
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 800; i++ {
 		if g.allow(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}), now) {
 			total++
 		}
 	}
-	if total != 50 {
-		t.Fatalf("global burst %d, want 50", total)
+	if total != 500 {
+		t.Fatalf("global burst %d, want 500", total)
 	}
 	// table is bounded
 	b := newLimiter()

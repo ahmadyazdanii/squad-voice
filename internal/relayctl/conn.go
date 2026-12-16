@@ -18,6 +18,35 @@ import (
 
 var lastTS atomic.Uint64
 
+// cookies are what relays gave this process for mac2 of an Init (docs/02 2.5.3).
+var cookies proto.CookieJar
+
+func localPort(c *net.UDPConn) uint16 {
+	if a, ok := c.LocalAddr().(*net.UDPAddr); ok {
+		return uint16(a.Port)
+	}
+	return 0
+}
+
+func isCandidate(cands []netip.AddrPort, a netip.AddrPort) bool {
+	for _, c := range cands {
+		if c == a {
+			return true
+		}
+	}
+	return false
+}
+
+// sendInit sends the Init to a relay candidate, with the cookie that candidate
+// gave this socket, if it is still valid.
+func sendInit(sock *net.UDPConn, in *proto.Initiator, to netip.AddrPort) {
+	d := in.Datagram()
+	if ck, ok := cookies.Get(to, localPort(sock), time.Now()); ok {
+		d = in.DatagramWithCookie(ck)
+	}
+	_, _ = sock.WriteToUDPAddrPort(d, to)
+}
+
 // nextTimestamp returns an Init timestamp that is greater than every one this
 // process used before (a relay refuses an Init that is not newer than the
 // last from the same key).
@@ -111,13 +140,24 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 		default:
 		}
 		for _, c := range cfg.Relay.Candidates {
-			_, _ = sock.WriteToUDPAddrPort(in.Datagram(), c)
+			sendInit(sock, in, c)
 		}
 		_ = sock.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
 		for {
 			n, a, err := sock.ReadFromUDPAddrPort(buf)
 			if err != nil {
 				break
+			}
+			if n > 0 && buf[0] == proto.TypeCookieReply {
+				// The relay is busy and wants proof that we can receive where we send
+				// from: only its answer to our own Init, from a candidate we sent to.
+				// One resend per new cookie, so replies cannot make us loop.
+				a = netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
+				if ck, ok := in.AcceptCookieReply(buf[:n]); ok && isCandidate(cfg.Relay.Candidates, a) &&
+					cookies.Put(a, localPort(sock), ck, time.Now()) {
+					sendInit(sock, in, a)
+				}
+				continue
 			}
 			if in.IsUpdateRequired(buf[:n]) {
 				sock.Close()
