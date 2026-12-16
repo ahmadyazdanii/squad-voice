@@ -2,13 +2,16 @@ package engine
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"squadvoice/internal/client"
+	"squadvoice/internal/config"
 	"squadvoice/internal/media"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/relay/relaytest"
@@ -382,14 +385,10 @@ func TestRelayJoinWhileTheOwnerIsAway(t *testing.T) {
 	})
 	// Carol is out: the relay disconnected her, and she cannot come back while the owner is away.
 	waitFor(t, "carol out", func() bool { return carol.e.Snapshot().Phase == PhaseIdle })
-	if err := carol.e.JoinRoom(carol.e.Rooms()[0].ID()); err != nil {
-		t.Fatal(err)
-	}
+	rejoinRoom(t, carol, carol.e.Rooms()[0].ID())
 	waitFor(t, "carol refused", func() bool { s := carol.e.Snapshot(); return s.Phase == PhaseIdle && s.EndReason != 0 })
 	// Erin, remembered with the switch on, joins and is heard
-	if err := erin.e.JoinRoom(erin.e.Rooms()[0].ID()); err != nil {
-		t.Fatal(err)
-	}
+	rejoinRoom(t, erin, erin.e.Rooms()[0].ID())
 	erin.waitPhase(PhaseConnected)
 	waitFor(t, "erin away", func() bool { return erin.e.Snapshot().OwnerAway })
 	waitFor(t, "everybody sees Erin", func() bool {
@@ -422,9 +421,7 @@ func TestRelayJoinWhileTheOwnerIsAway(t *testing.T) {
 		}
 		return len(alice.e.Snapshot().Users) == 4
 	})
-	if err := carol.e.JoinRoom(carol.e.Rooms()[0].ID()); err != nil {
-		t.Fatal(err)
-	}
+	rejoinRoom(t, carol, carol.e.Rooms()[0].ID())
 	carol.waitPhase(PhaseConnected)
 	waitFor(t, "carol in", func() bool { return len(alice.e.Snapshot().Users) == 5 })
 	kw.Check()
@@ -433,9 +430,7 @@ func TestRelayJoinWhileTheOwnerIsAway(t *testing.T) {
 // waitRefused waits until n tried to join a room and got no answer.
 func waitRefused(t *testing.T, n *node, roomID string) {
 	t.Helper()
-	if err := n.e.JoinRoom(roomID); err != nil {
-		t.Fatal(err)
-	}
+	rejoinRoom(t, n, roomID)
 	waitFor(t, n.cfgName()+" refused", func() bool {
 		s := n.e.Snapshot()
 		return s.Phase == PhaseIdle && s.EndReason != 0
@@ -443,6 +438,23 @@ func waitRefused(t *testing.T, n *node, roomID string) {
 }
 
 func roomOf(n *node) string { return n.e.Rooms()[0].ID() }
+
+// rejoinRoom joins a saved room. A session that ended shows as idle a moment
+// before the engine has let go of it, and JoinRoom then answers "already in a
+// room": try again until it is let go.
+func rejoinRoom(t *testing.T, n *node, id string) {
+	t.Helper()
+	waitFor(t, n.cfgName()+" can join a room", func() bool {
+		err := n.e.JoinRoom(id)
+		if err == ErrBusy {
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return true
+	})
+}
 
 func TestRelayKickOfARememberedMemberSurvivesARelayRestart(t *testing.T) {
 	listen := relaytest.FreeAddr(t)
@@ -531,9 +543,7 @@ func TestRelayGuestCannotComeBackAfterLeavingButSurvivesADrop(t *testing.T) {
 	// a lost connection: back within the reconnect window
 	dave.e.cur.Load().CloseWithoutBye()
 	waitFor(t, "dave gone", func() bool { return dave.e.Snapshot().Phase == PhaseIdle })
-	if err := dave.e.JoinRoom(roomOf(dave)); err != nil {
-		t.Fatal(err)
-	}
+	rejoinRoom(t, dave, roomOf(dave))
 	dave.waitPhase(PhaseConnected)
 	waitFor(t, "back in the room", func() bool { return len(bob.e.Snapshot().Users) == 4 && len(dave.e.Snapshot().Users) == 4 })
 	// the owner goes away; the guest leaves on purpose and cannot come back
@@ -763,9 +773,7 @@ func TestRelayMoveOfALocalRoom(t *testing.T) {
 	}
 	alice.waitPhase(PhaseConnected)
 	waitFor(t, "the relay holds the member list", func() bool { return r.Srv().RelayInfo().RegistryVersion > 0 })
-	if err := bob.e.JoinRoom(moved.ID()); err != nil {
-		t.Fatal(err)
-	}
+	rejoinRoom(t, bob, moved.ID())
 	bob.waitPhase(PhaseConnected)
 	if n := len(alice.e.Snapshot().Host.Pending); n != 0 {
 		t.Fatalf("%d waiting for approval", n)
@@ -884,9 +892,7 @@ func TestRelayLateMemberGetsTheNewerDocumentsFromAnotherMember(t *testing.T) {
 	waitFor(t, "away", func() bool {
 		return bob.e.Snapshot().OwnerAway && erin.e.Snapshot().OwnerAway && dave.e.Snapshot().OwnerAway
 	})
-	if err := carol.e.JoinRoom(roomOf(carol)); err != nil {
-		t.Fatal(err)
-	}
+	rejoinRoom(t, carol, roomOf(carol))
 	carol.waitPhase(PhaseConnected)
 	waitFor(t, "Carol knows everybody", func() bool {
 		s := carol.e.Snapshot()
@@ -900,4 +906,159 @@ func TestRelayLateMemberGetsTheNewerDocumentsFromAnotherMember(t *testing.T) {
 	waitFor(t, "audio streams", func() bool { return carol.fac.r() != nil && carol.fac.c() != nil })
 	hears(t, carol, erin, "Carol hears Erin")
 	hears(t, erin, carol, "Erin hears Carol")
+}
+
+func TestRelayClaimErrorsAndSavedRelays(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	dir := filepath.Join(t.TempDir(), "alice")
+	alice := newNodeAt(t, "Alice", dir, true, nil, false)
+	if _, err := alice.e.ClaimRelay("not an address", "AAAA-AAAA-AAAA-AAAA", ""); err != ErrBadRelayAddress {
+		t.Fatalf("bad address: %v", err)
+	}
+	// a wrong code gets no answer from the relay: the app says so
+	if _, err := alice.e.ClaimRelay(relayAddr(t, r), "AAAA-AAAA-AAAA-AAAA", ""); err != ErrRelayUnreachable {
+		t.Fatalf("wrong code: %v", err)
+	}
+	if len(alice.e.Relays()) != 0 {
+		t.Fatal("a relay was saved after a failed claim")
+	}
+	v, err := alice.e.ClaimRelay(relayAddr(t, r), r.ClaimCode, "  Mine ")
+	if err != nil || v.Label != "Mine" {
+		t.Fatalf("%+v %v", v, err)
+	}
+	// the code is single use
+	bob := newNode(t, "Bob", nil)
+	if _, err := bob.e.ClaimRelay(relayAddr(t, r), r.ClaimCode, ""); err != ErrRelayUnreachable {
+		t.Fatalf("second use of the code: %v", err)
+	}
+	// saved on disk with no secret, and still there after a restart of the app
+	raw, err := os.ReadFile(filepath.Join(dir, "relays.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), r.ClaimCode) || strings.Contains(strings.ToLower(string(raw)), "private") {
+		t.Fatalf("relays.json holds a secret: %s", raw)
+	}
+	alice.e.Close()
+	alice2 := newNodeAt(t, "Alice", dir, true, nil, false)
+	rs := alice2.e.Relays()
+	if len(rs) != 1 || rs[0].ID != v.ID || rs[0].Label != "Mine" || rs[0].Address != v.Address {
+		t.Fatalf("relays after a restart: %+v", rs)
+	}
+	if err := alice2.e.SetRelayLabel(v.ID, "Renamed"); err != nil || alice2.e.Relays()[0].Label != "Renamed" {
+		t.Fatal(err)
+	}
+	if err := alice2.e.HostOnRelay("00"); err != ErrNoRelay {
+		t.Fatalf("unknown relay: %v", err)
+	}
+	// hosting opens no port of this PC and starts no forwarder
+	if err := alice2.e.HostOnRelay(v.ID); err != nil {
+		t.Fatal(err)
+	}
+	alice2.waitPhase(PhaseConnected)
+	alice2.e.mu.Lock()
+	hasServer := alice2.e.srv != nil
+	alice2.e.mu.Unlock()
+	if hasServer {
+		t.Fatal("a local forwarder runs in relay mode")
+	}
+	if err := alice2.e.ForgetRelay(v.ID); err != ErrBusy {
+		t.Fatalf("forgetting the relay that is in use: %v", err)
+	}
+	alice2.e.Leave()
+	if err := alice2.e.ForgetRelay(v.ID); err != nil || len(alice2.e.Relays()) != 0 {
+		t.Fatal(err)
+	}
+}
+
+func TestRelayHostControls(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice := newNode(t, "Alice", nil)
+	bob := newNode(t, "Bob", nil)
+	carol := newNode(t, "Carol", nil)
+	erin := newNode(t, "Erin", nil)
+	claimAndHost(t, r, alice)
+	joinRelay(t, alice, bob, true)
+	joinRelay(t, alice, carol, true)
+
+	// deny
+	code, err := alice.e.CreateInvite(time.Hour, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := erin.e.Join(code); err != nil {
+		t.Fatal(err)
+	}
+	erin.waitPhase(PhaseWaiting)
+	waitFor(t, "erin waits", func() bool { return len(alice.e.Snapshot().Host.Pending) == 1 })
+	if err := alice.e.Deny(alice.e.Snapshot().Host.Pending[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "erin denied", func() bool { s := erin.e.Snapshot(); return s.Phase == PhaseIdle && s.EndReason == client.ReasonDenied })
+
+	// invites: shown, copyable again, revocable
+	code2, _ := alice.e.CreateInvite(time.Hour, 3)
+	var id [8]byte
+	waitFor(t, "the invite is listed and its code can be copied again", func() bool {
+		for _, i := range alice.e.Snapshot().Host.Invites {
+			if c, ok := alice.e.InviteCode(i.ID); ok && c == code2 {
+				id = i.ID
+				return true
+			}
+		}
+		return false
+	})
+	alice.e.RevokeInvite(id)
+	waitFor(t, "invite gone", func() bool {
+		for _, i := range alice.e.Snapshot().Host.Invites {
+			if i.ID == id {
+				return false
+			}
+		}
+		return true
+	})
+
+	// server mute
+	bobID := alice.uid("Bob")
+	if err := alice.e.SetServerMuted(bobID, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Bob muted for everyone", func() bool { u, _ := carol.userByName("Bob"); return u.ServerMuted })
+	bob.fac.c().setAmp(0.3)
+	time.Sleep(600 * time.Millisecond)
+	if v := carol.fac.r().avg(500 * time.Millisecond); v > 0.005 {
+		t.Fatalf("Carol hears a server-muted Bob: %v", v)
+	}
+	if err := alice.e.SetServerMuted(bobID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Carol hears Bob", func() bool { return carol.fac.r().avg(200*time.Millisecond) > 0.03 })
+	bob.fac.c().setAmp(0)
+
+	// rules: the owner's choices reach the relay as signed rules and apply while the owner is away
+	rv := alice.e.Snapshot().Host.Relay.RulesVersion
+	alice.e.SetSharePolicy(config.PolicyHost)
+	alice.e.SetShareUploadLimit(2500)
+	alice.e.SetLocked(true)
+	waitFor(t, "rules signed and pushed", func() bool { return alice.e.Snapshot().Host.Relay.RulesVersion > rv && r.Srv().RelayInfo().Locked })
+	waitFor(t, "Bob may not share", func() bool { c := bob.e.Snapshot().ShareCaps; return c.Supported && !c.MayShare })
+	alice.e.Leave()
+	waitFor(t, "away", func() bool { return bob.e.Snapshot().OwnerAway })
+	if c := bob.e.Snapshot().ShareCaps; c.MayShare {
+		t.Fatal("the rules were not kept while the owner is away")
+	}
+	// locked: a new invite (the owner is away, so none can be used; once back, the lock keeps new people out)
+	if err := alice.e.HostOnRelay(alice.e.Relays()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	alice.waitPhase(PhaseConnected)
+	waitFor(t, "lock kept", func() bool { return alice.e.Snapshot().Host.Locked && r.Srv().RelayInfo().Locked })
+	code3, err := alice.e.CreateInvite(time.Hour, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := erin.e.Join(code3); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "erin refused by the lock", func() bool { s := erin.e.Snapshot(); return s.Phase == PhaseIdle && s.EndReason == client.ReasonLocked })
 }

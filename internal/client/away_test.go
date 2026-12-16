@@ -376,3 +376,38 @@ func TestAwayLateMemberGetsDocumentsFromAnotherMember(t *testing.T) {
 		t.Fatalf("Cy sees %q for Dee", got)
 	}
 }
+
+// A forwarder that names an ordinary member as the owner makes no one a host:
+// the members stay in the room they run themselves, and nobody takes that
+// user's word for the member list. (It can stop that member from being heard,
+// as it can by dropping its packets.)
+func TestAwayForwarderNamingTheWrongOwnerChangesNothing(t *testing.T) {
+	l, ns := awayRoom(t, "Ann", "Bob", "Cy")
+	l.talkAll("before", ns...)
+	l.setOwner(2) // "Bob is the owner"
+	l.run(1500 * time.Millisecond)
+	l.talkAll("the others after", ns[0], ns[2])
+	for _, n := range ns {
+		if !n.s.Away() {
+			t.Fatalf("%s left the away mode on the word of the forwarder", n.name)
+		}
+	}
+	// a member list that is not the owner's (signed by Bob) is refused, from the
+	// user the forwarder calls the owner
+	roster := &e2e.Roster{Room: l.owner.room, Epoch: 5, Host: ns[1].id, Members: []e2e.Member{{UserID: 1, Identity: ns[0].id, Name: "Ann"}, {UserID: 2, Identity: ns[1].id, Name: "Bob"}}}
+	if signed, err := roster.Sign(ns[1].sign); err == nil {
+		msg, _ := e2e.MarshalRosterUpdate(signed)
+		for _, n := range []*labNode{ns[0], ns[2]} {
+			n.m.mu.Lock()
+			p := n.m.peers[2]
+			changed := false
+			if p != nil {
+				changed = n.m.onPlainLocked(p, msg, time.Now())
+			}
+			n.m.mu.Unlock()
+			if changed || !n.s.Away() {
+				t.Fatalf("%s took a member list the owner did not sign", n.name)
+			}
+		}
+	}
+}
