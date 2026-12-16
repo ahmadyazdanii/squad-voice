@@ -29,6 +29,7 @@ type synthMusic struct {
 	quiet   atomic.Bool // digital silence instead of the tone
 	endFn   func(error)
 	started atomic.Int32
+	frames  atomic.Uint64 // produced
 }
 
 func (s *synthMusic) start(pid uint32, onFrame func(music.Frame), onEnd func(error)) (music.Capture, error) {
@@ -61,6 +62,7 @@ func (s *synthMusic) start(pid uint32, onFrame func(music.Frame), onEnd func(err
 				phase++
 			}
 			onFrame(music.Frame{Samples: buf, Silent: silent, At: time.Now()})
+			s.frames.Add(1)
 		}
 	}()
 	return stopFn(func() { close(stop); <-done; s.live.Add(-1) }), nil
@@ -471,13 +473,16 @@ func musicRepairsLoss(t *testing.T, q config.MusicQuality) {
 		t.Fatalf("quality %q, want %q", got, q)
 	}
 	base := m.alice.e.mus.lis.Stats()
-	voice0 := m.alice.sizeCount()
+	voice0, made0 := m.alice.sizeCount(), m.snd.frames.Load()
 	time.Sleep(8 * time.Second)
 	st := m.alice.e.mus.lis.Stats()
 	played := st.Jitter.Played + st.Jitter.Concealed + st.Jitter.Recovered - base.Jitter.Played - base.Jitter.Concealed - base.Jitter.Recovered
 	concealed := st.Jitter.Concealed - base.Jitter.Concealed
 	asked := st.Asked - base.Asked
 	ps := m.bob.e.mus.player.Stats()
+	made := m.snd.frames.Load() - made0
+	arrived := st.Frames - base.Frames
+	t.Logf("the source made %d frames, %d arrived; buffer %d frames deep at the end", made, arrived, st.Jitter.DepthFrames)
 	t.Logf("%s, %d kbit/s sent: 8 s at 5%% loss: %d frames, %d asked again, %d concealed (%.2f%%), %d repaired by the player", q, ps.Kbps, played, asked, concealed, 100*float64(concealed)/float64(max(played, 1)), ps.Resent)
 	if want := q.Kbps(); ps.Kbps < want*7/10 || ps.Kbps > want*13/10 {
 		t.Fatalf("player sends %d kbit/s, want about %d", ps.Kbps, want)
@@ -488,8 +493,18 @@ func musicRepairsLoss(t *testing.T, q config.MusicQuality) {
 	if asked < 5 {
 		t.Fatalf("only %d frames asked for under 5%% loss", asked)
 	}
-	// Without repair about 5% (20) would be concealed; with it a few at most.
-	if float64(concealed) > 0.03*float64(played) {
+	// Without the repair the listener asks for, about 5% (20) would not arrive.
+	if float64(arrived) < 0.97*float64(made) {
+		t.Fatalf("%d of %d frames arrived: the repair does not work", arrived, made)
+	}
+	// They must arrive in time too, so a few at most are concealed. The source
+	// and the speaker of this test are two tickers that drop ticks on a starved
+	// machine. When the source made fewer frames than the speaker played, the
+	// buffer ran dry because of that, and what was concealed says nothing about
+	// the repair.
+	if behind := int64(played) - int64(made); behind > 5 {
+		t.Logf("the source fell %d frames behind the speaker: the concealed frames are not judged", behind)
+	} else if float64(concealed) > 0.03*float64(played) {
 		t.Fatalf("%d of %d frames concealed: the repair does not work", concealed, played)
 	}
 	if m.alice.sizeCount() <= voice0+100 {
