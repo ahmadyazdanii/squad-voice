@@ -214,3 +214,18 @@ Threat notes:
 | Someone who controls the GitHub account **and** the signing secret | **Can push any program to every user. This is the one failure that is not covered.** Keep the secret in the repository secrets only, limit who can change the workflow and the tags, and rotate the key if in doubt (6.9). |
 | Someone with write access to the program folder on the PC | Can replace the program directly; the updater adds no new risk. |
 | Someone without your Windows account | Cannot read the resume file (DPAPI) and so cannot learn invites or rejoin a room with it. |
+
+## 7.9 Private relay (`squadvoice-relay`)
+
+The relay is documented in [12-relay.md](12-relay.md); its threat model is 11.3. Hardening checklist:
+
+- [ ] Every Init needs a valid mac1 made with the relay's public key before any curve operation; mode member needs the owner's key, a registry entry or an active guest pass, mode invite needs a registered invite and a connected owner, mode claim needs an unexpired, unused claim code (a claim proof, 2.13.1). Anything else gets no reply. A test sends random packets, Inits without the key, Inits with the key and no credential, and a flood, and asserts that no byte comes back.
+- [ ] Owner control messages (2.13.3) are accepted from the owner's admitted session only; every parser is strict and fuzzed; the relay answers a repeated sequence number from a bounded memory.
+- [ ] Every signed document (registry, rules, guest pass, the claim binding) is verified with the owner's Ed25519 key stored at claim time and for the stored room ID; registry and rules versions never go back; the document is saved before it is used.
+- [ ] The relay holds no content key: `internal/server` imports neither `internal/e2e` nor `internal/client` (enforced by a test), and the relay program uses `internal/e2e` only to verify public documents (enforced by a test).
+- [ ] State: directory 0700, files 0600, written atomically; a damaged or inconsistent file stops the relay from starting and nothing is ever reset silently (tested for every file).
+- [ ] The claim code is 80 bits, single use, valid 10 minutes, stored only as hashes, and rate limited like handshakes.
+- [ ] Logs hold no names, keys, content or IP addresses (unless `--log-ips`).
+- [ ] The Docker image runs as an unprivileged user and holds only the static binary.
+
+Known limits specific to the relay: the owner's invites are stored on the relay (they only open the waiting room); bans from a kick last until the relay restarts; a relay operator sees metadata (11.3); handshake attempts by someone who has the relay address are bounded by the handshake limits, not free of cost.

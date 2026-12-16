@@ -17,3 +17,4 @@ SquadVoice is a voice chat application for friends who play games, with screen s
 | [09-music-player.md](09-music-player.md) | Music player design: one app's sound to the room, track data, relay and repair, ducking, UI, tests |
 | [10-updates.md](10-updates.md) | In-app updates: signed releases, download rules, installing, keeping a call alive during an update |
 | [11-e2e-and-relay.md](11-e2e-and-relay.md) | Design: end-to-end encryption and the private relay server (planned for v2.0.0) |
+| [12-relay.md](12-relay.md) | The private relay server `squadvoice-relay`: install, claim, commands, stored state, limits, logs |
