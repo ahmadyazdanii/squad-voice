@@ -111,6 +111,23 @@ jobs:
             if (-not (Test-Path "dist/$f")) { Write-Error "dist/$f was not written"; exit 1 }
           }
 
+      - name: Build the relay (Linux)
+        # The private relay is released for Linux only, built here with the same
+        # toolchain and added to SHA256SUMS.txt and the provenance attestation.
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+          CGO_ENABLED: "0"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          foreach ($arch in 'amd64', 'arm64') {
+            $env:GOOS = 'linux'; $env:GOARCH = $arch
+            go build -trimpath -ldflags "-s -w -X main.version=$env:VERSION" -o "dist/squadvoice-relay-linux-$arch" ./cmd/squadvoice-relay
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Remove-Item Env:GOOS, Env:GOARCH
+
       - name: Package
         shell: pwsh
         env:
@@ -233,6 +250,8 @@ jobs:
           assets=(
             "dist/SquadVoice.exe"
             "dist/SquadVoice-${TAG}-windows-amd64.zip"
+            "dist/squadvoice-relay-linux-amd64"
+            "dist/squadvoice-relay-linux-arm64"
             "dist/SHA256SUMS.txt"
             "dist/THIRD_PARTY_LICENSES.txt"
             "dist/LICENSE.md"
@@ -259,3 +278,39 @@ jobs:
               --title "SquadVoice $TAG" --notes-file "$RUNNER_TEMP/notes.md" "${flag[@]}"
             gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE"
           fi
+
+  relay-image:
+    name: Publish the relay image
+    # Stable releases only. Needs write access to packages, and nothing else does.
+    if: ${{ needs.build.outputs.prerelease != 'true' }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      IMAGE: ghcr.io/ahmadyazdanii/squadvoice-relay
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build --build-arg "VERSION=${VERSION}" -t "${IMAGE}:${VERSION}" -t "${IMAGE}:latest" .
+
+      - name: Smoke test the image
+        run: |
+          set -euo pipefail
+          docker volume create relay-smoke
+          docker run --rm -v relay-smoke:/var/lib/squadvoice-relay "${IMAGE}:${VERSION}" init --public 203.0.113.5
+          docker run --rm -v relay-smoke:/var/lib/squadvoice-relay "${IMAGE}:${VERSION}" status | grep -q 'initialised: yes'
+
+      - name: Push the image
+        run: |
+          set -euo pipefail
+          printf '%s' "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "${IMAGE}:${VERSION}"
+          docker push "${IMAGE}:latest"

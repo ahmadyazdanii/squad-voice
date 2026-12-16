@@ -111,7 +111,7 @@ func (p *InitPayload) marshal() ([]byte, error) {
 	binary.BigEndian.PutUint64(b, p.TimestampMs)
 	b[8] = p.Mode
 	copy(b[9:17], p.InviteID[:])
-	copy(b[17:], p.Claim[:])
+	copy(b[17:49], p.Claim[:])
 	return b, nil
 }
 
@@ -130,7 +130,10 @@ func parseInitPayload(b []byte) (InitPayload, error) {
 		if p.InviteID != ([8]byte{}) {
 			return p, ErrMalformed
 		}
-		copy(p.Claim[:], b[17:])
+		if b[49] != 0 {
+			return p, ErrMalformed
+		}
+		copy(p.Claim[:], b[17:49])
 		return p, nil
 	}
 	for _, v := range b[17:] {

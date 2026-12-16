@@ -1,0 +1,6 @@
+.git
+bin
+assets
+docs
+tools
+*.md
