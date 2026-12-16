@@ -70,7 +70,7 @@ func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
 	if r.waiting.Clicked(gtx) {
 		r.hostOpen = false
 	}
-	if r.roomSet.Clicked(gtx) {
+	if r.roomSet.Clicked(gtx) || a.rl.netSet.Clicked(gtx) {
 		a.openSettingsAt(pageHosting)
 	}
 
@@ -91,7 +91,11 @@ func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
 	items = append(items, a.section("Invite friends", func(gtx C) D {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx C) D {
-				return a.sub(gtx, "The invite is copied to your clipboard and never shown here, because it contains your IP address. Send it privately.")
+				whose := "your"
+				if h.Mode == engine.HostRelay {
+					whose = "the relay's"
+				}
+				return a.sub(gtx, "The invite is copied to your clipboard and never shown here, because it contains "+whose+" IP address. Send it privately.")
 			}),
 			layout.Rigid(sp(10).Layout),
 			layout.Rigid(func(gtx C) D {
@@ -121,7 +125,11 @@ func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
 		)
 	}))
 	items = append(items, a.section("Remembered devices", func(gtx C) D { return a.memberList(gtx, h) }))
-	items = append(items, a.section("Network", func(gtx C) D { return a.networkView(gtx, h.Network, s) }))
+	if h.Mode == engine.HostRelay {
+		items = append(items, a.section("Relay", func(gtx C) D { return a.relayCard(gtx, h.Relay) }))
+	} else {
+		items = append(items, a.section("Network", func(gtx C) D { return a.networkView(gtx, h.Network, s) }))
+	}
 	return items
 }
 

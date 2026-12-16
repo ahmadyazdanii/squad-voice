@@ -45,7 +45,7 @@ func TestSTUNOverServerSocket(t *testing.T) {
 	mem, _ := members.Open("")
 	srv, err := Start(Config{
 		Identity: kp(t), HostSign: bytes32(1), Members: mem, Listen4: "127.0.0.1:0", DisableIPv6: true, Timings: srvTimings(),
-		NAT: NATConfig{DisableUPnP: true, STUNServers: []string{fake.LocalAddr().String()}},
+		NAT: NATConfig{STUNServers: []string{fake.LocalAddr().String()}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -56,8 +56,8 @@ func TestSTUNOverServerSocket(t *testing.T) {
 	if st.STUNAddr != public || len(st.Candidates) == 0 || st.Candidates[0] != public {
 		t.Fatalf("status %+v", st)
 	}
-	if st.UPnP != UPnPDisabled {
-		t.Fatal("upnp should be disabled")
+	if st.PortMap != PortMapNotAsked {
+		t.Fatal("port mapping should be not asked")
 	}
 	for _, c := range st.Candidates {
 		if c.Addr().IsLoopback() || c.Addr().IsLinkLocalUnicast() || c.Addr().IsUnspecified() {
@@ -78,16 +78,48 @@ func TestVPNSuspected(t *testing.T) {
 		n    NetworkStatus
 		want bool
 	}{
-		{NetworkStatus{UPnP: UPnPMapped, UPnPAddr: a, STUNAddr: b}, true},
-		{NetworkStatus{UPnP: UPnPMapped, UPnPAddr: a, STUNAddr: netip.MustParseAddrPort("203.0.113.1:9999")}, false}, // same IP, other port
-		{NetworkStatus{UPnP: UPnPMapped, UPnPAddr: a}, false},
-		{NetworkStatus{UPnP: UPnPMapped, STUNAddr: b}, false},
-		{NetworkStatus{UPnP: UPnPFailed, UPnPAddr: a, STUNAddr: b}, false},
+		{NetworkStatus{PortMap: PortMapMapped, PortMapAddr: a, STUNAddr: b}, true},
+		{NetworkStatus{PortMap: PortMapMapped, PortMapAddr: a, STUNAddr: netip.MustParseAddrPort("203.0.113.1:9999")}, false}, // same IP, other port
+		{NetworkStatus{PortMap: PortMapMapped, PortMapAddr: a}, false},
+		{NetworkStatus{PortMap: PortMapMapped, STUNAddr: b}, false},
+		{NetworkStatus{PortMap: PortMapFailed, PortMapAddr: a, STUNAddr: b}, false},
 		{NetworkStatus{}, false},
 	}
 	for i, c := range cases {
 		if got := c.n.VPNSuspected(); got != c.want {
 			t.Errorf("case %d: %v", i, got)
+		}
+	}
+}
+
+func TestNATProblem(t *testing.T) {
+	ap := netip.MustParseAddrPort
+	pub, other := ap("203.0.113.1:7788"), ap("198.51.100.2:7788")
+	cases := []struct {
+		name string
+		n    NetworkStatus
+		want NATProblem
+	}{
+		{"public, same as STUN", NetworkStatus{PortMap: PortMapMapped, PortMapAddr: pub, STUNAddr: ap("203.0.113.1:5")}, NATOK},
+		{"public, STUN unknown", NetworkStatus{PortMap: PortMapMapped, PortMapAddr: pub}, NATOK},
+		{"public, differs from STUN", NetworkStatus{PortMap: PortMapMapped, PortMapAddr: pub, STUNAddr: other}, NATVPN},
+		{"shared address space", NetworkStatus{PortMap: PortMapMapped, PortMapAddr: ap("100.64.1.2:7788"), STUNAddr: other}, NATCGNAT},
+		{"shared address space, top of range", NetworkStatus{PortMap: PortMapMapped, PortMapAddr: ap("100.127.255.254:1")}, NATCGNAT},
+		{"just outside shared space", NetworkStatus{PortMap: PortMapMapped, PortMapAddr: ap("100.128.0.1:1")}, NATOK},
+		{"private 10/8", NetworkStatus{PortMap: PortMapMapped, PortMapAddr: ap("10.1.2.3:1"), STUNAddr: other}, NATCGNAT},
+		{"private 192.168, no STUN", NetworkStatus{PortMap: PortMapMapped, PortMapAddr: ap("192.168.0.9:1")}, NATCGNAT},
+		{"private 172.16", NetworkStatus{PortMap: PortMapMapped, PortMapAddr: ap("172.20.0.9:1"), STUNAddr: pub}, NATCGNAT},
+		{"link-local", NetworkStatus{PortMap: PortMapMapped, PortMapAddr: ap("169.254.1.1:1")}, NATCGNAT},
+		{"not mapped", NetworkStatus{PortMap: PortMapFailed, PortMapAddr: ap("10.1.2.3:1")}, NATOK},
+		{"lost", NetworkStatus{PortMap: PortMapLost, PortMapAddr: pub, STUNAddr: other}, NATOK},
+		{"nothing", NetworkStatus{}, NATOK},
+	}
+	for _, c := range cases {
+		if got := c.n.Problem(); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+		if got := c.n.CGNATSuspected(); got != (c.want == NATCGNAT) {
+			t.Errorf("%s: CGNATSuspected %v", c.name, got)
 		}
 	}
 }

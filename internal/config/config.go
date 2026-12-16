@@ -2,10 +2,12 @@
 package config
 
 import (
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
@@ -110,6 +112,24 @@ var ShareUploadLimits = []int{0, 3000, 6000, 10000, 20000}
 // DefaultPort is the UDP port used when hosting.
 const DefaultPort = 7788
 
+// Port mapping permissions as stored in the file.
+const (
+	PortMappingOn  = "on"
+	PortMappingOff = "off"
+)
+
+// The range a random port is chosen from.
+const (
+	RandomPortMin = 20000
+	RandomPortMax = 59999
+)
+
+// HostOnPC is the HostOn value for hosting on this PC.
+const HostOnPC = "pc"
+
+// maxHostOn bounds the stored place.
+const maxHostOn = 64
+
 // SaveDelay is how long changes are batched before they are written.
 const SaveDelay = 500 * time.Millisecond
 
@@ -156,6 +176,9 @@ type Settings struct {
 	// is closed. TrayHintShown records that the one-time balloon was shown.
 	KeepInTray    bool `json:"keepInTray"`
 	TrayHintShown bool `json:"trayHintShown"`
+	// RelayLeaveHintShown records that the one-time note "the room stays open
+	// for remembered friends" was shown when the owner left a relay room.
+	RelayLeaveHintShown bool `json:"relayLeaveHintShown"`
 
 	// AutoUpdate lets the app check GitHub for a new version by itself (every
 	// few hours). Nothing is ever installed without the user choosing it.
@@ -163,6 +186,16 @@ type Settings struct {
 
 	Port       int    `json:"port"`
 	PublicAddr string `json:"publicAddr"` // manual "ip:port", optional
+
+	// PortMapping is the permission to ask the router to open the port (PCP,
+	// NAT-PMP, UPnP): "" (not asked yet), "on" or "off". Nothing is sent to the
+	// router unless it is "on". RandomPort says Port was chosen at random
+	// (from RandomPortMin to RandomPortMax) instead of the default.
+	PortMapping string `json:"portMapping"`
+	RandomPort  bool   `json:"randomPort"`
+	// HostOn is the last choice of where to host: "" (not chosen yet), "pc", or
+	// the ID of a saved relay.
+	HostOn string `json:"hostOn"`
 
 	Hotkeys Hotkeys `json:"hotkeys"`
 
@@ -272,6 +305,15 @@ func (s *Settings) clamp() {
 	}
 	if s.Port < 1024 || s.Port > 65535 {
 		s.Port = DefaultPort
+	}
+	if s.PortMapping != PortMappingOn && s.PortMapping != PortMappingOff {
+		s.PortMapping = ""
+	}
+	if len(s.HostOn) > maxHostOn {
+		s.HostOn = ""
+	}
+	if s.RandomPort && (s.Port < RandomPortMin || s.Port > RandomPortMax) {
+		s.RandomPort = false // the port was changed by hand
 	}
 	clampPrefs(s.Users)
 	for len(s.Users) > maxUsers {
@@ -403,6 +445,56 @@ func (st *Store) Update(f func(*Settings)) {
 	} else {
 		st.timer.Reset(SaveDelay)
 	}
+}
+
+// SetRandomPort switches the random port on or off. Switching it on picks one
+// port from RandomPortMin to RandomPortMax, once (it is stored, so saved
+// rooms and forwarded ports keep working); switching it off goes back to the
+// default port.
+func (st *Store) SetRandomPort(on bool) {
+	st.Update(func(s *Settings) {
+		switch {
+		case on && s.RandomPort:
+		case on:
+			s.RandomPort = true
+			s.Port = RandomPortMin + randomN(RandomPortMax-RandomPortMin+1)
+		default:
+			s.RandomPort = false
+			s.Port = DefaultPort
+		}
+	})
+}
+
+func randomN(n int) int {
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		return int(time.Now().UnixNano() % int64(n))
+	}
+	return int(v.Int64())
+}
+
+// MoveHostPrefs carries the per-person volumes, mutes and share-sound settings
+// kept for one host key over to another, for a room that moved (its host key
+// changed, the people did not). The old entries are dropped.
+func (st *Store) MoveHostPrefs(from, to [32]byte) {
+	if from == to {
+		return
+	}
+	fp, tp := hex.EncodeToString(from[:])+"|", hex.EncodeToString(to[:])+"|"
+	move := func(m map[string]UserPref) {
+		for k, v := range m {
+			if len(k) >= len(fp) && k[:len(fp)] == fp {
+				if _, has := m[tp+k[len(fp):]]; !has {
+					m[tp+k[len(fp):]] = v
+				}
+				delete(m, k)
+			}
+		}
+	}
+	st.Update(func(s *Settings) {
+		move(s.Users)
+		move(s.ShareAudioUsers)
+	})
 }
 
 // SetUser stores a per-user preference; default values remove the entry.

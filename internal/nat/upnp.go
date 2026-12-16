@@ -4,29 +4,32 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/huin/goupnp"
 	"net"
 	"net/netip"
-	"sync"
 	"time"
 
+	"github.com/huin/goupnp"
 	"github.com/huin/goupnp/dcps/internetgateway1"
 	"github.com/huin/goupnp/dcps/internetgateway2"
+	"github.com/huin/goupnp/soap"
 )
 
-// igd is the subset of the UPnP WAN connection services we use. Every IGD1
+// IGD is the subset of the UPnP WAN connection services we use. Every IGD1
 // and IGD2 client type satisfies it.
-type igd interface {
+type IGD interface {
 	AddPortMappingCtx(ctx context.Context, remoteHost string, externalPort uint16, protocol string,
 		internalPort uint16, internalClient string, enabled bool, description string, lease uint32) error
 	DeletePortMappingCtx(ctx context.Context, remoteHost string, externalPort uint16, protocol string) error
 	GetExternalIPAddressCtx(ctx context.Context) (string, error)
+	GetSpecificPortMappingEntryCtx(ctx context.Context, remoteHost string, externalPort uint16, protocol string) (
+		internalPort uint16, internalClient string, enabled bool, description string, lease uint32, err error)
 }
 
-type igdClient struct {
-	igd
-	local netip.Addr
-	key   string // control URL and service type, for deduplication
+// IGDClient is one UPnP gateway service and the local address that reaches it.
+type IGDClient struct {
+	IGD
+	Local netip.Addr
+	Key   string // control URL and service type, for deduplication
 }
 
 // Timeouts for UPnP; kept short so a missing or slow router never delays
@@ -34,33 +37,36 @@ type igdClient struct {
 const (
 	DiscoverTimeout = 6 * time.Second
 	opTimeout       = 3 * time.Second
-	leaseSeconds    = 3600
 )
 
-// Mapping is an active UDP port mapping.
-type Mapping struct {
-	ExternalIP   netip.Addr
-	ExternalPort uint16
+// UPnP error codes we act on (UPnP IGD 1.0 section 2.4.x).
+const (
+	upnpNoSuchEntry         = 714
+	upnpConflict            = 718
+	upnpOnlyPermanentLeases = 725
+)
 
-	c        igdClient
-	internal uint16
-	cancel   context.CancelFunc
-	done     chan struct{}
-	once     sync.Once
+// upnpCode returns the UPnP error code of a SOAP fault, or 0.
+func upnpCode(err error) int {
+	var f *soap.SOAPFaultError
+	if errors.As(err, &f) {
+		return f.Detail.UPnPError.Errorcode
+	}
+	return 0
 }
 
-// ErrNoGateway means no UPnP gateway answered.
-var ErrNoGateway = errors.New("nat: no UPnP gateway found")
+// errPortTaken means another device holds the external port.
+var errPortTaken = errors.New("upnp: the external port belongs to another device")
 
 // searchFn performs one SSDP search and returns the gateways it found.
-type searchFn func(ctx context.Context) []igdClient
+type searchFn func(ctx context.Context) []IGDClient
 
 func wrap[T interface {
-	igd
+	IGD
 	LocalAddr() net.IP
 	GetServiceClient() *goupnp.ServiceClient
-}](cs []T) []igdClient {
-	var out []igdClient
+}](cs []T) []IGDClient {
+	var out []IGDClient
 	for _, c := range cs {
 		sc := c.GetServiceClient()
 		key := ""
@@ -68,30 +74,30 @@ func wrap[T interface {
 			key = sc.Location.String() + "|" + sc.Service.ServiceType
 		}
 		a, _ := netip.AddrFromSlice(c.LocalAddr())
-		out = append(out, igdClient{igd: c, local: a.Unmap(), key: key})
+		out = append(out, IGDClient{IGD: c, Local: a.Unmap(), Key: key})
 	}
 	return out
 }
 
 // searches lists the gateway services in order of preference.
 var searches = []searchFn{
-	func(ctx context.Context) []igdClient {
+	func(ctx context.Context) []IGDClient {
 		cs, _, _ := internetgateway2.NewWANIPConnection2ClientsCtx(ctx)
 		return wrap(cs)
 	},
-	func(ctx context.Context) []igdClient {
+	func(ctx context.Context) []IGDClient {
 		cs, _, _ := internetgateway2.NewWANIPConnection1ClientsCtx(ctx)
 		return wrap(cs)
 	},
-	func(ctx context.Context) []igdClient {
+	func(ctx context.Context) []IGDClient {
 		cs, _, _ := internetgateway2.NewWANPPPConnection1ClientsCtx(ctx)
 		return wrap(cs)
 	},
-	func(ctx context.Context) []igdClient {
+	func(ctx context.Context) []IGDClient {
 		cs, _, _ := internetgateway1.NewWANIPConnection1ClientsCtx(ctx)
 		return wrap(cs)
 	},
-	func(ctx context.Context) []igdClient {
+	func(ctx context.Context) []IGDClient {
 		cs, _, _ := internetgateway1.NewWANPPPConnection1ClientsCtx(ctx)
 		return wrap(cs)
 	},
@@ -105,18 +111,18 @@ const discoverGrace = time.Second
 // two seconds, so running them one after another would exhaust the timeout
 // before the later, more common router types were even tried). Results keep
 // the order of fns and are deduplicated by control URL.
-func discoverWith(ctx context.Context, fns []searchFn, grace time.Duration) []igdClient {
+func discoverWith(ctx context.Context, fns []searchFn, grace time.Duration) []IGDClient {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type res struct {
 		i  int
-		cs []igdClient
+		cs []IGDClient
 	}
 	ch := make(chan res, len(fns))
 	for i, f := range fns {
 		go func() { ch <- res{i, f(ctx)} }()
 	}
-	got := make([][]igdClient, len(fns))
+	got := make([][]IGDClient, len(fns))
 	var graceC <-chan time.Time
 	for n := 0; n < len(fns); {
 		select {
@@ -133,14 +139,14 @@ func discoverWith(ctx context.Context, fns []searchFn, grace time.Duration) []ig
 		}
 	}
 	seen := map[string]bool{}
-	var out []igdClient
+	var out []IGDClient
 	for _, cs := range got {
 		for _, c := range cs {
-			if c.key != "" {
-				if seen[c.key] {
+			if c.Key != "" {
+				if seen[c.Key] {
 					continue
 				}
-				seen[c.key] = true
+				seen[c.Key] = true
 			}
 			out = append(out, c)
 		}
@@ -148,103 +154,178 @@ func discoverWith(ctx context.Context, fns []searchFn, grace time.Duration) []ig
 	return out
 }
 
-func discover(ctx context.Context) []igdClient { return discoverWith(ctx, searches, discoverGrace) }
+func discover(ctx context.Context) []IGDClient { return discoverWith(ctx, searches, discoverGrace) }
 
-// MapUDP maps internalPort on the first gateway that accepts it, then keeps
-// the lease renewed until Close. It blocks for at most about DiscoverTimeout
-// plus a few operation timeouts, so call it from a background goroutine.
-func MapUDP(ctx context.Context, internalPort uint16, description string) (*Mapping, error) {
-	dctx, cancel := context.WithTimeout(ctx, DiscoverTimeout)
-	clients := discover(dctx)
-	cancel()
-	if len(clients) == 0 {
-		return nil, ErrNoGateway
-	}
-	var lastErr error
-	for _, c := range clients {
-		if !c.local.IsValid() {
-			continue
-		}
-		m, err := tryMap(ctx, c, internalPort, description)
-		if err == nil {
-			return m, nil
-		}
-		lastErr = err
-	}
-	if lastErr == nil {
-		lastErr = ErrNoGateway
-	}
-	return nil, lastErr
-}
+type owner int
 
-func tryMap(ctx context.Context, c igdClient, internalPort uint16, desc string) (*Mapping, error) {
-	octx, cancel := context.WithTimeout(ctx, opTimeout)
-	ip, err := c.GetExternalIPAddressCtx(octx)
-	cancel()
-	if err != nil {
-		return nil, fmt.Errorf("external address: %w", err)
-	}
-	ext, err := netip.ParseAddr(ip)
-	if err != nil || ext.IsUnspecified() {
-		return nil, errors.New("gateway reported no external address")
-	}
-	// Try the same external port first, then a few alternatives if taken.
-	var lastErr error
-	for i := 0; i < 4; i++ {
-		port := internalPort + uint16(i)
-		if port == 0 {
-			break
-		}
-		if err := addMapping(ctx, c, port, internalPort, desc); err != nil {
-			lastErr = err
-			continue
-		}
-		rctx, rcancel := context.WithCancel(context.Background())
-		m := &Mapping{ExternalIP: ext, ExternalPort: port, c: c, internal: internalPort,
-			cancel: rcancel, done: make(chan struct{})}
-		go m.renew(rctx, desc)
-		return m, nil
-	}
-	return nil, fmt.Errorf("add port mapping: %w", lastErr)
-}
+const (
+	ownerFree    owner = iota // nobody holds the port (error 714)
+	ownerOurs                 // the same internal client and port
+	ownerOther                // a different device or port
+	ownerUnknown              // the router cannot answer the question
+)
 
-func addMapping(ctx context.Context, c igdClient, ext, internal uint16, desc string) error {
-	octx, cancel := context.WithTimeout(ctx, opTimeout)
+// whoOwns asks the router who holds an external port.
+func whoOwns(ctx context.Context, tm Timing, c IGD, ext, internal uint16, client string) owner {
+	octx, cancel := context.WithTimeout(ctx, tm.OpTimeout)
 	defer cancel()
-	err := c.AddPortMappingCtx(octx, "", ext, "UDP", internal, c.local.String(), true, desc, leaseSeconds)
+	ip, ic, _, _, _, err := c.GetSpecificPortMappingEntryCtx(octx, "", ext, "UDP")
 	if err != nil {
-		// Some routers only support permanent leases (error 725).
-		octx2, cancel2 := context.WithTimeout(ctx, opTimeout)
-		defer cancel2()
-		if err2 := c.AddPortMappingCtx(octx2, "", ext, "UDP", internal, c.local.String(), true, desc, 0); err2 == nil {
-			return nil
+		if upnpCode(err) == upnpNoSuchEntry {
+			return ownerFree
 		}
+		return ownerUnknown
+	}
+	if ic == client && ip == internal {
+		return ownerOurs
+	}
+	return ownerOther
+}
+
+// addMapping adds (or refreshes) a mapping. A permanent lease is tried only
+// after the router said it supports nothing else (error 725); any other error
+// is returned.
+func addMapping(ctx context.Context, tm Timing, c IGDClient, ext, internal uint16, desc string) (permanent bool, err error) {
+	secs := uint32((tm.Lease + time.Second - 1) / time.Second)
+	octx, cancel := context.WithTimeout(ctx, tm.OpTimeout)
+	defer cancel()
+	err = c.AddPortMappingCtx(octx, "", ext, "UDP", internal, c.Local.String(), true, desc, secs)
+	if upnpCode(err) != upnpOnlyPermanentLeases {
+		return false, err
+	}
+	octx2, cancel2 := context.WithTimeout(ctx, tm.OpTimeout)
+	defer cancel2()
+	return true, c.AddPortMappingCtx(octx2, "", ext, "UDP", internal, c.Local.String(), true, desc, 0)
+}
+
+type upnpMapping struct {
+	c         IGDClient
+	tm        Timing
+	desc      string
+	internal  uint16
+	ext       uint16
+	extIP     netip.Addr
+	permanent bool
+	rec       Entry
+}
+
+func (u *upnpMapping) method() Method { return MethodUPnP }
+
+func (u *upnpMapping) external() (netip.Addr, uint16) { return u.extIP, u.ext }
+
+func (u *upnpMapping) entry() Entry { return u.rec }
+
+func (u *upnpMapping) renew(ctx context.Context) (time.Duration, error) {
+	if whoOwns(ctx, u.tm, u.c, u.ext, u.internal, u.c.Local.String()) == ownerOther {
+		return 0, errPortTaken
+	}
+	p, err := addMapping(ctx, u.tm, u.c, u.ext, u.internal, u.desc)
+	if err != nil {
+		return 0, err
+	}
+	u.permanent, u.rec.Permanent = p, p
+	// The provider may have given the router another address since.
+	if ip, err := externalAddr(ctx, u.tm, u.c); err == nil {
+		u.extIP = ip
+	}
+	return u.tm.Lease, nil
+}
+
+// remove deletes the mapping unless the router says it is another device's.
+func (u *upnpMapping) remove(ctx context.Context) error {
+	switch whoOwns(ctx, u.tm, u.c, u.ext, u.internal, u.c.Local.String()) {
+	case ownerFree, ownerOther:
+		return nil // nothing of ours is there
+	}
+	octx, cancel := context.WithTimeout(ctx, u.tm.OpTimeout)
+	defer cancel()
+	err := u.c.DeletePortMappingCtx(octx, "", u.ext, "UDP")
+	if upnpCode(err) == upnpNoSuchEntry {
+		return nil
 	}
 	return err
 }
 
-func (m *Mapping) renew(ctx context.Context, desc string) {
-	defer close(m.done)
-	t := time.NewTicker(leaseSeconds / 2 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			_ = addMapping(ctx, m.c, m.ExternalPort, m.internal, desc)
-		}
+// externalAddr asks the router for its address on the internet side.
+func externalAddr(ctx context.Context, tm Timing, c IGD) (netip.Addr, error) {
+	octx, cancel := context.WithTimeout(ctx, tm.OpTimeout)
+	defer cancel()
+	s, err := c.GetExternalIPAddressCtx(octx)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("external address: %w", err)
 	}
+	ip, err := netip.ParseAddr(s)
+	if err != nil || ip.IsUnspecified() {
+		return netip.Addr{}, errors.New("gateway reported no external address")
+	}
+	return ip.Unmap(), nil
 }
 
-// Close stops renewal and removes the mapping from the router (best effort,
-// bounded by a short timeout).
-func (m *Mapping) Close() {
-	m.once.Do(func() {
-		m.cancel()
-		<-m.done
-		ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+// tryUPnP maps internalPort on one gateway. It never overwrites a mapping of
+// another device: a taken external port makes it try the next one.
+func tryUPnP(ctx context.Context, cfg MapConfig, c IGDClient, internalPort uint16) (active, time.Duration, error) {
+	tm := cfg.Timing
+	ext, err := externalAddr(ctx, tm, c)
+	if err != nil {
+		return nil, 0, err
+	}
+	var lastErr error
+	for i := 0; i < 4; i++ {
+		port := uint32(internalPort) + uint32(i)
+		if port == 0 || port > 65535 {
+			break
+		}
+		if whoOwns(ctx, tm, c, uint16(port), internalPort, c.Local.String()) == ownerOther {
+			lastErr = errPortTaken
+			continue
+		}
+		rec := Entry{Method: string(MethodUPnP), Control: c.Key, Proto: "UDP", ExternalPort: uint16(port),
+			InternalPort: internalPort, InternalAddr: c.Local.String()}
+		_ = cfg.store().Put(rec)
+		permanent, err := addMapping(ctx, tm, c, uint16(port), internalPort, cfg.Description)
+		if err != nil {
+			if upnpCode(err) != 0 {
+				cfg.store().Remove(rec) // the router said no: nothing is open
+			} else if permanent {
+				// No answer: it may be open all the same, so the record stays.
+				rec.Permanent = true
+				_ = cfg.store().Put(rec)
+			}
+			lastErr = err
+			if upnpCode(err) == upnpConflict {
+				continue // taken: another device holds it
+			}
+			return nil, 0, fmt.Errorf("add port mapping: %w", err)
+		}
+		if permanent {
+			rec.Permanent = true
+			_ = cfg.store().Put(rec)
+		}
+		return &upnpMapping{c: c, tm: tm, desc: cfg.Description, internal: internalPort, ext: uint16(port),
+			extIP: ext, permanent: permanent, rec: rec}, tm.Lease, nil
+	}
+	if lastErr == nil {
+		lastErr = ErrNoGateway
+	}
+	return nil, 0, fmt.Errorf("add port mapping: %w", lastErr)
+}
+
+// cleanStaleUPnP removes a mapping of an earlier run if the router says it
+// still points to this PC. It returns whether the record can be dropped.
+func cleanStaleUPnP(ctx context.Context, cfg MapConfig, c IGDClient, e Entry) bool {
+	switch whoOwns(ctx, cfg.Timing, c, e.ExternalPort, e.InternalPort, e.InternalAddr) {
+	case ownerOurs:
+		if !cfg.ours(e) {
+			return true // the address now belongs to another device
+		}
+		octx, cancel := context.WithTimeout(ctx, cfg.Timing.OpTimeout)
 		defer cancel()
-		_ = m.c.DeletePortMappingCtx(ctx, "", m.ExternalPort, "UDP")
-	})
+		err := c.DeletePortMappingCtx(octx, "", e.ExternalPort, "UDP")
+		return err == nil || upnpCode(err) == upnpNoSuchEntry
+	case ownerUnknown:
+		// Cannot be checked, so it is not deleted blindly. It ends with its
+		// lease; a permanent one does not, so that record is kept for a later try.
+		return !e.Permanent
+	}
+	return true
 }

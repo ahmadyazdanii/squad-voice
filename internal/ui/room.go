@@ -62,6 +62,11 @@ func (a *App) layoutRoom(gtx C, snap engine.Snapshot, s config.Settings) D {
 		a.openSettings()
 	}
 	if r.leave.Clicked(gtx) {
+		if snap.Hosting && snap.HostMode == engine.HostRelay && !s.RelayLeaveHintShown {
+			// Said once: the owner may think leaving closes the room.
+			a.cfg.Update(func(c *config.Settings) { c.RelayLeaveHintShown = true })
+			a.rl.leftNote = "The room stays open on the relay for remembered friends."
+		}
 		go func() { a.be.Leave(); a.invalidate() }()
 	}
 	if r.crown.Clicked(gtx) && snap.Hosting {

@@ -505,8 +505,15 @@ func (n *node) rejoined(old uint64, oldCap *fakeCap, extra func(Snapshot) bool) 
 		s := n.e.Snapshot()
 		return n.roomKey() != old && s.Phase == PhaseConnected && extra(s)
 	})
-	// the audio streams are made again after a reconnect: wait for the new ones
-	waitFor(n.t, n.cfgName()+" audio", func() bool { return n.fac.r() != nil && n.fac.c() != nil && n.fac.c() != oldCap })
+	// The audio streams are made again after a reconnect, when the engine sees
+	// the short "connecting" state of the session (it reads the state when the
+	// change is delivered, so a handshake that takes a couple of milliseconds
+	// can be over by then and the streams are kept). Wait for the new ones, but
+	// not for ever: they would come within moments of the connection.
+	up := time.Now()
+	waitFor(n.t, n.cfgName()+" audio", func() bool {
+		return n.fac.r() != nil && n.fac.c() != nil && (n.fac.c() != oldCap || time.Since(up) > time.Second)
+	})
 }
 
 func TestRelayRestartEveryoneComesBack(t *testing.T) {
@@ -754,6 +761,11 @@ func TestRelayMoveOfALocalRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := bob.e.Rooms()[0]
+	bob.e.SetUserVolume(bob.uid("Alice"), 150) // kept per host key; must survive the move
+	oldPref := config.UserKey(old.HostKey, "Alice")
+	if bob.cfg.Get().User(oldPref).Percent != 150 {
+		t.Fatal("setup: volume not stored")
+	}
 	if err := alice.e.AnnounceRelayMove(v.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -762,6 +774,21 @@ func TestRelayMoveOfALocalRoom(t *testing.T) {
 		return len(rs) == 1 && rs[0].Relay && rs[0].HostKey == r.Addr.Key && rs[0].MoveVersion > 0
 	})
 	moved := bob.e.Rooms()[0]
+	if moved.Label != old.Label || !moved.LastJoined.Equal(old.LastJoined) {
+		t.Fatalf("the saved room lost its label or its place: %q %v -> %q %v", old.Label, old.LastJoined, moved.Label, moved.LastJoined)
+	}
+	if got := bob.cfg.Get().User(config.UserKey(moved.HostKey, "Alice")); got.Percent != 150 {
+		t.Fatalf("the volume of Alice did not move with the room: %+v", got)
+	}
+	if _, still := bob.cfg.Get().Users[oldPref]; still {
+		t.Fatal("the old volume entry is still there")
+	}
+	// The old session still runs: what is changed now belongs to the moved room.
+	bob.e.SetUserVolume(bob.uid("Alice"), 70)
+	bob.e.SetMusicVolume(60)
+	if g := bob.cfg.Get(); g.User(config.UserKey(moved.HostKey, "Alice")).Percent != 70 || g.User(config.MusicPrefKey(moved.HostKey)).Percent != 60 {
+		t.Fatalf("a volume changed after the move was lost: %+v", g.Users)
+	}
 	if moved.RoomID != old.RoomID || moved.HostSign != old.HostSign || moved.HostDevice != old.HostDevice {
 		t.Fatal("the move changed who the owner is")
 	}

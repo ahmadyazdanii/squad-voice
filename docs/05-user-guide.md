@@ -7,7 +7,7 @@
 
 ## 5.2 Hosting
 
-1. Start SquadVoice and click **Host**.
+1. Start SquadVoice and click **Host a room**. The first time, SquadVoice asks where the room should live: on this PC, or on a private relay (see 5.2.1). Your choice is remembered; later **Host a room** starts it at once, and **Change** next to the button lets you choose again.
 2. Click the crown button at the top right of the room to open the **host panel**, and create an invite there. Choose:
    - expiry: 15 min, 1 h (default), or 24 h
    - uses: 1 (default) to 15
@@ -16,11 +16,78 @@
 5. A card with the person's name and safety code appears at the top of the room list. Choose **Allow**, **Allow once**, or **Deny**. The crown button shows an amber number while people wait.
    - **Allow once** lasts **until the person leaves**: a short network drop or an update restart of either side does not end it, but after the person chooses **Leave**, closes the app, or stays away for more than 2 minutes, they need a new invite and your approval again. (Before version 2 it lasted until you restarted the server.)
    - **Allow** saves the device on your PC, so it can join later without an invite or approval.
-6. Connectivity: SquadVoice tries UPnP automatically for UDP port **7788**. If UPnP fails, forward UDP 7788 to your PC on your router.
+6. Connectivity (a room on this PC): the first time, SquadVoice asks whether it may ask your router to open the UDP port (default **7788**) for you (see 5.2.2). If you say no, or the router refuses, forward UDP 7788 to your PC on your router yourself. A room on a relay needs no port at home.
 
 Everything people say, share or play, and everyone's names, are encrypted end to end between the people in the room: your own program relays the packets but cannot read them. You can read a screen share only if you watch it. (You still see who talks when, and every guest sees your IP address.) Invites are kept only in memory. Restarting SquadVoice revokes all invites. You can also revoke invites individually in the list of active invites in the host panel.
 
-The **host panel** is a full page of the room window, with a back arrow (or **Esc**) to return to the room. The voice buttons stay at the bottom. It has four cards: **Invite friends**, **Room** (the lock), **Remembered devices** and **Network**. Its **Room settings** row opens **Settings → Hosting**, where the room rules are.
+The **host panel** is a full page of the room window, with a back arrow (or **Esc**) to return to the room. The voice buttons stay at the bottom. It has four cards: **Invite friends**, **Room** (the lock), **Remembered devices** and, last, **Network** (a room on this PC) or **Relay** (a room on a relay). Its **Room settings** row opens **Settings → Hosting**, where the room rules are. Each remembered device has the switch **Can join without me** (see 5.2.6).
+
+![The host panel of a room on a relay](images/host-relay.png)
+
+### 5.2.1 Where should the room live?
+
+**Host a room** opens the page **Where should the room live?** the first time (and after **Change**):
+
+![Where should the room live?](images/host-choice.png)
+
+- **On this PC.** Free and simple. The room is open while you are in it. Guests can see your home IP address; a port is opened on your router if you allow it (5.2.2); it does not work behind a full-tunnel VPN (5.8) or at a provider that shares one address between customers (CGNAT).
+- **On a private relay.** The room stays open for remembered friends, also when you are away. Nobody sees your home IP address except the relay. The page lists your saved relays (each with **Host here**) and **Add a relay** (5.2.3). The risk, in one line: whoever runs the server sees who is connected and when, and their IP addresses, but not what is said, shared or written.
+
+The place you pick is remembered as the "last used" one. If a remembered relay has been removed, SquadVoice asks again.
+
+### 5.2.2 The router port
+
+The first time you host on this PC, before the room starts, SquadVoice asks **May SquadVoice ask your router to open a port?**
+
+![The question about the router port](images/port-question.png)
+
+- **Allow** lets SquadVoice ask your router (with PCP, NAT-PMP or UPnP, whichever your router speaks) to send one UDP port to this PC. It is done only while you host, and removed when you stop. Only your own router is asked.
+- **Not now** means no, and nothing is sent to the router. Hosting starts after either answer. You can change your mind in **Settings → Hosting → Open a port on the router**, also while you host; it takes effect at once and does not interrupt the room. A saved answer is never asked again, and an update restart never waits for a question (a question not yet answered counts as no).
+
+If the router gave a different port than your own (because another device already uses it), invites carry the port it gave. SquadVoice never overwrites a mapping that belongs to another device. If the router restarts and forgets the port, the **Network** card says so and SquadVoice looks for the router again.
+
+**Use a random port** (Settings → Hosting, off by default) picks one port from 20000 to 59999 once and keeps it, so saved rooms keep working; switching it off goes back to 7788. It applies the next time you host.
+
+The **Network** card of the host panel tells what happened: the router opened the port (and by which protocol), is still being asked, refused, or forgot the port; and it warns about two problems:
+
+![A warning about CGNAT](images/host-cgnat.png)
+
+- **CGNAT or a second router.** The address your router reports is a private or shared one (for example 100.64.x.x), so nobody outside can reach it. Host on a private relay, or use an overlay VPN such as Tailscale.
+- **A VPN.** The router's address differs from the one the internet sees, so your traffic seems to go through a VPN. Turn it off while hosting, or use a relay.
+
+### 5.2.3 Hosting on a private relay
+
+A relay is a small server program (`squadvoice-relay`, see [12-relay.md](12-relay.md)) that you or a friend run on a VPS. You claim it once, then host on it.
+
+1. Set up the relay (12.2 or 12.3). It prints its **address** (starts with `SQR1-`) and a **claim code**.
+2. In SquadVoice, open **Where should the room live?** and click **Add a relay** (or **Settings → Hosting → Add a relay**).
+3. Paste the **Relay address** and the **Claim code** (the **Paste** buttons read your clipboard), and give it a **Name** if you like. Both fields show dots, because the address holds the relay's IP address. Click **Claim**. It can take up to 20 seconds.
+
+![Add a relay](images/add-relay.png)
+
+If it does not work, the page shows the reason in the words of SquadVoice. The relay says nothing when the address or the code is wrong, expired or used up, so the message lists all of those:
+
+![A failed claim](images/add-relay-error.png)
+
+The claim code is used once. It leaves the field when you click **Claim** and is never saved, logged or shown again; the address is never put in a message either. After the claim the relay is in your list. Click **Host here** to start the room on it. Invites then carry the relay's address, and nobody's home port is opened.
+
+**Settings → Hosting** lists your relays. **Rename** changes the name. **Remove** asks first and only removes the relay from this app: it does not erase anything on the server (run `squadvoice-relay reset-owner` there for that). A relay you host on now cannot be removed.
+
+![Settings, Hosting](images/settings-hosting.png)
+
+### 5.2.4 Moving your room to a relay
+
+If your room is on this PC and you want it on a relay, claim the relay, then use **Settings → Hosting → Move my room to a relay → Move here**. Friends who are connected now, or who connect to this PC later, learn the new place by themselves: their saved room changes to the relay, keeps its name and its place in the list, and keeps their volume settings for each person. They need no new invite and no new approval if you remembered them. The row says **Active** while the move is announced; **Stop** ends it. When your friends have moved, host on the relay. People you allowed only once get no move: they need a new invite.
+
+### 5.2.5 When the owner is away
+
+A room on a relay stays open for the people you remembered, also when you are not there. They see the line **This room is open without its owner. New people can join only when they are back.** Nobody can be let in as a new person while you are away, and nobody can be removed or muted for everyone; each person can still mute someone for themselves. You see **hosting on <relay name>** under the room title. When you leave a room on a relay, SquadVoice tells you once that the room stays open for remembered friends.
+
+![A room without its owner](images/owner-away.png)
+
+### 5.2.6 Can join without me
+
+Each remembered device has the switch **Can join without me** (on by default). On a relay it decides whether that person may join while you are away; with it off they wait until you are back. On this PC it has no effect (the room is closed when you are not there), but the setting is kept for when you move to a relay.
 
 Member management:
 
@@ -48,7 +115,7 @@ Messages you may see:
 | "This room uses a different version of SquadVoice than yours. Update SquadVoice to join (the host may need to update too)." | You and the host run different protocol versions (everyone must run version 2 or later; older versions cannot join). Update, or ask the host to. |
 | "That invite is from an older version of SquadVoice. Ask the host to update the app and send you a new invite." | The invite starts with `SQ1-`. Invites of version 2 start with `SQ2-` and are longer. |
 
-Saved rooms: after you join, SquadVoice saves the room. Click a saved room to rejoin without an invite. A room you saved with an older version still works: the host introduces itself over the saved key the first time you rejoin and the room is saved again with that, as long as the host has remembered you (a person who was only allowed once needs a new invite). If the host's IP address changed, use a fresh invite from the host to update the room. A remembered member is admitted without approval, and the invite is not used up.
+Saved rooms: after you join, SquadVoice saves the room. A room that lives on a relay carries a small **Relay** sign; it can be joined also when the owner is not there. Click a saved room to rejoin without an invite. A room you saved with an older version still works: the host introduces itself over the saved key the first time you rejoin and the room is saved again with that, as long as the host has remembered you (a person who was only allowed once needs a new invite). If the host's IP address changed, use a fresh invite from the host to update the room. A remembered member is admitted without approval, and the invite is not used up.
 
 Anyone with a valid invite must still be approved by the host. Share invites only with people you trust.
 
@@ -56,7 +123,7 @@ Anyone with a valid invite must still be approved by the host. Share invites onl
 
 From top to bottom:
 
-- **The header**: the room name and how many people are here ("6 here", and "· hosting" for the host). On the right are buttons for sharing your screen, playing music, the crown for the host panel (host only) and Settings.
+- **The header**: the room name and how many people are here ("6 here", and "· hosting" for the host, or "· hosting on" the relay's name). On the right are buttons for sharing your screen, playing music, the crown for the host panel (host only) and Settings.
 - **The room list**: one plain row per person, with their name (a star marks the host), what they do (**Speaking**, **Muted**, their ping and so on) and small signs on the right. Messages and, for the host, join requests are at the top of the list. The list scrolls when the room is long.
 - **The music strip**: while music plays, a strip with the cover, the title and who plays it sits above the voice buttons. See 5.12.
 - **The voice buttons**: **Deafen**, the big microphone button and **Leave**.
@@ -102,7 +169,7 @@ Click a row to open its page. Each page is a list of settings:
 - **Screen share**: quality **Auto**, **Low**, **Medium** or **High**; **Show cursor**; **Hide SquadVoice from the share**; and **Share sound** (see section 5.11).
 - **Music player**: **Lower music while people talk** (on by default), and the music quality: **Low** (96 kbit/s), **Normal** (128) or **High** (320). See section 5.12.
 - **Shortcuts**: the hotkeys for **Mute**, **Deafen**, **Share screen** and push-to-talk (see section 5.4).
-- **Hosting**: the UDP port and public address. While you host a room, **Room rules** is also here: who can share screen, who can play music, and the video upload limit (see "Host settings" in section 5.11 and section 5.12).
+- **Hosting**: **Open a port on the router** and **Use a random port** (5.2.2), the UDP port and public address, **Private relays** (add, rename, remove) and **Move my room to a relay** (5.2.3, 5.2.4). While you host a room, **Room rules** is also here: who can share screen, who can play music, and the video upload limit (see "Host settings" in section 5.11 and section 5.12).
 - **Data usage**: a table of the voice, screen share, music and total rates, with the session totals (see below).
 - **General**: **Updates** (see section 5.14), keep running in the tray when closed, and notification sounds (join, leave, mute and join-request sounds).
 
@@ -124,8 +191,9 @@ The mic test lets you hear your own microphone through your output device so you
 
 | Symptom | Cause | Action |
 |---------|-------|--------|
-| Friends cannot connect | UDP port 7788 is not reachable | Check that UPnP succeeded. Otherwise forward UDP 7788 on the router to the host PC. Allow SquadVoice through Windows Firewall. |
-| Port forwarding impossible | Behind CGNAT (common with some mobile and ISP connections) | Use IPv6 if available, or a VPN such as Tailscale, ZeroTier, or Radmin VPN. The VPN address is included in the invite automatically. |
+| Friends cannot connect | UDP port 7788 is not reachable | Look at the **Network** card of the host panel: it says whether the router opened the port. If you answered **Not now**, or the router refused, forward UDP 7788 on the router to the host PC (or allow the port in **Settings → Hosting**). Allow SquadVoice through Windows Firewall. |
+| Port forwarding impossible | Behind CGNAT (common with some mobile and ISP connections); the **Network** card says so | Host on a private relay (5.2.3), use IPv6 if available, or use a VPN such as Tailscale, ZeroTier, or Radmin VPN. The VPN address is included in the invite automatically. |
+| "The relay did not answer" when adding a relay | Wrong address or claim code, a used or expired code (10 minutes), or the relay is not running or not reachable | Check the address and the code, and that the UDP port of the relay is open. `squadvoice-relay reset-owner` makes a new code (12.4). |
 | "Host unreachable" or invite rejected | No response within 5 s; invite expired, used up, or revoked | Ask the host for a new invite. Check the connectivity items above. |
 | Safety codes differ | Interception or a stolen invite | Deny. Ask the host for a new invite over a private channel. |
 | Hotkeys do not work in the game | Game runs as administrator | Run SquadVoice as administrator. |
@@ -158,7 +226,7 @@ Options:
 
 - **(a)** Turn the VPN off while hosting.
 - **(b)** Exclude SquadVoice from the VPN (split tunneling).
-- **(c)** Let someone without a VPN host the room.
+- **(c)** Let someone without a VPN host the room, or host on a private relay (5.2.3): the relay is the only address friends use.
 
 Guests can keep their VPN on.
 

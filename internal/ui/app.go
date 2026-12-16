@@ -94,6 +94,20 @@ type Backend interface {
 	SetMusicQuality(q config.MusicQuality)
 	StopUserMusic(userID uint8) error
 	SetMusicPolicy(p config.SharePolicy)
+
+	// Private relays and where the room lives (see engine/relay.go). The
+	// address of a relay is never shown or logged by the UI.
+	Relays() []engine.RelayView
+	ClaimRelay(addr, code, label string) (engine.RelayView, error)
+	ForgetRelay(id string) error
+	SetRelayLabel(id, label string) error
+	HostOnRelay(id string) error
+	AnnounceRelayMove(id string) error
+	StopRelayMove(id string) error
+	SetMemberCanJoinWithoutOwner(key [32]byte, can bool) error
+	// SetPortMapping records the answer about asking the router to open a port
+	// (config.PortMappingOn or config.PortMappingOff).
+	SetPortMapping(v string)
 }
 
 // Options configure the UI.
@@ -170,6 +184,7 @@ type App struct {
 	settings settingsState
 	capt     captureTracker // capture state of our windows (capture.go)
 	inviteUI inviteState
+	rl       relayUI
 	pasteTag struct{ _ int }
 }
 
@@ -217,6 +232,7 @@ func (a *App) initState() {
 	a.settings.pubAddr.SingleLine = true
 	a.settings.pubAddr.SetText(s.PublicAddr)
 	a.room.sheet.id = -1
+	a.initRelayUI()
 	a.inviteUI.uses = 1
 	a.inviteUI.expiry = 1
 	a.settings.inVol.Value = float32(s.InputVolume / 2)
@@ -285,6 +301,12 @@ func (a *App) Layout(gtx C) D {
 	a.musicInput(snap)
 	sheetUser, haveSheet := a.userSheetInput(snap)
 	inRoom := snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting
+	if snap.Phase != engine.PhaseIdle {
+		a.rl.flow.page, a.rl.flow.pending = flowNone, "" // the room started: the pages before it are done
+		if !a.settings.open && a.rl.add.open {
+			a.closeAddRelay()
+		}
+	}
 	if !inRoom || a.settings.open {
 		a.pulseMov.Store(false)
 	}
@@ -302,8 +324,14 @@ func (a *App) Layout(gtx C) D {
 		overlay := snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting
 		base := func(gtx C) D {
 			switch {
+			case a.rl.add.open:
+				return a.layoutAddRelay(gtx)
 			case a.settings.open:
 				return a.layoutSettings(gtx, snap, s)
+			case snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowChoose:
+				return a.layoutHostChoice(gtx, snap, s)
+			case snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowPortAsk:
+				return a.layoutPortAsk(gtx, snap, s)
 			case snap.Phase == engine.PhaseIdle:
 				return a.layoutHome(gtx, snap, s)
 			case snap.Phase == engine.PhaseConnecting || snap.Phase == engine.PhaseWaiting:
@@ -346,6 +374,8 @@ type screenState struct {
 	userSheet    int
 	inviteOpen   bool
 	hostOpen     bool
+	flow         flowPage
+	addRelay     bool
 }
 
 func (a *App) screenState() screenState {
@@ -356,5 +386,7 @@ func (a *App) screenState() screenState {
 		userSheet:    a.room.sheet.id,
 		inviteOpen:   a.inviteUI.open,
 		hostOpen:     a.room.hostOpen,
+		flow:         a.rl.flow.page,
+		addRelay:     a.rl.add.open,
 	}
 }

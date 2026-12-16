@@ -29,6 +29,9 @@ func (a *App) roomNotices(snap engine.Snapshot) []W {
 	if snap.Self.ServerMuted {
 		add(icBlock, colWarn, "The host has muted you.")
 	}
+	if snap.OwnerAway {
+		add(icInfo, colSub, "This room is open without its owner. New people can join only when they are back.")
+	}
 	if snap.HostUpdating {
 		add(icInfo, colWarn, "Host is updating — reconnecting…")
 	}

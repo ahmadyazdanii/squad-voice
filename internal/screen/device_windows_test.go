@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"runtime"
+	"runtime/pprof"
 	"testing"
 	"unsafe"
 
@@ -23,6 +24,13 @@ func resourceCounts() (handles, gdi, usr uint32) {
 	u, _, _ := procGetGuiResources.Call(uintptr(h), 1)
 	return handles, uint32(g), uint32(u)
 }
+
+// handlesPerGoThread is what a thread of the Go runtime holds on Windows (the
+// thread, its events and timers), measured.
+const handlesPerGoThread = 6
+
+// goThreads is the number of threads the Go runtime has started so far.
+func goThreads() int { return pprof.Lookup("threadcreate").Count() }
 
 func requireDevice(t *testing.T) *Device {
 	t.Helper()
@@ -179,13 +187,17 @@ func TestDeviceConverterCyclesDoNotLeak(t *testing.T) {
 	run() // warm up lazily loaded DLLs and driver state
 	runtime.GC()
 	h0, g0, u0 := resourceCounts()
+	m0 := goThreads()
 	for i := 0; i < 20; i++ {
 		run()
 	}
 	runtime.GC()
 	h1, g1, u1 := resourceCounts()
-	t.Logf("handles %d -> %d, GDI %d -> %d, USER %d -> %d", h0, h1, g0, g1, u0, u1)
-	if h1 > h0+10 || g1 > g0+2 || u1 > u0+2 {
+	threads := goThreads() - m0
+	t.Logf("handles %d -> %d, GDI %d -> %d, USER %d -> %d, %d new Go threads", h0, h1, g0, g1, u0, u1, threads)
+	// A leak of one handle per cycle is 20. Threads the Go runtime starts in the
+	// meantime (it keeps them) are not a leak: they are counted apart.
+	if h1 > h0+10+uint32(threads)*handlesPerGoThread || g1 > g0+2 || u1 > u0+2 {
 		t.Errorf("resource growth over 20 cycles: handles %d->%d GDI %d->%d USER %d->%d", h0, h1, g0, g1, u0, u1)
 	}
 }

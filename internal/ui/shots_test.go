@@ -53,6 +53,7 @@ type fakeBackend struct {
 	thumbs, icons map[string]*image.RGBA
 
 	music musicFake
+	relayFake
 
 	// Share sound of the watched sharers.
 	audio   engine.ShareAudioView
@@ -88,15 +89,21 @@ func (f *fakeBackend) did(call string) bool {
 	return false
 }
 
-func (f *fakeBackend) Snapshot() engine.Snapshot     { return f.snap }
-func (f *fakeBackend) Activity() uint64              { return 0 }
-func (f *fakeBackend) SetMeterDetail(on bool)        { f.detail = on }
-func (f *fakeBackend) Changes() <-chan struct{}      { return nil }
-func (f *fakeBackend) Rooms() []client.Room          { return f.rooms }
-func (f *fakeBackend) Host() error                   { return nil }
-func (f *fakeBackend) Join(string) error             { return nil }
-func (f *fakeBackend) JoinRoom(string) error         { return nil }
-func (f *fakeBackend) RemoveRoom(string)             {}
+func (f *fakeBackend) Snapshot() engine.Snapshot   { return f.snap }
+func (f *fakeBackend) Activity() uint64            { return 0 }
+func (f *fakeBackend) SetMeterDetail(on bool)      { f.detail = on }
+func (f *fakeBackend) Changes() <-chan struct{}    { return nil }
+func (f *fakeBackend) Rooms() []client.Room        { return f.rooms }
+func (f *fakeBackend) Host() error                 { f.rec("host"); return nil }
+func (f *fakeBackend) Join(string) error           { return nil }
+func (f *fakeBackend) JoinRoom(string) error       { return nil }
+func (f *fakeBackend) RemoveRoom(string)           {}
+func (f *fakeBackend) HostOnRelay(id string) error { f.rec("hostrelay %s", id); return f.hostErr }
+func (f *fakeBackend) SetPortMapping(v string)     { f.rec("portmapping %s", v) }
+func (f *fakeBackend) SetMemberCanJoinWithoutOwner(k [32]byte, can bool) error {
+	f.rec("canjoin %d %v", k[0], can)
+	return nil
+}
 func (f *fakeBackend) Leave()                        {}
 func (f *fakeBackend) DismissEnded()                 {}
 func (f *fakeBackend) SetMuted(bool)                 {}
@@ -236,7 +243,7 @@ func hostView() *engine.HostView {
 			{ID: [8]byte{2}, Expires: time.Now().Add(23 * time.Hour), Uses: 5, UsesLeft: 3, Reserved: true},
 		},
 		Members: []server.MemberInfo{{Key: key, Name: "Reza", Fingerprint: "11AA-22BB", Online: true}, {Key: [32]byte{3}, Name: "علی رضایی", Fingerprint: "33CC-44DD"}},
-		Network: server.NetworkStatus{UPnP: server.UPnPFailed, UPnPError: "no gateway",
+		Network: server.NetworkStatus{PortMap: server.PortMapFailed, PortMapError: "The router did not answer.",
 			STUNAddr: netip.MustParseAddrPort("203.0.113.5:7788"), Listen: []netip.AddrPort{netip.MustParseAddrPort("0.0.0.0:7788")}},
 	}
 }
@@ -385,7 +392,8 @@ func scenarios() []scenario {
 	out = append(out, shareScenarios()...)
 	out = append(out, musicScenarios()...)
 	out = append(out, updateScenarios()...)
-	return append(out, roomScenarios()...)
+	out = append(out, roomScenarios()...)
+	return append(out, relayScenarios()...)
 }
 
 // TestLayoutAllScreens lays out every screen without a GPU, to catch panics
@@ -680,6 +688,8 @@ func TestDocScreenshots(t *testing.T) {
 	mp.share.sheet = sheetMusic
 	mp.music.apps, mp.music.loaded, mp.music.sel, mp.music.icons = docApps(), true, 4242, docIcons()
 	shotCrop(t, dir, "music-picker", 420, 640, 0, mp)
+
+	docRelayShots(t, dir)
 
 	shotCrop(t, dir, "settings-microphone", 420, 760, 0, docSettings(pageMic, false))
 	shotCrop(t, dir, "settings-music", 420, 230, 0, docSettings(pageMusic, false))

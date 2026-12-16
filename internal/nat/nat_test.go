@@ -176,15 +176,15 @@ func FuzzSTUNHandle(f *testing.F) {
 }
 
 func fakeSearch(d time.Duration, keys ...string) searchFn {
-	return func(ctx context.Context) []igdClient {
+	return func(ctx context.Context) []IGDClient {
 		select {
 		case <-time.After(d):
 		case <-ctx.Done():
 			return nil
 		}
-		var out []igdClient
+		var out []IGDClient
 		for _, k := range keys {
-			out = append(out, igdClient{key: k})
+			out = append(out, IGDClient{Key: k})
 		}
 		return out
 	}
@@ -199,7 +199,7 @@ func TestDiscoverRunsSearchesConcurrently(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	got := discoverWith(ctx, fns, d)
-	if len(got) != 1 || got[0].key != "igd1" {
+	if len(got) != 1 || got[0].Key != "igd1" {
 		t.Fatalf("got %+v", got)
 	}
 	if time.Since(start) > 3*d {
@@ -218,7 +218,7 @@ func TestDiscoverOrderDedupeAndGrace(t *testing.T) {
 	got := discoverWith(context.Background(), fns, 4*d)
 	var keys []string
 	for _, c := range got {
-		keys = append(keys, c.key)
+		keys = append(keys, c.Key)
 	}
 	if len(keys) != 3 || keys[0] != "a" || keys[1] != "b" || keys[2] != "c" {
 		t.Fatalf("keys %v", keys)

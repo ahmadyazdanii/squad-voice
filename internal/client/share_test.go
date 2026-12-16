@@ -106,7 +106,7 @@ func newPair(t *testing.T) *pair {
 	srv, err := server.Start(server.Config{
 		Identity: ident, HostSign: hostSign.Public().(ed25519.PublicKey), Room: room, HostClientKey: hostKey.Public, Members: mem,
 		Listen4: addr.String(), DisableIPv6: true, Candidates: []netip.AddrPort{addr},
-		NAT: server.NATConfig{DisableUPnP: true, DisableSTUN: true},
+		NAT: server.NATConfig{DisableSTUN: true},
 		Timings: server.Timings{
 			UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: 1500 * time.Millisecond,
 			WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,

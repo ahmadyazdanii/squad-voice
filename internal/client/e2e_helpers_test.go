@@ -155,7 +155,7 @@ func newRoom(t *testing.T) *room {
 		Identity: r.ident, HostSign: hostSign.Public().(ed25519.PublicKey), Room: r.roomID,
 		HostClientKey: hostKey.Public, Members: mem, Tap: r.tap.add,
 		Listen4: addr.String(), DisableIPv6: true, Candidates: []netip.AddrPort{addr},
-		NAT: server.NATConfig{DisableUPnP: true, DisableSTUN: true},
+		NAT: server.NATConfig{DisableSTUN: true},
 		Timings: server.Timings{
 			UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: 1500 * time.Millisecond,
 			WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,

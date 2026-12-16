@@ -163,6 +163,7 @@ type Server struct {
 	wg        sync.WaitGroup
 	stopOnce  sync.Once
 	stopped   atomic.Bool
+	natCtx    context.Context // ends with the server: address discovery
 	natCancel context.CancelFunc
 
 	mu          sync.RWMutex
@@ -189,9 +190,18 @@ type Server struct {
 	vp    *videoPacer
 	vwake chan struct{}
 
-	netMu  sync.Mutex
-	netSt  NetworkStatus
-	mapper *nat.Mapping
+	netMu sync.Mutex
+	netSt NetworkStatus
+	// srcMu guards src, the address sources behind the candidates.
+	srcMu sync.Mutex
+	src   addrSources
+	// The port mapping: pmMu guards the permission and the running attempt.
+	pmMu     sync.Mutex
+	pmPerm   PortMapPerm
+	pmSet    bool
+	pmClosed bool
+	pmCancel context.CancelFunc
+	pmDone   chan struct{}
 }
 
 // Start opens the sockets and begins serving. It returns once the server is
@@ -326,9 +336,10 @@ func Start(cfg Config) (*Server, error) {
 	go func() { defer s.wg.Done(); s.videoLoop() }()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	s.natCancel = cancel
+	s.natCtx, s.natCancel = ctx, cancel
 	s.wg.Add(1)
 	go func() { defer s.wg.Done(); s.discover(ctx) }()
+	s.SetPortMapping(cfg.NAT.PortMapping)
 	return s, nil
 }
 
@@ -389,19 +400,18 @@ func (s *Server) shutdownWith(bye bool, restartSeconds uint16) {
 		}
 		close(s.done)
 		s.natCancel()
+		s.pmMu.Lock()
+		s.pmClosed = true
+		if s.pmCancel != nil {
+			s.pmCancel()
+		}
+		s.pmMu.Unlock()
 		for _, c := range s.conns {
 			c.Close()
 		}
 		s.wg.Wait()
 		if s.rel != nil {
 			s.relayFlush()
-		}
-		s.netMu.Lock()
-		m := s.mapper
-		s.mapper = nil
-		s.netMu.Unlock()
-		if m != nil {
-			m.Close()
 		}
 	})
 }

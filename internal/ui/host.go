@@ -98,24 +98,53 @@ func (a *App) memberList(gtx C, h *engine.HostView) D {
 		if btn.Clicked(gtx) {
 			a.report(a.be.RemoveMember(m.Key))
 		}
+		cj := a.rl.canJoin[m.Key]
+		if cj == nil {
+			cj = new(canJoinUI)
+			a.rl.canJoin[m.Key] = cj
+		}
+		if cj.b.Update(gtx) {
+			cj.changed = time.Now()
+			a.bg(cj.send.set(cj.b.Value, func(v bool) error { return a.be.SetMemberCanJoinWithoutOwner(m.Key, v) }))
+		} else if time.Since(cj.changed) > 2*time.Second {
+			cj.b.Value = m.CanJoinWithoutOwner // follows the engine once it has had time to answer
+		}
 		kids = append(kids, layout.Rigid(func(gtx C) D {
-			return layout.Inset{Bottom: 6}.Layout(gtx, func(gtx C) D {
-				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			return layout.Inset{Bottom: 12}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx C) D {
-						col := colDim
-						if m.Online {
-							col = colGood
-						}
-						return dot(gtx, 9, col)
-					}),
-					layout.Rigid(spx(10).Layout),
-					layout.Flexed(1, func(gtx C) D {
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(func(gtx C) D { return a.label(gtx, ltr(m.Name), 14, colText, bold, oneLine) }),
-							layout.Rigid(func(gtx C) D { return a.label(gtx, "Fingerprint "+m.Fingerprint, 11.5, colDim, oneLine) }),
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx C) D {
+								col := colDim
+								if m.Online {
+									col = colGood
+								}
+								return dot(gtx, 9, col)
+							}),
+							layout.Rigid(spx(10).Layout),
+							layout.Flexed(1, func(gtx C) D {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx C) D { return a.label(gtx, ltr(m.Name), 14, colText, bold, oneLine) }),
+									layout.Rigid(func(gtx C) D { return a.label(gtx, "Fingerprint "+m.Fingerprint, 11.5, colDim, oneLine) }),
+								)
+							}),
+							layout.Rigid(func(gtx C) D { return a.button(gtx, btn, "Remove", btnGhost, 34) }),
 						)
 					}),
-					layout.Rigid(func(gtx C) D { return a.button(gtx, btn, "Remove", btnGhost, 34) }),
+					layout.Rigid(sp(4).Layout),
+					layout.Rigid(func(gtx C) D {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(spx(19).Layout),
+							layout.Flexed(1, func(gtx C) D {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx C) D { return a.label(gtx, "Can join without me", 13, colText) }),
+									layout.Rigid(func(gtx C) D { return a.sub(gtx, "Counts only on a relay, while you are away.") }),
+								)
+							}),
+							layout.Rigid(spx(10).Layout),
+							layout.Rigid(func(gtx C) D { return a.toggle(gtx, &cj.b) }),
+						)
+					}),
 				)
 			})
 		}))
@@ -124,26 +153,15 @@ func (a *App) memberList(gtx C, h *engine.HostView) D {
 }
 
 func (a *App) networkView(gtx C, n server.NetworkStatus, s config.Settings) D {
-	var msg string
-	var col colorNRGBA
 	port := s.Port
 	if len(n.Listen) > 0 {
 		port = int(n.Listen[0].Port())
 	}
-	switch n.UPnP {
-	case server.UPnPMapped:
-		msg, col = "UPnP worked: your router forwards UDP port "+strconvI(port)+" to this PC.", colGood
-	case server.UPnPFailed:
-		msg, col = "UPnP failed. Forward UDP port "+strconvI(port)+" to this PC on your router, or play over a VPN such as Tailscale or Radmin.", colWarn
-	case server.UPnPSearching:
-		msg, col = "Looking for your router (UPnP)…", colSub
-	default:
-		msg, col = "UPnP is off. Friends outside your network need UDP port "+strconvI(port)+" forwarded.", colWarn
-	}
+	msg, col := portStatusLine(n, port, s)
 	pub := "unknown yet"
 	switch {
-	case n.UPnPAddr.IsValid():
-		pub = n.UPnPAddr.String()
+	case n.PortMapAddr.IsValid():
+		pub = n.PortMapAddr.String()
 	case n.STUNAddr.IsValid():
 		pub = n.STUNAddr.String()
 	case s.PublicAddr != "":
@@ -158,16 +176,27 @@ func (a *App) networkView(gtx C, n server.NetworkStatus, s config.Settings) D {
 			)
 		}),
 		layout.Rigid(func(gtx C) D {
-			if !n.VPNSuspected() {
+			switch n.PortMap {
+			case server.PortMapMapped, server.PortMapSearching:
+				return D{}
+			}
+			return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D { return a.button(gtx, &a.rl.netSet, "Hosting settings", btnGhost, 34) })
+		}),
+		layout.Rigid(func(gtx C) D {
+			var warn string
+			switch n.Problem() {
+			case server.NATVPN:
+				warn = "Your internet traffic seems to go through a VPN. Turn it off while hosting, or exclude SquadVoice from it, or friends may not be able to connect. A private relay does not have this problem."
+			case server.NATCGNAT:
+				warn = "Your internet provider or a second router shares one address between several homes (CGNAT), so friends cannot reach this PC directly. Host on a private relay, or use an overlay VPN such as Tailscale."
+			default:
 				return D{}
 			}
 			return layout.Inset{Top: 10}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{}.Layout(gtx,
 					layout.Rigid(func(gtx C) D { return layout.Inset{Top: 5}.Layout(gtx, func(gtx C) D { return dot(gtx, 9, colWarn) }) }),
 					layout.Rigid(spx(10).Layout),
-					layout.Flexed(1, func(gtx C) D {
-						return a.label(gtx, "Your internet traffic seems to go through a VPN. Turn it off while hosting, or exclude SquadVoice from it, or friends may not be able to connect.", 13.5, colText)
-					}),
+					layout.Flexed(1, func(gtx C) D { return a.label(gtx, warn, 13.5, colText) }),
 				)
 			})
 		}),

@@ -99,9 +99,8 @@ func (e *Engine) setSharePref(uid uint8, edit func(*config.UserPref)) {
 	e.sh.mu.Unlock()
 	if name != "" {
 		e.mu.Lock()
-		hk := e.hostKey
+		e.cfg.SetShareAudioPref(config.UserKey(e.prefKey, name), p)
 		e.mu.Unlock()
-		e.cfg.SetShareAudioPref(config.UserKey(hk, name), p)
 	}
 	e.notify()
 }
@@ -109,7 +108,7 @@ func (e *Engine) setSharePref(uid uint8, edit func(*config.UserPref)) {
 // sharePref is the stored preference for the sound of the share of name.
 func (e *Engine) sharePref(name string) config.UserPref {
 	e.mu.Lock()
-	hk := e.hostKey
+	hk := e.prefKey
 	e.mu.Unlock()
 	return e.cfg.Get().ShareAudioPref(config.UserKey(hk, name))
 }
