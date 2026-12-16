@@ -106,6 +106,10 @@ type HostConfig struct {
 	// RelayMove, if set, returns the signed RelayMove to hand to the members
 	// that are in the room (nil: none; docs/02 2.15.8). It is polled.
 	RelayMove func() []byte
+	// PassEnded, if set, is called (no lock held) when a guest says on its own
+	// channel that its pass ends (it leaves): the app ends the pass in the
+	// registry it signs.
+	PassEnded func(id e2e.PassID, device [32]byte)
 	// Relay says the room lives on a private relay (ConnectRelayHost sets it).
 	Relay bool
 	// GuestName, if set, returns the name the owner approved for a person it

@@ -171,6 +171,10 @@ func FuzzRegistry(f *testing.F) {
 	f.Add(signed[:len(signed)-1])
 	f.Add([]byte{})
 	f.Add(bytes.Repeat([]byte{0xff}, MaxSignedRegistry+1))
+	withEnded := testRegistry(f, o, 4, newTestDevice(f, 2))
+	withEnded.Ended = []PassID{{1}, {2}, {3}}
+	signedEnded, _ := withEnded.Sign(o.sign)
+	f.Add(signedEnded)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if r, body, _, err := parseSignedRegistryStructure(b); err == nil {
 			re, err := r.marshalBody()

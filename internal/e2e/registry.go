@@ -42,11 +42,16 @@ const (
 	// room while the owner is away.
 	RegistryCanJoinWithoutOwner uint16 = 1 << 0
 
-	registryFormat      = 1
-	registryHeaderLen   = 1 + 8 + 4 + 32 + 32 + 1
-	registryEntryFixed  = 32 + 32 + 2 + 1
-	MaxSignedRegistry   = registryHeaderLen + MaxRegistryEntries*(registryEntryFixed+MaxNameBytes) + ed25519.SignatureSize
-	registryMinSignedSz = registryHeaderLen + ed25519.SignatureSize
+	// MaxEndedPassesInRegistry is how many ended guest pass IDs a registry
+	// carries (the newest ones, oldest first).
+	MaxEndedPassesInRegistry = 64
+
+	registryFormat     = 1
+	registryHeaderLen  = 1 + 8 + 4 + 32 + 32 + 1
+	registryEntryFixed = 32 + 32 + 2 + 1
+	// MaxSignedRegistry is 6991 bytes: it fits 7 chunks of 1000 and the pairwise limit.
+	MaxSignedRegistry   = registryHeaderLen + MaxRegistryEntries*(registryEntryFixed+MaxNameBytes) + 1 + MaxEndedPassesInRegistry*8 + ed25519.SignatureSize
+	registryMinSignedSz = registryHeaderLen + 1 + ed25519.SignatureSize
 )
 
 // RegistryEntry is one remembered member.
@@ -62,11 +67,22 @@ type Registry struct {
 	Version uint32
 	Owner   PublicIdentity
 	Entries []RegistryEntry // strictly ascending by Identity.X25519
+	// Ended are the IDs of guest passes the owner ended (a guest that was kicked
+	// or left), in the order they ended, oldest first, no duplicates, at most
+	// MaxEndedPassesInRegistry. Everybody who holds this registry refuses them.
+	Ended []PassID
 }
 
 func (r *Registry) validate() error {
-	if !r.Owner.wellFormed() || len(r.Entries) > MaxRegistryEntries {
+	if !r.Owner.wellFormed() || len(r.Entries) > MaxRegistryEntries || len(r.Ended) > MaxEndedPassesInRegistry {
 		return ErrMalformed
+	}
+	seenP := make(map[PassID]struct{}, len(r.Ended))
+	for _, id := range r.Ended {
+		if _, dup := seenP[id]; dup {
+			return ErrMalformed
+		}
+		seenP[id] = struct{}{}
 	}
 	seenE := make(map[[32]byte]struct{}, len(r.Entries))
 	for i := range r.Entries {
@@ -91,6 +107,7 @@ func (r *Registry) validate() error {
 //
 //	format(1)=1 | room(8) | version(4 BE) | owner X25519(32) | owner Ed25519(32) | count(1)
 //	then per entry: X25519(32) | Ed25519(32) | flags(2 BE) | nameLen(1) | name
+//	then endedCount(1) | endedCount x pass ID(8), oldest first
 func (r *Registry) marshalBody() ([]byte, error) {
 	if err := r.validate(); err != nil {
 		return nil, err
@@ -109,6 +126,10 @@ func (r *Registry) marshalBody() ([]byte, error) {
 		b = binary.BigEndian.AppendUint16(b, e.Flags)
 		b = append(b, byte(len(e.Name)))
 		b = append(b, e.Name...)
+	}
+	b = append(b, byte(len(r.Ended)))
+	for _, id := range r.Ended {
+		b = append(b, id[:]...)
 	}
 	return b, nil
 }
@@ -162,9 +183,19 @@ func parseRegistryBody(b []byte) (*Registry, error) {
 		p = p[registryEntryFixed+n:]
 		r.Entries = append(r.Entries, e)
 	}
-	if len(p) != 0 {
+	if len(p) < 1 {
 		return nil, ErrMalformed
 	}
+	ne := int(p[0])
+	if ne > MaxEndedPassesInRegistry || len(p) != 1+8*ne {
+		return nil, ErrMalformed
+	}
+	for i := 0; i < ne; i++ {
+		var id PassID
+		copy(id[:], p[1+8*i:])
+		r.Ended = append(r.Ended, id)
+	}
+
 	if err := r.validate(); err != nil {
 		return nil, err
 	}

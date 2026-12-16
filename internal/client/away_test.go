@@ -76,7 +76,7 @@ func TestAwayGuestIsKnownByItsPass(t *testing.T) {
 			t.Fatalf("%s shows a device that holds no pass", n.name)
 		}
 	}
-	if h.m.kr.Len() > 1 { // its own key, so that its own state opens
+	if h.m.kr.Len() > 2 { // its own key, so that its own state opens (two while a replaced one is kept for 5 s)
 		t.Fatal("a device without a pass was given keys")
 	}
 }
@@ -101,7 +101,7 @@ func TestAwayInventedMemberGetsNothing(t *testing.T) {
 			t.Fatalf("the invented member heard %s", n.name)
 		}
 	}
-	if evil.m.kr.Len() > 1 { // its own key
+	if evil.m.kr.Len() > 2 { // its own key, two while a replaced one is kept for 5 s
 		t.Fatalf("the invented member holds %d keys", evil.m.kr.Len())
 	}
 	// it sends a key on its own channel anyway: not taken
@@ -114,10 +114,11 @@ func TestAwayInventedMemberGetsNothing(t *testing.T) {
 		if p == nil {
 			continue
 		}
+		before := n.m.kr.Len()
 		n.m.mu.Lock()
 		n.m.onPlainLocked(p, msg, time.Now())
 		n.m.mu.Unlock()
-		if n.m.kr.Len() > 3 { // three honest peers at most
+		if n.m.kr.Len() != before {
 			t.Fatal("a key of the invented member was stored")
 		}
 	}
@@ -410,4 +411,18 @@ func TestAwayForwarderNamingTheWrongOwnerChangesNothing(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A member that restarts and gets its old user ID back before the forwarder's
+// roster showed it gone (a relay that restarted, an update) is heard again and
+// hears the others, without anybody else restarting anything.
+func TestAwayRestartedMemberUnderTheSameUserIDIsHeard(t *testing.T) {
+	l, ns := awayRoom(t, "Ann", "Bob", "Cy")
+	l.talkAll("all", ns...)
+	bob := ns[1]
+	reg := bob.m.rl.regSigned
+	l.leave(bob)
+	bob2 := l.deviceKeys("Bob", 2, bob.x, bob.sign, bob.id, func(c *Config) { c.Registry = reg })
+	l.join(bob2)
+	l.talkAll("after the restart", ns[0], bob2, ns[2])
 }

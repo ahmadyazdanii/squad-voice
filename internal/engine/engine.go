@@ -1536,6 +1536,8 @@ type hostPin struct {
 	Ed25519 []byte   `json:"ed"`
 	// Name is the name signed into the pass of a person allowed once on a relay.
 	Name string `json:"name,omitempty"`
+	// PassID is the ID of that pass (so that the owner can end it later).
+	PassID [8]byte `json:"pass,omitempty"`
 }
 
 // exportCarry captures hostCarry for a resume file. admitted are the device

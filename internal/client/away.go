@@ -82,24 +82,32 @@ type relayState struct {
 	offerAt time.Time
 
 	// Own keys in away mode.
-	counter  uint32
+	counter   uint32
 	next      *sealState // announced, not sealing yet
 	nextFirst time.Time  // when the first waiting key was announced
 	switchAt  time.Time
-	sendSet  []sendEnt
-	rekeyAt  time.Time
-	rekeyReq bool
-	rekeyNow bool
+	sendSet   []sendEnt
+	rekeyAt   time.Time
+	rekeyReq  bool
+	rekeyNow  bool
 
 	// Host side.
 	grants    map[[32]byte][]byte      // signed passes to hand to the people allowed once
 	guestPass map[uint8]*e2e.GuestPass // passes guests showed the host
 	move      []byte                   // the signed RelayMove to hand to members
+	passEnds  []passEnd                // PassEnd messages to hand to the app
 
 	// Member side.
 	moveTr   *e2e.RelayMoveTracker
 	moveEv   *e2e.RelayMove
 	moveSign []byte
+}
+
+// passEnd is a guest's "my pass ends" as the owner's session got it: the pass ID
+// and the device key of the channel it came on.
+type passEnd struct {
+	id     e2e.PassID
+	device [32]byte
 }
 
 // awayPeer is what this member knows about one other user without the owner.
@@ -114,6 +122,8 @@ type awayPeer struct {
 	vname    string
 	pass     *e2e.GuestPass
 	viaPass  bool
+
+	restartedAt time.Time // when an Intro made us open the channel again
 
 	docHave, docReg, docRules, passOut, move, grant sched
 	theirReg, theirRules                            uint32
@@ -154,8 +164,9 @@ func (m *member) initRelay(s *Session, isHost bool) {
 	r.regTr = e2e.NewRegistryTracker(m.room, m.host)
 	r.rulesTr = e2e.NewRulesTracker(m.room, m.host)
 	if b := s.cfg.Registry; len(b) > 0 {
-		if _, err := r.regTr.Accept(b); err == nil {
+		if reg, err := r.regTr.Accept(b); err == nil {
 			r.regSigned = bytes.Clone(b)
+			m.endPassesLocked(reg.Ended)
 		}
 	}
 	if b := s.cfg.Rules; len(b) > 0 {
@@ -201,6 +212,9 @@ func (m *member) setModeLocked(to relayMode, now time.Time) {
 			p.ap.intro.reset()
 			p.key.reset()
 			p.ap.docHave.reset()
+			if p.ch != nil {
+				p.ap.heard, p.ap.restartedAt = true, now // they know us already: no new channels for their intros
+			}
 		}
 		// The people the owner's list held are known by their channels: work out
 		// who they are from the documents now, so that the room shown does not
@@ -679,6 +693,21 @@ func (m *member) onIntroLocked(from uint8, key [32]byte, now time.Time) {
 		p.ap.intro.reset() // answer with our own, so the peer can open its side
 		m.wake()
 	}
+	// A peer that announces itself to us while we hold a channel with it has lost
+	// its end (it restarted, possibly under the same user ID before the forwarder
+	// showed it gone): if the channel is ours to open, open it again. Not twice
+	// within a few seconds, so intros that were already on the way do no harm.
+	if p.ch != nil && p.ch.ch.Done() && now.Sub(p.ap.restartedAt) > 3*time.Second {
+		// The peer has no hint for us either (that is why it asks): tell it, and
+		// open the channel again if it is ours to open.
+		p.ap.restartedAt = now
+		p.ap.heard = false
+		p.ap.intro.reset()
+		if _, _, init := m.initiatesLocked(p); init {
+			p.restart = true
+		}
+		m.wake()
+	}
 }
 
 // ---- documents --------------------------------------------------------------
@@ -707,7 +736,8 @@ func (m *member) acceptRegistryLocked(signed []byte, now time.Time) bool {
 	if v, ok := e2e.PeekRegistryVersion(signed); !ok || v <= r.regTr.Version() {
 		return false
 	}
-	if _, err := r.regTr.Accept(signed); err != nil {
+	reg, err := r.regTr.Accept(signed)
+	if err != nil {
 		return false
 	}
 	r.regSigned = bytes.Clone(signed)
@@ -716,6 +746,7 @@ func (m *member) acceptRegistryLocked(signed []byte, now time.Time) bool {
 		p.ap.docHave.reset()
 		p.ap.docReg.reset()
 	}
+	m.endPassesLocked(reg.Ended)
 	m.reverifyLocked(now)
 	m.dirty = true
 	return true
@@ -742,6 +773,48 @@ func (m *member) acceptRulesLocked(signed []byte) bool {
 	return true
 }
 
+// endPassesLocked takes the passes the owner's registry lists as ended: nobody
+// is verified by one again, a guest that was shown one is not accepted by the
+// owner's session, and the guest itself drops its pass.
+func (m *member) endPassesLocked(ids []e2e.PassID) {
+	r := &m.rl
+	for _, id := range ids {
+		r.passes.End(id)
+		delete(r.gone, id)
+		for uid, gp := range r.guestPass {
+			if gp.ID == id {
+				delete(r.guestPass, uid)
+			}
+		}
+		for _, p := range m.peers {
+			if p.ap.pass != nil && p.ap.pass.ID == id {
+				p.ap.pass = nil
+			}
+		}
+		if r.myPassInfo != nil && r.myPassInfo.ID == id {
+			r.myPass, r.myPassInfo = nil, nil
+			r.passChanged = true
+		}
+	}
+}
+
+// GuestPassShown returns the ID of the pass the person with this device key
+// showed this (the owner's) session on its own channel.
+func (s *Session) GuestPassShown(device [32]byte) (e2e.PassID, bool) {
+	m := s.mp.Load()
+	if m == nil {
+		return e2e.PassID{}, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, gp := range m.rl.guestPass {
+		if gp.Guest.X25519 == device {
+			return gp.ID, true
+		}
+	}
+	return e2e.PassID{}, false
+}
+
 // pollHostDocsLocked lets the owner's session pick up the documents its app
 // signs (the app keeps them current).
 func (m *member) pollHostDocsLocked() {
@@ -754,12 +827,13 @@ func (m *member) pollHostDocsLocked() {
 		reg, rules := hc.Docs()
 		if len(reg) > 0 {
 			if v, ok := e2e.PeekRegistryVersion(reg); ok && v > r.regTr.Version() {
-				if _, err := r.regTr.Accept(reg); err == nil {
+				if doc, err := r.regTr.Accept(reg); err == nil {
 					r.regSigned = bytes.Clone(reg)
 					for _, p := range m.peers {
 						p.ap.docHave.reset()
 						p.ap.docReg.reset()
 					}
+					m.endPassesLocked(doc.Ended)
 				}
 			}
 		}
@@ -909,7 +983,16 @@ func (m *member) onDocLocked(p *peer, typ byte, pt []byte, now time.Time) (chang
 		}
 	case e2e.MsgPassEnd:
 		id, err := e2e.DecodePassEnd(pt)
-		if err != nil || m.isHost {
+		if err != nil {
+			return false
+		}
+		if m.isHost {
+			// A guest that leaves says so on its own channel; the owner's app ends
+			// the pass (it signs the registry that tells everybody).
+			if k, ok := p.channelKey(); ok && m.hostCf != nil && m.hostCf.PassEnded != nil {
+				r.passEnds = append(r.passEnds, passEnd{id, k})
+				m.wake()
+			}
 			return false
 		}
 		if p.ap.pass != nil && p.ap.pass.ID == id {

@@ -237,6 +237,12 @@ func (r *Relay) DialInvite(d *Device, inv *relayctl.Invite) (*relayctl.Conn, err
 // Registry signs a registry of the owner's room.
 func (o *Owner) Registry(t testing.TB, version uint32, entries ...e2e.RegistryEntry) []byte {
 	t.Helper()
+	return o.RegistryEnded(t, version, nil, entries...)
+}
+
+// RegistryEnded is Registry that also lists ended guest passes.
+func (o *Owner) RegistryEnded(t testing.TB, version uint32, ended []e2e.PassID, entries ...e2e.RegistryEntry) []byte {
+	t.Helper()
 	// Entries must be ascending by X25519 key.
 	sorted := append([]e2e.RegistryEntry(nil), entries...)
 	for i := 1; i < len(sorted); i++ {
@@ -244,7 +250,7 @@ func (o *Owner) Registry(t testing.TB, version uint32, entries ...e2e.RegistryEn
 			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
 		}
 	}
-	reg := &e2e.Registry{Room: o.Room, Version: version, Owner: o.ID, Entries: sorted}
+	reg := &e2e.Registry{Room: o.Room, Version: version, Owner: o.ID, Entries: sorted, Ended: ended}
 	b, err := reg.Sign(o.Sign)
 	if err != nil {
 		t.Fatal(err)

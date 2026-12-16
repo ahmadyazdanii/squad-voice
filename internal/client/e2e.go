@@ -722,7 +722,14 @@ func (m *member) flush() {
 	kf, keyed, rk := m.fireKeyframe, m.keyedIn, m.fireRekey
 	m.fireKeyframe, m.keyedIn, m.fireRekey = false, nil, false
 	docs, reg, rules, pass, passNew, mv, mvSigned := m.takeRelayEventsLocked()
+	ends := m.rl.passEnds
+	m.rl.passEnds = nil
 	m.mu.Unlock()
+	if m.hostCf != nil && m.hostCf.PassEnded != nil {
+		for _, e := range ends {
+			m.hostCf.PassEnded(e.id, e.device)
+		}
+	}
 	if docs || passNew {
 		m.s.saveRelayDocs(reg, rules, pass, docs, passNew)
 	}
@@ -1052,8 +1059,16 @@ func (m *member) onPairLocked(from uint8, op []byte, now time.Time) (changed boo
 				return false
 			}
 		}
+		hadChannel := p.ch != nil
 		p.ch, p.init, p.restart, p.acked = p.init, nil, false, false
 		p.ap.heard = true // it answered, so it knows our key
+		if hadChannel && m.awayMember() && m.rl.mode == modeAway && from != m.hostUID {
+			// We opened the channel again because the peer lost its end: every key
+			// it made went with it (docs/02 2.15.3).
+			m.forgetPeerKeysLocked(from)
+			p.ap.docHave.reset()
+			p.ap.passOut.reset()
+		}
 		p.seen = now
 		p.join.reset()
 		p.key.reset()
@@ -1538,7 +1553,7 @@ func (m *member) reconcileLocked(now time.Time) {
 			// A person allowed once, back after the owner's app restarted: the pass
 			// the owner signed for them, shown on their channel, is the proof.
 			gp := m.rl.guestPass[uid]
-			if gp == nil || !gp.Guest.Equal(j.id) {
+			if gp == nil || !gp.Guest.Equal(j.id) || m.rl.passes.Ended(gp.ID) {
 				continue
 			}
 			name = gp.Name

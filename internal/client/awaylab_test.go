@@ -87,7 +87,12 @@ func (l *lab) device(name string, uid uint8, tweak func(*Config)) *labNode {
 		l.t.Fatal(err)
 	}
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	n := &labNode{lab: l, name: name, uid: uid, x: k, sign: priv, id: e2e.PublicIdentity{X25519: k.Public, Ed25519: pub}, heard: map[uint8]int{}}
+	return l.deviceKeys(name, uid, k, priv, e2e.PublicIdentity{X25519: k.Public, Ed25519: pub}, tweak)
+}
+
+// deviceKeys makes a device with these keys (a restart of a device).
+func (l *lab) deviceKeys(name string, uid uint8, k proto.Keypair, priv ed25519.PrivateKey, id e2e.PublicIdentity, tweak func(*Config)) *labNode {
+	n := &labNode{lab: l, name: name, uid: uid, x: k, sign: priv, id: id, heard: map[uint8]int{}}
 	cfg := Config{Key: k, Sign: priv, Name: name, AwayHold: 60 * time.Millisecond, GuestWindow: time.Second}
 	if tweak != nil {
 		tweak(&cfg)
@@ -115,9 +120,14 @@ func (l *lab) registry(version uint32, nodes ...*labNode) []byte {
 }
 
 func (l *lab) registryEntries(version uint32, es []e2e.RegistryEntry) []byte {
+	return l.registryEnded(version, nil, es)
+}
+
+// registryEnded signs a registry that lists ended guest passes.
+func (l *lab) registryEnded(version uint32, ended []e2e.PassID, es []e2e.RegistryEntry) []byte {
 	l.t.Helper()
 	sort.Slice(es, func(i, j int) bool { return string(es[i].Identity.X25519[:]) < string(es[j].Identity.X25519[:]) })
-	b, err := (&e2e.Registry{Room: l.owner.room, Version: version, Owner: l.owner.id, Entries: es}).Sign(l.owner.sign)
+	b, err := (&e2e.Registry{Room: l.owner.room, Version: version, Owner: l.owner.id, Entries: es, Ended: ended}).Sign(l.owner.sign)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -125,6 +135,12 @@ func (l *lab) registryEntries(version uint32, es []e2e.RegistryEntry) []byte {
 }
 
 func (l *lab) pass(n *labNode) []byte {
+	b, _ := l.passID(n)
+	return b
+}
+
+// passID signs a pass for the node and returns it with its ID.
+func (l *lab) passID(n *labNode) ([]byte, e2e.PassID) {
 	l.t.Helper()
 	var id e2e.PassID
 	rand.Read(id[:])
@@ -132,7 +148,7 @@ func (l *lab) pass(n *labNode) []byte {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	return b
+	return b, id
 }
 
 // join puts the node in the forwarder's room and brings its link up.
@@ -321,4 +337,29 @@ func (l *lab) sentTo(from, to uint8) int {
 		}
 	}
 	return c
+}
+
+// hostDevice makes the owner's own session in the lab (user ID uid): its
+// documents come from docs, and nobody is vetted by the app, so a guest can only
+// be listed by the pass it shows.
+func (l *lab) hostDevice(uid uint8, docs func() ([]byte, []byte), ended func(id e2e.PassID, device [32]byte)) *labNode {
+	o := l.owner
+	hc := &HostConfig{Room: o.room, Epochs: &MemEpochs{}, Relay: true, Docs: docs, PassEnded: ended,
+		KeyOf: func(u uint8) ([32]byte, bool) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if n := l.nodes[u]; n != nil {
+				return n.x.Public, true
+			}
+			return [32]byte{}, false
+		},
+		Vet: func(e2e.PublicIdentity, string) bool { return false }}
+	n := &labNode{lab: l, name: "Owner", uid: uid, x: o.x, sign: o.sign, id: o.id, heard: map[uint8]int{}}
+	n.s = New(Config{Key: o.x, Sign: o.sign, Name: "Owner", Host: hc, AwayHold: 60 * time.Millisecond})
+	n.s.tgt = target{host: o.x.Public, relay: true, direct: true, room: o.room}
+	n.m = newMember(n.s, o.x, o.sign, o.room, o.id, true)
+	n.m.tx = func(to uint8, op []byte) bool { l.send(n.uid, to, op); return true }
+	n.s.mp.Store(n.m)
+	l.t.Cleanup(func() { n.m.close() })
+	return n
 }

@@ -439,6 +439,17 @@ func (s *Server) relayApplyRegistry(doc []byte) byte {
 	s.mu.Lock()
 	rel.regSigned = bytes.Clone(doc)
 	rel.applyRegistryLocked(reg)
+	// Passes the owner ended are ended here too, and the guests that hold them
+	// are sent away (below: they are not approved any more).
+	for _, id := range reg.Ended {
+		for k, pe := range rel.passes {
+			if pe.id == id {
+				s.dropAdmissionLocked(k)
+			}
+		}
+		rel.markEndedLocked(id)
+	}
+	rel.passDirty.Store(true)
 	// Someone admitted for the run until the registry held them is now admitted
 	// by the registry alone (and loses the place when it is removed from it or its
 	// switch "can join without me" is off and the owner leaves).

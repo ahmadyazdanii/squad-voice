@@ -547,11 +547,13 @@ func (rh *relayHost) forgetGuests() {
 	now := time.Now()
 	rh.mu.Lock()
 	var gone [][32]byte
+	var goneIDs []e2e.PassID
 	for k, g := range rh.guests {
 		if present[k] {
 			g.seen = now
 		} else if now.Sub(g.seen) > 3*time.Minute {
 			gone = append(gone, k)
+			goneIDs = append(goneIDs, g.id)
 			delete(rh.guests, k)
 		}
 	}
@@ -559,6 +561,46 @@ func (rh *relayHost) forgetGuests() {
 	for _, k := range gone {
 		rh.sess.RevokePass(k)
 	}
+	for _, id := range goneIDs {
+		rh.endPass(id) // nobody may use a pass of a guest we gave up on
+	}
+}
+
+// endPass ends a guest pass for good: the registry the owner signs lists it, so
+// the relay, the members and this app refuse it from then on. The registry is
+// pushed before the caller goes on (a kick follows).
+func (rh *relayHost) endPass(id e2e.PassID) error {
+	if id == (e2e.PassID{}) {
+		return nil
+	}
+	if _, err := rh.docs.EndPass(id); err != nil {
+		return err
+	}
+	return rh.pushNow()
+}
+
+// passEnded handles a guest saying, on its own channel, that its pass ends.
+func (rh *relayHost) passEnded(id e2e.PassID, device [32]byte) {
+	rh.mu.Lock()
+	g := rh.guests[device]
+	known := g != nil && g.id == id
+	if known {
+		delete(rh.guests, device)
+	}
+	rh.mu.Unlock()
+	if shown, ok := rh.sess.GuestPassShown(device); ok && shown == id {
+		known = true
+	}
+	if !known {
+		return
+	}
+	rh.sess.RevokePass(device)
+	go func() {
+		if err := rh.endPass(id); err != nil {
+			rh.e.log.Warn("ending a guest pass failed", "err", err)
+			rh.wake()
+		}
+	}()
 }
 
 // HostOnRelay hosts the room on a saved relay: the owner's member client
@@ -612,11 +654,11 @@ func (e *Engine) hostRelay(id string, carry *hostCarry) error {
 	}
 	if carry != nil {
 		for _, p := range carry.Pins {
-			rh.guests[p.X25519] = &guestInfo{sign: bytes.Clone(p.Ed25519), name: p.Name, seen: time.Now()}
+			rh.guests[p.X25519] = &guestInfo{sign: bytes.Clone(p.Ed25519), name: p.Name, id: p.PassID, seen: time.Now()}
 		}
 	}
 	hostCfg := &client.HostConfig{
-		Room: e.rstate.Room(), Epochs: e.rstate, KeyOf: rh.keyOf, Vet: rh.vet, GuestName: rh.guestName,
+		Room: e.rstate.Room(), Epochs: e.rstate, KeyOf: rh.keyOf, Vet: rh.vet, GuestName: rh.guestName, PassEnded: rh.passEnded,
 		Docs: func() ([]byte, []byte) {
 			reg, _ := docs.Registry()
 			rules, _ := docs.Rules()
@@ -783,8 +825,15 @@ func (rh *relayHost) allow(id uint32, remember bool) error {
 		return err
 	}
 	rh.mu.Lock()
+	var older e2e.PassID
+	if old := rh.guests[pi.Key]; old != nil {
+		older = old.id
+	}
 	rh.guests[pi.Key] = &guestInfo{name: name, sign: bytes.Clone(ident.Ed25519), pass: pass, id: pid, seen: time.Now()}
 	rh.mu.Unlock()
+	if older != (e2e.PassID{}) {
+		_ = rh.endPass(older) // the person is allowed again with a new pass
+	}
 	rh.sess.GrantPass(pi.Key, pass)
 	if err := rh.ctl.AllowOnce(ctx, id, pass); err != nil {
 		rh.mu.Lock()
@@ -842,6 +891,25 @@ func (rh *relayHost) kickUser(uid uint8) error {
 			return err
 		}
 		if err := rh.pushNow(); err != nil {
+			return relayErr(err)
+		}
+	}
+	// A person allowed once loses the pass first and for good: the registry that
+	// lists it is pushed before the kick, so that a relay that restarts, a
+	// forwarder that readmits the guest and every member refuse the pass.
+	rh.mu.Lock()
+	var pid e2e.PassID
+	if g := rh.guests[key]; g != nil {
+		pid = g.id
+		delete(rh.guests, key)
+	}
+	rh.mu.Unlock()
+	if shown, ok := rh.sess.GuestPassShown(key); ok && pid == (e2e.PassID{}) {
+		pid = shown
+	}
+	if pid != (e2e.PassID{}) {
+		rh.sess.RevokePass(key)
+		if err := rh.endPass(pid); err != nil {
 			return relayErr(err)
 		}
 	}
@@ -954,7 +1022,7 @@ func (e *Engine) exportRelayCarry(rh *relayHost) *hostCarry {
 	c.Rules, _ = rh.docs.Rules()
 	rh.mu.Lock()
 	for k, g := range rh.guests {
-		c.Pins = append(c.Pins, hostPin{X25519: k, Ed25519: bytes.Clone(g.sign), Name: g.name})
+		c.Pins = append(c.Pins, hostPin{X25519: k, Ed25519: bytes.Clone(g.sign), Name: g.name, PassID: g.id})
 	}
 	rh.mu.Unlock()
 	return c

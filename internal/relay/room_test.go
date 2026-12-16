@@ -929,3 +929,43 @@ func TestRememberedMemberIsAdmittedByTheRegistryAlone(t *testing.T) {
 		g.refused(d)
 	}
 }
+
+// A registry that lists a guest pass as ended ends it on the relay: the guest
+// that holds it is sent away at once and is refused afterwards, also after the
+// relay restarts; a new pass for the same person works.
+func TestRegistryEndsListedGuestPasses(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, relaytest.Options{})
+	guest := relaytest.NewDevice(t)
+	gc, passID := g.joinOnce(guest)
+	if g.r.Srv().RelayInfo().Passes != 1 {
+		t.Fatal("no pass")
+	}
+	if err := g.oc.Controller().PushRegistry(g.ctx, g.owner.RegistryEnded(t, 1, []e2e.PassID{passID})); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gc.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the guest of an ended pass stays")
+	}
+	if g.r.Srv().RelayInfo().Passes != 0 {
+		t.Fatal("the pass is still active")
+	}
+	g.refused(guest)
+	g.ownerAway()
+	g.refused(guest)
+	g.r.Restart()
+	g.ownerBack()
+	g.refused(guest)
+	// allowed again with a new pass: fine
+	gc2, id2 := g.joinOnce(guest)
+	if id2 == passID {
+		t.Fatal("same pass")
+	}
+	select {
+	case <-gc2.Done():
+		t.Fatal("the new pass was refused")
+	case <-time.After(300 * time.Millisecond):
+	}
+}

@@ -62,7 +62,13 @@ type Docs struct {
 	rulesTr   *e2e.RulesTracker
 	regSigned []byte
 	rulesSign []byte
+	// ended are the guest passes the owner ended, oldest first (the newest
+	// MaxEnded); they travel in the registry.
+	ended []e2e.PassID
 }
+
+// MaxEnded is how many ended passes the registry carries.
+const MaxEnded = e2e.MaxEndedPassesInRegistry
 
 // Open loads the documents stored in dir (a missing, damaged or foreign file is
 // ignored: the next update signs a new one with a higher version).
@@ -95,10 +101,12 @@ func (d *Docs) adoptVersions() error {
 }
 
 func (d *Docs) adoptRegistryLocked(signed []byte, persist bool) error {
-	if _, err := d.regTr.Accept(signed); err != nil {
+	r, err := d.regTr.Accept(signed)
+	if err != nil {
 		return err
 	}
 	d.regSigned = bytes.Clone(signed)
+	d.ended = append([]e2e.PassID(nil), r.Ended...)
 	if persist {
 		return d.write(RegistryFile, signed)
 	}
@@ -161,6 +169,18 @@ func EntriesOf(list []members.Member) []e2e.RegistryEntry {
 	return out
 }
 
+func sameEnded(a, b []e2e.PassID) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func sameEntries(a, b []e2e.RegistryEntry) bool {
 	if len(a) != len(b) {
 		return false
@@ -179,14 +199,18 @@ func (d *Docs) UpdateRegistry(list []members.Member) (bool, error) {
 	entries := EntriesOf(list)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if cur := d.regTr.Current(); cur != nil && sameEntries(cur.Entries, entries) {
+	if cur := d.regTr.Current(); cur != nil && sameEntries(cur.Entries, entries) && sameEnded(cur.Ended, d.ended) {
 		return false, nil
 	}
+	return d.signRegistryLocked(entries)
+}
+
+func (d *Docs) signRegistryLocked(entries []e2e.RegistryEntry) (bool, error) {
 	v, err := d.ver.NextRegistryVersion()
 	if err != nil {
 		return false, err
 	}
-	r := &e2e.Registry{Room: d.room, Version: v, Owner: d.id, Entries: entries}
+	r := &e2e.Registry{Room: d.room, Version: v, Owner: d.id, Entries: entries, Ended: append([]e2e.PassID(nil), d.ended...)}
 	signed, err := r.Sign(d.sign)
 	if err != nil {
 		return false, err
@@ -195,6 +219,46 @@ func (d *Docs) UpdateRegistry(list []members.Member) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// EndPass records that a guest pass ended (its guest was kicked or left or the
+// owner gave up on it) and signs a new registry version that carries it, so that
+// every member and the relay refuse the pass from then on. The newest MaxEnded
+// IDs are kept. Ending a pass twice changes nothing (false, nil).
+func (d *Docs) EndPass(id e2e.PassID) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, e := range d.ended {
+		if e == id {
+			return false, nil
+		}
+	}
+	old := d.ended
+	d.ended = append(append([]e2e.PassID(nil), d.ended...), id)
+	if len(d.ended) > MaxEnded {
+		d.ended = d.ended[len(d.ended)-MaxEnded:]
+	}
+	var entries []e2e.RegistryEntry
+	if cur := d.regTr.Current(); cur != nil {
+		entries = cur.Entries
+	}
+	ok, err := d.signRegistryLocked(entries)
+	if err != nil {
+		d.ended = old
+	}
+	return ok, err
+}
+
+// EndedPass reports whether the registry carries the pass as ended.
+func (d *Docs) EndedPass(id e2e.PassID) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, e := range d.ended {
+		if e == id {
+			return true
+		}
+	}
+	return false
 }
 
 // UpdateRules makes the rules say what r says, like UpdateRegistry.

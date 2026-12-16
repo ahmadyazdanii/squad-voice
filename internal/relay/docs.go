@@ -48,6 +48,9 @@ func registryInfo(r *e2e.Registry) server.RegistryInfo {
 	for _, e := range r.Entries {
 		info.Entries = append(info.Entries, server.RegistryEntryInfo{X25519: e.Identity.X25519, Flags: e.Flags})
 	}
+	for _, id := range r.Ended {
+		info.Ended = append(info.Ended, id)
+	}
 	return info
 }
 

@@ -264,3 +264,83 @@ func TestAdoptTakesOnlyNewerDocumentsOfThisRoomAndOwner(t *testing.T) {
 		t.Fatalf("version %d does not continue above %d", r.Version, rc.Version)
 	}
 }
+
+func TestEndedPassesTravelInTheRegistryAndSurviveRestartAndUpdates(t *testing.T) {
+	f := newFixture(t)
+	d := f.open(t)
+	a := member("Ann", 1, true)
+	if _, err := d.UpdateRegistry([]members.Member{a}); err != nil {
+		t.Fatal(err)
+	}
+	_, r0 := d.Registry()
+	id1, id2 := e2e.PassID{1}, e2e.PassID{2}
+	if ok, err := d.EndPass(id1); err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	signed1, r1 := d.Registry()
+	if r1.Version <= r0.Version || len(r1.Ended) != 1 || r1.Ended[0] != id1 || len(r1.Entries) != 1 {
+		t.Fatalf("%+v", r1)
+	}
+	// ending it again changes nothing, and neither does an update with the same members
+	if ok, _ := d.EndPass(id1); ok {
+		t.Fatal("a repeated EndPass signed a new version")
+	}
+	if changed, _ := d.UpdateRegistry([]members.Member{a}); changed {
+		t.Fatal("an unchanged update signed a new version")
+	}
+	// a change of the members keeps the ended list
+	b := member("Bob", 2, true)
+	if changed, _ := d.UpdateRegistry([]members.Member{a, b}); !changed {
+		t.Fatal("new member not signed")
+	}
+	if _, r := d.Registry(); len(r.Ended) != 1 || len(r.Entries) != 2 {
+		t.Fatalf("%+v", r)
+	}
+	d.EndPass(id2)
+	// a restart reads it back from registry.sig
+	d2 := f.open(t)
+	if !d2.EndedPass(id1) || !d2.EndedPass(id2) {
+		t.Fatal("the ended passes were lost in a restart")
+	}
+	if changed, _ := d2.UpdateRegistry([]members.Member{a, b}); changed {
+		t.Fatal("a restart changed the registry")
+	}
+	// an update restart carries the signed registry; without the file it is adopted
+	dir2 := t.TempDir()
+	st2, err := roomstate.Open(dir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.Adopt(f.st.Room(), 0); err != nil {
+		t.Fatal(err)
+	}
+	d3, err := Open(dir2, st2.Room(), f.id, f.priv, st2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, _ := d2.Registry()
+	if err := d3.Adopt(signed, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !d3.EndedPass(id2) {
+		t.Fatal("the ended passes were lost in the update carry")
+	}
+	_ = signed1
+}
+
+func TestEndedPassesKeepTheNewest64(t *testing.T) {
+	f := newFixture(t)
+	d := f.open(t)
+	for i := 0; i < MaxEnded+10; i++ {
+		if _, err := d.EndPass(e2e.PassID{byte(i), 7}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, r := d.Registry()
+	if len(r.Ended) != MaxEnded || r.Ended[0] != (e2e.PassID{10, 7}) || r.Ended[MaxEnded-1] != (e2e.PassID{byte(MaxEnded + 9), 7}) {
+		t.Fatalf("%d, first %v last %v", len(r.Ended), r.Ended[0], r.Ended[len(r.Ended)-1])
+	}
+	if d.EndedPass(e2e.PassID{0, 7}) {
+		t.Fatal("an old pass is still listed")
+	}
+}
