@@ -159,6 +159,12 @@ type Config struct {
 	// OnChange is called (coalesced, from its own goroutine, never under a
 	// lock) when state, roster, or stats change.
 	OnChange func()
+	// OnControl, if set, is called on the receive goroutine for the payloads a
+	// private relay sends its owner (relaywire.IsRelayMsg: acknowledgements and
+	// the relay's state). The payload aliases the datagram buffer and is only
+	// valid during the call; it must not block. Send owner control messages with
+	// SendControl.
+	OnControl func(payload []byte)
 	// OnCaps is called on the receive goroutine whenever the server sends
 	// its screen-sharing Caps (after every roster and when the user's
 	// permission changes). It must not block.
@@ -572,6 +578,19 @@ func (s *Session) SetState(muted, deafened bool) {
 		default:
 		}
 	}
+}
+
+// SendControl sends one owner control payload (relaywire) to a private relay on
+// this session. It fails unless the session is connected.
+func (s *Session) SendControl(payload []byte) error {
+	if !s.connected.Load() {
+		return ErrNotConnected
+	}
+	l := s.link.Load()
+	if l == nil {
+		return ErrNotConnected
+	}
+	return l.sendPayload(payload)
 }
 
 // SendVoice sends one Opus frame. seq must count only frames actually sent.

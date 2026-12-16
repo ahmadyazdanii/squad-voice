@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"squadvoice/internal/proto"
+	"squadvoice/internal/relaywire"
 )
 
 // reader owns one socket's receive loop and the scratch buffers used to
@@ -52,12 +53,12 @@ func (r *reader) handle(d []byte, from netip.AddrPort) {
 	case proto.TypeData:
 		r.data(d, from)
 	case proto.TypeInit:
-		if len(d) >= 8 && binary.BigEndian.Uint32(d[4:]) == 0x2112A442 && r.s.stun.Handle(from, d) {
+		if r.s.rel == nil && len(d) >= 8 && binary.BigEndian.Uint32(d[4:]) == 0x2112A442 && r.s.stun.Handle(from, d) {
 			return
 		}
 		r.init(d, from)
 	default:
-		if len(d) >= 20 {
+		if r.s.rel == nil && len(d) >= 20 {
 			r.s.stun.Handle(from, d)
 		}
 	}
@@ -164,6 +165,10 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 		if reason, err := proto.ParseBye(pl); err == nil {
 			s.leave(sc, reason)
 		}
+	default:
+		if s.rel != nil && relaywire.IsOwnerMsg(pl[0]) {
+			r.relayOwnerMsg(sc, pl, now)
+		}
 	}
 }
 
@@ -188,6 +193,9 @@ func (r *reader) voice(sc *sess, pl []byte, now int64) {
 		ep := rc.loc.Load()
 		if tap != nil {
 			tap(false, rc.uid, r.out)
+		}
+		if r.s.egress != nil && !r.s.egress.allow(len(r.out)+proto.DataHeaderLen+proto.TagLen, egressVoice) {
+			continue // over the relay's total bandwidth cap
 		}
 		dg, err := rc.ps.AppendData(r.dg[:0], r.out)
 		if err != nil {
@@ -235,5 +243,7 @@ func ownBucket(t byte) bool {
 		proto.MsgMusicAudioC2S, proto.MsgMusicMeta, proto.MsgMusicNack, proto.MsgMusicState, proto.MsgPairC2S:
 		return true
 	}
-	return false
+	// Relay owner messages have a bucket of their own (and are dropped before
+	// it is used unless they come from the owner or a claimer).
+	return relaywire.IsOwnerMsg(t)
 }

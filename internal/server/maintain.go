@@ -43,6 +43,9 @@ func (s *Server) maintain() {
 		}
 		now := time.Now()
 		s.expire(now)
+		if s.rel != nil {
+			s.relayTick(now)
+		}
 		s.sweepShares(now.UnixNano())
 		s.sweepMusic(now.UnixNano())
 		s.sendRosterIfDue(&rs, now, forced)
@@ -109,7 +112,7 @@ func (s *Server) expire(now time.Time) {
 			}
 			s.removeLocked(sc)
 			changed = true
-		case sc.state.Load() == stWaiting && nowNs-sc.waitSince > int64(s.tm.WaitingTimeout):
+		case (sc.state.Load() == stWaiting || sc.state.Load() == stClaim) && nowNs-sc.waitSince > int64(s.tm.WaitingTimeout):
 			timedOut = append(timedOut, sc)
 		}
 	}
@@ -122,7 +125,7 @@ func (s *Server) expire(now time.Time) {
 	for key, t := range s.departed {
 		if now.Sub(t) >= s.tm.ReconnectWindow {
 			delete(s.departed, key)
-			delete(s.admittedRun, key)
+			s.dropAdmissionLocked(key)
 		}
 	}
 	s.mu.Unlock()

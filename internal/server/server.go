@@ -42,6 +42,10 @@ const (
 	stAdmitted
 	stRejected
 	stClosed
+	// stClaim: a relay session that proved the claim code and has not yet
+	// claimed the relay (it is not in the room and gets nothing but the claim
+	// answer).
+	stClaim
 )
 
 // sess is one handshaken client. Fields without a comment are immutable after
@@ -60,6 +64,14 @@ type sess struct {
 	reserved bool // holds an invite reservation (guarded by Server.mu)
 	approved bool // admitted without waiting (member, host, or admitted this run)
 	reject   byte // non-zero: Status code to deliver, then close
+
+	// Relay mode: claimTag is the stored hash of the claim proof a claim session
+	// presented; oc is the owner session's control state; waitPair counts the
+	// pairwise datagrams a waiting person sent (waitPairBytes their size).
+	claimTag      [32]byte
+	oc            atomic.Pointer[ownerCtl]
+	waitPair      atomic.Uint32
+	waitPairBytes atomic.Uint32
 
 	created   int64 // unix nanos
 	loc       atomic.Pointer[endpoint]
@@ -85,6 +97,7 @@ type sess struct {
 	mal      voiceLimiter // album art chunks from the player
 	msl      voiceLimiter // MusicState messages (stop and refresh of the stream)
 	pairl    voiceLimiter // pairwise messages between members
+	ctll     voiceLimiter // owner control messages (relay mode)
 	mnl      voiceLimiter // MusicNack messages from a listener
 	mrl      voiceLimiter // music frames repaired for a listener
 	nackl    voiceLimiter // video retransmissions served to this viewer
@@ -123,14 +136,17 @@ type initJob struct {
 
 // Server is a running relay.
 type Server struct {
-	cfg     Config
-	log     *slog.Logger
-	mac1    [32]byte
-	meter   *udpsock.Meter
-	members *members.Store
-	invites *invite.Manager
-	tm      Timings
-	hostKey [32]byte
+	cfg      Config
+	log      *slog.Logger
+	mac1     [32]byte
+	meter    *udpsock.Meter
+	members  *members.Store
+	invites  *invite.Manager
+	tm       Timings
+	hostKeyP atomic.Pointer[[32]byte] // the hosting user's key (relay mode: the owner's), see hostKeyV
+	maxUsers int
+	rel      *relayState // non-nil in relay mode
+	egress   *egressCap  // optional total bandwidth cap (relay mode)
 
 	conns  []*net.UDPConn
 	addr4  netip.AddrPort
@@ -193,6 +209,13 @@ func Start(cfg Config) (*Server, error) {
 	if cfg.Members == nil {
 		cfg.Members, _ = members.Open("")
 	}
+	if cfg.Relay != nil {
+		cfg.Resume = nil
+		cfg.HostClientKey = [32]byte{}
+		if cfg.Meter == nil {
+			cfg.Meter = new(udpsock.Meter)
+		}
+	}
 	if cfg.Listen4 == "" {
 		cfg.Listen4 = netip.AddrPortFrom(netip.IPv4Unspecified(), DefaultPort).String()
 	}
@@ -212,7 +235,6 @@ func Start(cfg Config) (*Server, error) {
 		members:     cfg.Members,
 		invites:     invite.NewManager(cfg.Clock),
 		tm:          cfg.Timings,
-		hostKey:     cfg.HostClientKey,
 		conns:       []*net.UDPConn{c4},
 		lim:         newLimiter(),
 		hsQ:         make(chan initJob, handshakeQueueSize),
@@ -232,7 +254,9 @@ func Start(cfg Config) (*Server, error) {
 		revoked:     map[[32]byte]struct{}{},
 		stamps:      map[[32]byte]tsEntry{},
 		departed:    map[[32]byte]time.Time{},
+		maxUsers:    MaxUsers,
 	}
+	s.setHostKey(cfg.HostClientKey)
 	s.sh.policy = cfg.SharePolicy
 	if s.sh.policy > SharePolicyNobody {
 		s.sh.policy = SharePolicyEveryone
@@ -244,6 +268,14 @@ func Start(cfg Config) (*Server, error) {
 	s.sh.limit = max(cfg.ShareUploadLimitKbps, 0)
 	if cfg.Resume != nil {
 		s.restore(cfg.Resume)
+	}
+	if cfg.Relay != nil {
+		rel, err := newRelayState(s, cfg.Relay)
+		if err != nil {
+			c4.Close()
+			return nil, err
+		}
+		s.rel = rel
 	}
 	s.vp.limitBps.Store(int64(s.sh.limit) * 125)
 	empty := []*sess{}
@@ -356,6 +388,9 @@ func (s *Server) shutdownWith(bye bool, restartSeconds uint16) {
 			c.Close()
 		}
 		s.wg.Wait()
+		if s.rel != nil {
+			s.relayFlush()
+		}
 		s.netMu.Lock()
 		m := s.mapper
 		s.mapper = nil
@@ -369,6 +404,9 @@ func (s *Server) shutdownWith(bye bool, restartSeconds uint16) {
 func (s *Server) nowNs() int64 { return time.Now().UnixNano() }
 
 func (s *Server) notify() {
+	if s.rel != nil {
+		s.rel.dirty.Store(true)
+	}
 	select {
 	case s.change <- struct{}{}:
 	default:
@@ -455,6 +493,15 @@ func (s *Server) sendPayloadKind(sc *sess, payload []byte, kind trafficKind) {
 	if t := s.cfg.Tap; t != nil {
 		t(false, sc.uid, payload)
 	}
+	if s.egress != nil {
+		class := egressControl
+		if kind != kindControl {
+			class = egressBulk
+		}
+		if !s.egress.allow(len(payload)+proto.DataHeaderLen+proto.TagLen, class) {
+			return // over the relay's total bandwidth cap
+		}
+	}
 	bp := bufPool.Get().(*[]byte)
 	dg, err := sc.ps.AppendData((*bp)[:0], payload)
 	if err == nil {
@@ -484,12 +531,13 @@ func (s *Server) sendBye(sc *sess, reason byte) {
 // hostUID is the user ID of the host's own member client (0 while it has not
 // connected yet).
 func (s *Server) hostUID() uint8 {
-	if s.hostKey == ([32]byte{}) {
+	hk := s.hostKeyV()
+	if hk == ([32]byte{}) {
 		return 0
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if h := s.byKey[s.hostKey]; h != nil && h.confirmed.Load() {
+	if h := s.byKey[hk]; h != nil && h.confirmed.Load() {
 		return h.uid
 	}
 	return 0

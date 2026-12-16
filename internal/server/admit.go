@@ -23,6 +23,18 @@ func (s *Server) confirm(sc *sess) bool {
 	}
 	sc.confirmed.Store(true)
 	key := sc.key
+	if sc.mode == proto.ModeClaim {
+		// A claim session is not part of the room: it may only send the claim.
+		if s.rel == nil || sc.reject != 0 {
+			s.removeLocked(sc)
+			s.mu.Unlock()
+			return false
+		}
+		sc.waitSince = time.Now().UnixNano()
+		sc.state.Store(stClaim)
+		s.mu.Unlock()
+		return true
+	}
 	// Re-evaluate authorization now: the handshake-time view may be stale
 	// (kick or member removal in between). Failures are silent.
 	if sc.reject == 0 {
@@ -46,7 +58,7 @@ func (s *Server) confirm(sc *sess) bool {
 	if reject == 0 && s.locked && !s.inRunLocked(key) {
 		reject = proto.StatusLocked // locked after the handshake
 	}
-	if reject == 0 && approved && old == nil && len(*s.room.Load()) >= MaxUsers && !s.isHostKey(key) {
+	if reject == 0 && approved && old == nil && len(*s.room.Load()) >= s.capLocked() && !s.isHostKey(key) {
 		reject = proto.StatusFull
 	}
 	if reject == 0 && !approved && keepID == 0 && s.pending[key] == nil && len(s.pending) >= MaxWaiting {
@@ -87,7 +99,13 @@ func (s *Server) confirm(sc *sess) bool {
 
 // admitLocked moves sc into the room.
 func (s *Server) admitLocked(sc *sess) {
-	s.admittedRun[sc.key] = struct{}{}
+	if s.rel == nil || s.rel.keepsAdmissionLocked(sc.key) {
+		// In relay mode only "allow once" (a guest pass) and a person allowed a
+		// moment ago (the owner's registry may not hold them yet) are admitted "for
+		// this run"; a remembered member is admitted by the registry alone, so that
+		// removing them from it ends their right to be here.
+		s.admittedRun[sc.key] = struct{}{}
+	}
 	delete(s.revoked, sc.key) // an explicit admission lifts a failed removal
 	delete(s.departed, sc.key)
 	_, muted := s.mutedKeys[sc.key]
@@ -154,7 +172,7 @@ func (s *Server) leave(sc *sess, reason byte) {
 		if reason == proto.ByeRestart {
 			s.departed[sc.key] = time.Now()
 		} else {
-			delete(s.admittedRun, sc.key)
+			s.dropAdmissionLocked(sc.key)
 			delete(s.departed, sc.key)
 		}
 	}
@@ -212,7 +230,7 @@ func (s *Server) Allow(id uint32, remember bool) error {
 		return ErrNotFound
 	}
 	sc := pe.sess
-	if len(*s.room.Load()) >= MaxUsers {
+	if len(*s.room.Load()) >= s.capLocked() {
 		s.mu.Unlock()
 		return ErrRoomFull
 	}
@@ -236,7 +254,7 @@ func (s *Server) Allow(id uint32, remember bool) error {
 		}
 		return ErrNotFound
 	}
-	if len(*s.room.Load()) >= MaxUsers {
+	if len(*s.room.Load()) >= s.capLocked() {
 		s.mu.Unlock()
 		if added {
 			_, _ = s.members.Remove(sc.key)
@@ -326,7 +344,7 @@ func (s *Server) Kick(userID uint8) error {
 	}
 	key := target.key
 	s.banned[key] = struct{}{} // ban first: every later check sees it
-	delete(s.admittedRun, key)
+	s.dropAdmissionLocked(key)
 	list := s.disconnectKeyLocked(key)
 	s.mu.Unlock()
 	_, err := s.members.Remove(key) // disk I/O outside the lock

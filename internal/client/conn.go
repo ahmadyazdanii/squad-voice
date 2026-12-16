@@ -12,6 +12,7 @@ import (
 	"squadvoice/internal/invite"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/qos"
+	"squadvoice/internal/relaywire"
 	"squadvoice/internal/udpsock"
 )
 
@@ -338,6 +339,10 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		// The host restarts for an update and brings the room back: keep
 		// reconnecting for that long instead of giving up.
 		s.noteHostRestarting(pl)
+	default:
+		if f := s.cfg.OnControl; f != nil && relaywire.IsRelayMsg(pl[0]) {
+			f(pl)
+		}
 	}
 }
 

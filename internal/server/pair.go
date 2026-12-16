@@ -8,6 +8,11 @@ import "squadvoice/internal/proto"
 // adds the sender's user ID, which it takes from the session. It never parses
 // the opaque part and holds no key for it.
 const (
+	// maxWaitingPair and maxWaitingPairBytes bound the pairwise datagrams one
+	// waiting person may send through a relay before it is admitted.
+	maxWaitingPair      = 256
+	maxWaitingPairBytes = 128 << 10
+
 	// pairRate and pairBurst limit the pairwise messages of one session per
 	// second. A signed member list takes up to 4 datagrams and a join sends a
 	// handful of handshakes and keys to every member, so this is generous, and
@@ -57,6 +62,13 @@ func (r *reader) pair(sc *sess, pl []byte, now int64) {
 	s.mu.RUnlock()
 	if dst == nil || (st == stWaiting && !toHost) {
 		return
+	}
+	if st == stWaiting && s.rel != nil {
+		// A relay bounds what a person who is not admitted yet can make it carry
+		// (to the owner only): a few handshakes and a join request need far less.
+		if sc.waitPair.Add(1) > maxWaitingPair || sc.waitPairBytes.Add(uint32(len(opaque))) > maxWaitingPairBytes {
+			return
+		}
 	}
 	var buf [2 + proto.MaxPairOpaque]byte
 	s.sendPayload(dst, proto.AppendPairS2C(buf[:0], sc.uid, opaque))

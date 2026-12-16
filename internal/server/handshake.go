@@ -26,7 +26,7 @@ func (s *Server) writeTo(job *initJob, b []byte) {
 
 // approvedLocked reports whether key may join without the waiting room.
 func (s *Server) approvedLocked(key [32]byte) bool {
-	if subtle.ConstantTimeCompare(key[:], s.hostKey[:]) == 1 && s.hostKey != ([32]byte{}) {
+	if s.isHostKey(key) {
 		return true
 	}
 	if _, ok := s.admittedRun[key]; ok {
@@ -35,11 +35,15 @@ func (s *Server) approvedLocked(key [32]byte) bool {
 	if _, ok := s.revoked[key]; ok {
 		return false
 	}
+	if s.rel != nil {
+		return s.rel.registryAllowsLocked(key, s.ownerHereLocked())
+	}
 	return s.members.Has(key)
 }
 
 func (s *Server) isHostKey(key [32]byte) bool {
-	return s.hostKey != ([32]byte{}) && subtle.ConstantTimeCompare(key[:], s.hostKey[:]) == 1
+	hk := s.hostKeyV()
+	return hk != ([32]byte{}) && subtle.ConstantTimeCompare(key[:], hk[:]) == 1
 }
 
 // processInit runs on the handshake goroutine. Every failure is silent.
@@ -66,8 +70,8 @@ func (s *Server) processInit(job *initJob) {
 		return
 	}
 	approved := s.approvedLocked(key)
-	var psk [32]byte
-	reservedNow := false
+	var psk, claimTag [32]byte
+	reservedNow, claiming := false, false
 	switch pl.Mode {
 	case proto.ModeMember:
 		if !approved {
@@ -75,12 +79,33 @@ func (s *Server) processInit(job *initJob) {
 			return
 		}
 	case proto.ModeInvite:
+		// A relay needs its owner to approve anyone who comes with an invite.
+		if s.rel != nil && !s.ownerHereLocked() {
+			s.mu.Unlock()
+			return
+		}
 		secret, ok := s.invites.Peek(pl.InviteID)
 		if !ok {
 			s.mu.Unlock()
 			return
 		}
 		psk = secret
+	case proto.ModeClaim:
+		// Only a relay with a valid unused claim code answers, and only to a proof
+		// of that code.
+		if s.rel == nil {
+			s.mu.Unlock()
+			return
+		}
+		cpsk, tag, ok := s.rel.claimCheckLocked(pl.Claim, time.Now())
+		if !ok {
+			s.mu.Unlock()
+			return
+		}
+		psk, claimTag, claiming = cpsk, tag, true
+	default:
+		s.mu.Unlock()
+		return
 	}
 	// Timestamp check applies only to authorized Inits, which keeps the table
 	// bounded by the number of keys that hold a valid invite or membership.
@@ -92,15 +117,16 @@ func (s *Server) processInit(job *initJob) {
 	existing := s.byKey[key]
 	var reject byte
 	switch {
+	case claiming:
 	case s.isHostKey(key):
 	case s.locked && !s.inRunLocked(key):
 		reject = proto.StatusLocked
-	case existing == nil && len(*s.room.Load()) >= MaxUsers && approved:
+	case existing == nil && len(*s.room.Load()) >= s.capLocked() && approved:
 		reject = proto.StatusFull
 	case !approved && s.pending[key] == nil && len(s.pending) >= MaxWaiting:
 		reject = proto.StatusFull
 	}
-	if reject == 0 && !approved {
+	if reject == 0 && !approved && !claiming {
 		if _, err := s.invites.Reserve(pl.InviteID, key); err != nil {
 			s.mu.Unlock()
 			return
@@ -146,7 +172,7 @@ func (s *Server) processInit(job *initJob) {
 	sc := &sess{
 		id: sid, uid: uid, key: key, ps: ps, init: job.d, resp: resp,
 		mode: pl.Mode, inviteID: pl.InviteID, reserved: reservedNow, approved: approved,
-		reject: reject, created: now,
+		reject: reject, created: now, claimTag: claimTag,
 	}
 	sc.lastRecv.Store(now)
 	sc.loc.Store(&endpoint{addr: job.from, conn: job.conn})
@@ -166,6 +192,10 @@ func (s *Server) processInit(job *initJob) {
 	}
 	s.stampLocked(key, pl.TimestampMs, now)
 	s.mu.Unlock()
+	if s.rel != nil && s.rel.cfg.LogIPs {
+		// Only with --log-ips, and then only the source address: no key, no name.
+		s.log.Info("handshake accepted", "from", job.from.Addr().String())
+	}
 
 	s.writeTo(job, resp)
 }
@@ -176,8 +206,11 @@ func (s *Server) inRunLocked(key [32]byte) bool {
 	if s.isHostKey(key) {
 		return true
 	}
-	_, ok := s.admittedRun[key]
-	return ok
+	if _, ok := s.admittedRun[key]; ok {
+		return true
+	}
+	// In relay mode a remembered member is not a new person.
+	return s.rel != nil && s.rel.inRegistryLocked(key)
 }
 
 // unconfirmedLocked counts unconfirmed sessions of other keys: a key's own
