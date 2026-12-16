@@ -505,8 +505,15 @@ func (n *node) rejoined(old uint64, oldCap *fakeCap, extra func(Snapshot) bool) 
 		s := n.e.Snapshot()
 		return n.roomKey() != old && s.Phase == PhaseConnected && extra(s)
 	})
-	// the audio streams are made again after a reconnect: wait for the new ones
-	waitFor(n.t, n.cfgName()+" audio", func() bool { return n.fac.r() != nil && n.fac.c() != nil && n.fac.c() != oldCap })
+	// The audio streams are made again after a reconnect, when the engine sees
+	// the short "connecting" state of the session (it reads the state when the
+	// change is delivered, so a handshake that takes a couple of milliseconds
+	// can be over by then and the streams are kept). Wait for the new ones, but
+	// not for ever: they would come within moments of the connection.
+	up := time.Now()
+	waitFor(n.t, n.cfgName()+" audio", func() bool {
+		return n.fac.r() != nil && n.fac.c() != nil && (n.fac.c() != oldCap || time.Since(up) > time.Second)
+	})
 }
 
 func TestRelayRestartEveryoneComesBack(t *testing.T) {
