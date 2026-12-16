@@ -220,6 +220,20 @@ func (m *member) setModeLocked(to relayMode, now time.Time) {
 		// who they are from the documents now, so that the room shown does not
 		// lose anybody in between (a viewer of a share would close).
 		m.reverifyLocked(now)
+		// Whoever is not verified after that loses its keys and its place as a
+		// watcher at once: what it was given in the owner's room does not carry
+		// over (2.15.5). The owner's own channel is no peer of the away room, and
+		// somebody whose channel is still being set up and whom the registry will
+		// verify keeps what it has, so that it costs no gap.
+		for uid, p := range m.peers {
+			if p.ap.verified || m.ownerChannelLocked(p) {
+				continue
+			}
+			if _, have := p.channelKey(); !have && m.registryAllowsLocked(p.peerKey()) {
+				continue
+			}
+			m.forgetPeerKeysLocked(uid)
+		}
 		// Somebody the owner's last list held who is not verified now (its switch
 		// is off, no pass of it is here) may read only until this moment: the new
 		// key seals at once. A person who is verified, or a guest whose pass is
@@ -372,7 +386,7 @@ func (m *member) krAdd(sender uint8, k e2e.SenderKey) error {
 // installRoomLocked makes k the room key: it seals at once, or (hold > 0 and a
 // key is sealing) after the hold, announced to the peers in the meantime.
 func (m *member) installRoomLocked(k e2e.SenderKey, hold time.Duration, now time.Time) {
-	ns := newSealState(k)
+	ns := m.newSealLocked(k)
 	r := &m.rl
 	if hold <= 0 || m.room_.Load() == nil {
 		if r.next != nil {
@@ -470,6 +484,7 @@ func (m *member) awayPumpLocked(now time.Time) {
 		}
 	}
 	cur := m.sendSetLocked(want)
+	m.renewForLostLocked(cur, now)
 	if !sameSendSet(cur, r.sendSet) && !r.rekeyReq {
 		r.rekeyReq, r.rekeyAt = true, now.Add(awayDebounce)
 	}
@@ -543,6 +558,9 @@ func (m *member) awayRekeyLocked(cur []sendEnt, now time.Time) {
 
 // dropAwayPeerLocked forgets a user who left the forwarder's roster.
 func (m *member) dropAwayPeerLocked(uid uint8, p *peer, now time.Time) {
+	if dev, ok := p.deviceKey(); ok {
+		m.markLostLocked(dev) // if it comes back, it gets keys made after it left
+	}
 	if p.ap.verified && p.ap.pass != nil && p.ap.viaPass {
 		m.rl.gone[p.ap.pass.ID] = now
 	}
@@ -577,6 +595,18 @@ func (p *peer) channelKey() ([32]byte, bool) {
 		return [32]byte{}, false
 	}
 	return p.ch.ch.RemoteStatic()
+}
+
+// ownerChannelLocked reports whether p's established channel proved the pinned
+// owner's device key. That, and nothing else, makes a channel the owner's: the
+// user ID the forwarder calls the owner (m.hostUID) is a routing hint and can be
+// anybody's. Everything the owner alone may do or be told goes through here.
+func (m *member) ownerChannelLocked(p *peer) bool {
+	if p == nil || m.host.X25519 == ([32]byte{}) {
+		return false
+	}
+	k, ok := p.channelKey()
+	return ok && k == m.host.X25519
 }
 
 // channelKeyOrZero is channelKey that accepts a nil peer.
@@ -676,6 +706,9 @@ func (m *member) onIntroLocked(from uint8, key [32]byte, now time.Time) {
 	}
 	if (p.ap.hinted && p.ap.hint != key) || (!p.ap.hinted && p.id.X25519 != ([32]byte{}) && p.id.X25519 != key) {
 		// The user ID changed hands: nothing of the old occupant is kept.
+		if dev, ok := p.deviceKey(); ok {
+			m.markLostLocked(dev) // a forwarder can hand the user ID back to it
+		}
 		m.forgetPeerKeysLocked(from)
 		old := p.ap.verified
 		p.ch, p.next, p.init = nil, nil, nil

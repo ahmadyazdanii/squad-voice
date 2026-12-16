@@ -1,0 +1,184 @@
+package client
+
+import (
+	"time"
+
+	"squadvoice/internal/e2e"
+)
+
+// Keys are never given again over a new channel (docs/02 2.12.3, 2.15.5).
+//
+// A packet that a forwarder recorded opens again if a receiver, whose replay
+// window was reset, is handed the very key the packet was sealed with: a
+// receiver that restarted, lost its link, or only lost its state because a
+// forwarder made it look so (an unauthenticated "hello" is enough). So a member
+// that sees a new channel to a device, which means the device lost what it held,
+// never gives that device a key it made before: it makes a new one. The number
+// "before" is the generation of the newest key made so far (sealState.gen), kept
+// per device key, which survives the peer entry and the user ID.
+
+const (
+	// renewGap is the least time between two room keys that are made because the
+	// new channels of one device require it. Changes of the send set (somebody
+	// added, gone, not verified any more) are not limited by it.
+	renewGap = time.Second
+	// bumpGap is the least time between two member lists that the new channels of
+	// one listed member cause at the host. The first is immediate.
+	bumpGap = 2 * time.Second
+	// maxMarks bounds the per-device records. When it is full, every device is
+	// treated as having lost its state (nothing is forgotten, keys are made anew).
+	maxMarks = 256
+)
+
+// bumpMark is a listed member's new channels at the host.
+type bumpMark struct {
+	uid  uint8
+	wait bool      // a new channel opened since the last list
+	last time.Time // when a list last answered one
+}
+
+// newSealLocked makes the seal state of a new key and numbers it.
+func (m *member) newSealLocked(k e2e.SenderKey) *sealState {
+	ns := newSealState(k)
+	m.keyGen++
+	ns.gen = m.keyGen
+	return ns
+}
+
+// deviceKey returns the device key behind the peer: what its channel proved, else
+// what verified it or what the member list says.
+func (p *peer) deviceKey() ([32]byte, bool) {
+	if k, ok := p.channelKey(); ok {
+		return k, true
+	}
+	if p.ap.verified && p.ap.vid.X25519 != ([32]byte{}) {
+		return p.ap.vid.X25519, true
+	}
+	if p.id.X25519 != ([32]byte{}) {
+		return p.id.X25519, true
+	}
+	return [32]byte{}, false
+}
+
+// floorOf returns the generation up to which keys must not be given to dev.
+func (m *member) floorOf(dev [32]byte) uint64 {
+	return max(m.floorAll, m.floors[dev])
+}
+
+// markLostLocked records that dev may have lost the keys it was given: every key
+// made so far stays away from it.
+func (m *member) markLostLocked(dev [32]byte) {
+	if _, ok := m.floors[dev]; !ok && len(m.floors) >= maxMarks {
+		m.floorAll = m.keyGen
+		clear(m.floors)
+		clear(m.forced)
+		return
+	}
+	m.floors[dev] = m.keyGen
+}
+
+// mayGiveLocked reports whether ss may be given to p: it was made after the last
+// time the device behind p lost its state.
+func (m *member) mayGiveLocked(p *peer, ss *sealState) bool {
+	dev, ok := p.deviceKey()
+	return ok && ss.gen > m.floorOf(dev)
+}
+
+// channelReplacedLocked runs when p's channel was replaced by a new one that a
+// message opened: the peer lost its state. What it held of ours is gone, so no
+// key we made so far goes to it again, and the share key it was a watcher of is
+// replaced.
+func (m *member) channelReplacedLocked(p *peer) {
+	dev, ok := p.channelKey()
+	if !ok {
+		return
+	}
+	m.markLostLocked(dev)
+	if m.watchers[p.uid] != nil {
+		delete(m.watchers, p.uid)
+		m.rotateWant = true
+	}
+}
+
+// renewForLostLocked asks for a new room key (with the normal hold) when a
+// device of the send set may not be given the key this member has. One device
+// causes it at most once per renewGap, and all that are due at once share one
+// key; until then the device simply gets no key.
+func (m *member) renewForLostLocked(cur []sendEnt, now time.Time) {
+	r := &m.rl
+	rs := m.keyForPeersLocked()
+	if rs == nil || r.rekeyReq {
+		return // a key is being made anyway
+	}
+	for _, e := range cur {
+		if rs.gen > m.floorOf(e.x) || now.Sub(m.forced[e.x]) < renewGap {
+			continue
+		}
+		if len(m.forced) >= maxMarks {
+			clear(m.forced)
+		}
+		m.forced[e.x] = now
+		r.rekeyReq, r.rekeyAt = true, now
+	}
+}
+
+// ---- the host: new channels of listed members --------------------------------
+
+// hostNewChannelLocked runs at the host when a listed member opened a new channel
+// (dev is the device key the channel proved). The member may have restarted, and
+// then its keyring is empty: it must not be handed the list of the epoch it had
+// before, because the keys of that epoch that the others still hold would be
+// given to it again. It waits for a new list.
+func (m *member) hostNewChannelLocked(p *peer, dev [32]byte) {
+	if !m.isHost || m.roster == nil {
+		return
+	}
+	mb := memberByUID(m.roster, p.uid)
+	if mb == nil || mb.Identity.X25519 != dev {
+		return
+	}
+	p.holdList = true
+	mk := m.bumps[dev]
+	if mk == nil {
+		mk = &bumpMark{}
+		m.bumps[dev] = mk
+	}
+	mk.uid, mk.wait = p.uid, true
+}
+
+// bumpDueLocked reports whether a new list is due because of a listed member's
+// new channel: the first of a member at once, then one per bumpGap. Several
+// members that wait together share one list.
+func (m *member) bumpDueLocked(now time.Time) bool {
+	for _, mk := range m.bumps {
+		if mk.wait && (mk.last.IsZero() || now.Sub(mk.last) >= bumpGap) {
+			return true
+		}
+	}
+	return false
+}
+
+// listSignedLocked runs after a new list was signed (for any reason): every wait
+// is answered, nobody holds the old list back any more, and the records of
+// devices that are not listed are dropped.
+func (m *member) listSignedLocked(now time.Time, list []e2e.Member) {
+	for dev, mk := range m.bumps {
+		listed := false
+		for _, mb := range list {
+			if mb.Identity.X25519 == dev {
+				listed = true
+				break
+			}
+		}
+		switch {
+		case !listed:
+			delete(m.bumps, dev)
+		case mk.wait:
+			mk.wait, mk.last = false, now
+			m.log.Info("new member list for a listed member's new channel", "uid", mk.uid)
+		}
+	}
+	for _, p := range m.peers {
+		p.holdList = false
+	}
+}

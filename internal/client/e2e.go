@@ -103,11 +103,17 @@ type member struct {
 	fwd      []uint8 // user IDs the forwarder admitted, from its last roster
 	fwdKnown bool
 	signed   []byte // the last signed roster, for repeats
-	// bump asks for a new epoch although the members are the same: a member
-	// of the list opened a new channel to the host, so its program may have
-	// restarted, and a restarted member has new sender keys. Every member then
-	// rekeys, and no key is ever used twice for one epoch.
-	bump bool
+	// bumps asks for a new epoch although the members are the same: a listed
+	// member opened a new channel to the host, so its program may have restarted
+	// and its keyring is empty. Every member then rekeys, so a key that member
+	// was given before is never given again (see renewal.go).
+	bumps map[[32]byte]*bumpMark
+
+	// What this member must not give a device again (see renewal.go).
+	keyGen   uint64
+	floors   map[[32]byte]uint64
+	floorAll uint64
+	forced   map[[32]byte]time.Time
 }
 
 // sealState is a key this member seals with: the sealer (which owns the packet
@@ -119,6 +125,10 @@ type sealState struct {
 	// info identifies the key for E2EStats. It is made here once, because the
 	// secret may be wiped (with no lock a reader could take) at any time later.
 	info KeyInfo
+	// gen numbers the keys this member made, in the order it made them (room
+	// and share keys alike). A device that lost its state must only be given keys
+	// with a higher gen than the last one it could have held (renewal.go).
+	gen uint64
 }
 
 func newSealState(k e2e.SenderKey) *sealState {
@@ -155,6 +165,10 @@ type peer struct {
 	// so it knows this member. A member asks to join until then, also when it
 	// believes it is in the list: the host may have restarted.
 	acked bool
+	// holdList: the host does not send this listed member the list it holds, which
+	// is of the epoch the member had before it opened a new channel: it waits for
+	// the list that the new channel brings about (renewal.go).
+	holdList bool
 
 	hello, join, roster, key, share sched
 	helloReq                        sched // a learning member asks the host for its HostHello
@@ -219,7 +233,8 @@ func newMember(s *Session, x proto.Keypair, sign ed25519.PrivateKey, room e2e.Ro
 		kr:     e2e.NewKeyring(nil),
 		peers:  map[uint8]*peer{}, pend: map[pendKey]pendingKey{}, joins: map[uint8]*joinEntry{},
 		watching: map[uint8]*watchOut{}, stops: map[uint8]*stopOut{}, watchers: map[uint8]*watcherIn{},
-		kick: make(chan struct{}, 1),
+		kick:  make(chan struct{}, 1),
+		bumps: map[[32]byte]*bumpMark{}, floors: map[[32]byte]uint64{}, forced: map[[32]byte]time.Time{},
 	}
 	m.initRelay(s, isHost)
 	if len(host.Ed25519) == 0 {
@@ -454,7 +469,7 @@ func (m *member) applyRosterLocked(r *e2e.Roster) {
 		// Away (or waiting) to hosted. Whoever the owner's list does not hold is
 		// not in the room any more: their keys and channels go.
 		for uid, p := range m.peers {
-			if mb := memberByUID(r, uid); uid != m.hostUID && (mb == nil || !mb.Identity.Equal(p.ap.vid) && p.ap.verified) {
+			if mb := memberByUID(r, uid); !m.ownerChannelLocked(p) && (mb == nil || !mb.Identity.Equal(p.ap.vid) && p.ap.verified) {
 				m.dropAwayPeerLocked(uid, p, now)
 			}
 		}
@@ -592,7 +607,7 @@ func (m *member) rotateShareLocked(epoch uint32, now time.Time) {
 	if err != nil {
 		return
 	}
-	if old := m.share_.Swap(newSealState(k)); old != nil {
+	if old := m.share_.Swap(m.newSealLocked(k)); old != nil {
 		old.wipe()
 	}
 	m.lastRot, m.rotateWant = now, false
@@ -685,7 +700,11 @@ func (m *member) pumpWatchLocked(p *peer, now time.Time) {
 	}
 	if m.watchers[p.uid] != nil {
 		if ss := m.share_.Load(); ss != nil && p.share.due(now) {
-			if msg, err := e2e.MarshalShareKey(uint8(m.selfUID.Load()), ss.key); err == nil && m.sendPlainLocked(p, msg, now) {
+			if !m.mayGiveLocked(p, ss) {
+				// This watcher lost its state since the key was made: it gets a new
+				// key, not this one (renewal.go).
+				m.rotateWant = true
+			} else if msg, err := e2e.MarshalShareKey(uint8(m.selfUID.Load()), ss.key); err == nil && m.sendPlainLocked(p, msg, now) {
 				p.share.sent(now)
 			}
 		}
@@ -772,6 +791,24 @@ func (m *member) names() map[uint8]string {
 	out := make(map[uint8]string, len(m.roster.Members))
 	for _, mb := range m.roster.Members {
 		out[mb.UserID] = mb.Name
+	}
+	return out
+}
+
+// ownerUIDs returns the user IDs the held member list marks as the owner (the
+// host entry, which must carry the pinned owner's identity). Without the owner's
+// list (away or waiting) nobody is shown as the owner.
+func (m *member) ownerUIDs() map[uint8]bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.roster == nil || (m.awayMember() && m.rl.mode != modeHosted) {
+		return nil
+	}
+	out := map[uint8]bool{}
+	for _, mb := range m.roster.Members {
+		if mb.Flags&1 != 0 && mb.Identity.Equal(m.host) {
+			out[mb.UserID] = true
+		}
 	}
 	return out
 }
@@ -933,13 +970,13 @@ func (m *member) pumpPeerLocked(p *peer, now time.Time) {
 	if m.learn {
 		// Only the host's device key is pinned: ask it who it is, on this
 		// bootstrap channel, and do nothing else until it answered.
-		if !m.isHost && p.uid == m.hostUID && p.helloReq.due(now) && m.sendPlainLocked(p, e2e.MarshalHelloRequest(), now) {
+		if !m.isHost && p.uid == m.hostUID && m.ownerChannelLocked(p) && p.helloReq.due(now) && m.sendPlainLocked(p, e2e.MarshalHelloRequest(), now) {
 			p.helloReq.sent(now)
 		}
 		return
 	}
 	// A guest asks to join until the host's list has it.
-	if !m.isHost && p.uid == m.hostUID && !p.acked && p.join.due(now) && m.joinReq != nil {
+	if !m.isHost && p.uid == m.hostUID && m.ownerChannelLocked(p) && !p.acked && p.join.due(now) && m.joinReq != nil {
 		if m.sendPlainLocked(p, m.joinReq, now) {
 			p.join.sent(now)
 		}
@@ -962,7 +999,7 @@ func (m *member) pumpPeerLocked(p *peer, now time.Time) {
 		}
 		return
 	}
-	if m.isHost && m.signed != nil && p.roster.due(now) {
+	if m.isHost && m.signed != nil && !p.holdList && p.roster.due(now) {
 		if msg, err := e2e.MarshalRosterUpdate(m.signed); err == nil && m.sendPlainLocked(p, msg, now) {
 			p.roster.sent(now)
 		}
@@ -986,7 +1023,7 @@ func (m *member) pumpAwayPeerLocked(p *peer, now time.Time) {
 		return
 	}
 	if inSendSet(m.rl.sendSet, p.uid) && p.key.due(now) {
-		if rs := m.keyForPeersLocked(); rs != nil {
+		if rs := m.keyForPeersLocked(); rs != nil && m.mayGiveLocked(p, rs) {
 			if msg, err := e2e.MarshalSenderKey(uint8(m.selfUID.Load()), rs.key); err == nil && m.sendPlainLocked(p, msg, now) {
 				p.key.sent(now)
 			}
@@ -1065,12 +1102,16 @@ func (m *member) onPairLocked(from uint8, op []byte, now time.Time) (changed boo
 		hadChannel := p.ch != nil
 		p.ch, p.init, p.restart, p.acked = p.init, nil, false, false
 		p.ap.heard = true // it answered, so it knows our key
-		if hadChannel && m.awayMember() && m.rl.mode == modeAway && from != m.hostUID {
-			// We opened the channel again because the peer lost its end: every key
-			// it made went with it (docs/02 2.15.3).
-			m.forgetPeerKeysLocked(from)
-			p.ap.docHave.reset()
-			p.ap.passOut.reset()
+		if hadChannel {
+			// We opened the channel again because the peer lost its end: no key we
+			// made so far goes to it again (renewal.go).
+			m.channelReplacedLocked(p)
+			if m.awayMember() && m.rl.mode == modeAway && from != m.hostUID {
+				// Every key it made went with it (docs/02 2.15.3).
+				m.forgetPeerKeysLocked(from)
+				p.ap.docHave.reset()
+				p.ap.passOut.reset()
+			}
 		}
 		p.seen = now
 		p.join.reset()
@@ -1200,10 +1241,8 @@ func (m *member) onHS1Locked(from uint8, msg []byte, now time.Time) bool {
 	l.hs1 = append([]byte(nil), msg...)
 	l.hs2 = framePair(kindHS2, reply)
 	if p.ch == nil {
-		p.ch = l // nothing to protect: use it at once
-		if m.isHost && m.roster != nil && memberByUID(m.roster, from) != nil {
-			m.bump = true // a listed member with no channel: see bump
-		}
+		p.ch = l                      // nothing to protect: use it at once
+		m.hostNewChannelLocked(p, rs) // a listed member with no channel: see renewal.go
 	} else {
 		p.next = l // used once a message opens on it
 	}
@@ -1251,15 +1290,17 @@ func (m *member) onDataLocked(p *peer, b []byte, now time.Time) bool {
 	if via == p.next {
 		// The message opened on the new channel: the peer completed it.
 		p.ch, p.next = via, nil
+		// Another handshake over a live channel: the peer lost its state. No key we
+		// made so far goes to it again (renewal.go).
+		m.channelReplacedLocked(p)
 		if m.awayMember() && m.rl.mode == modeAway && p.uid != m.hostUID {
-			// Another handshake over a live channel: the peer lost its state, so
-			// every key it made is gone with it (docs/02 2.15.3).
+			// Every key it made went with it (docs/02 2.15.3).
 			m.forgetPeerKeysLocked(p.uid)
 			p.ap.docHave.reset()
 			p.ap.passOut.reset()
 		}
-		if m.isHost && m.roster != nil && memberByUID(m.roster, p.uid) != nil {
-			m.bump = true
+		if dev, ok := p.channelKey(); ok {
+			m.hostNewChannelLocked(p, dev)
 		}
 		p.join.reset()
 		p.key.reset()
@@ -1294,7 +1335,12 @@ func (m *member) onPlainLocked(p *peer, pt []byte, now time.Time) bool {
 		m.dirty = true
 		m.wake()
 	case e2e.MsgRosterUpdate:
-		if m.isHost || p.uid != m.hostUID {
+		// The owner's authority comes from the channel: a list counts only when it
+		// arrived on a channel that proved the pinned owner's device key. The
+		// forwarder's Status (which user ID is the owner) is a routing hint it can
+		// lie about, and a list stays validly signed for ever, so any member could
+		// otherwise hand over an old one on its own channel.
+		if m.isHost || !m.ownerChannelLocked(p) {
 			return false
 		}
 		signed, err := e2e.DecodeRosterUpdate(pt)
@@ -1578,7 +1624,7 @@ func (m *member) reconcileLocked(now time.Time) {
 	if !hostDone {
 		hostEntry()
 	}
-	if m.roster != nil && sameMembers(want, m.roster.Members) && !m.bump {
+	if m.roster != nil && sameMembers(want, m.roster.Members) && !m.bumpDueLocked(now) {
 		return
 	}
 	epoch, err := m.hostCf.Epochs.Next()
@@ -1597,7 +1643,8 @@ func (m *member) reconcileLocked(now time.Time) {
 		m.log.Warn("own member list not accepted", "err", err)
 		return
 	}
-	m.signed, m.bump = signed, false
+	m.signed = signed
+	m.listSignedLocked(now, want)
 	m.applyRosterLocked(acc)
 	m.dirty = true
 }
