@@ -171,16 +171,27 @@ func failReason(err error) string {
 func (s *Server) runPortMap(ctx context.Context) {
 	port := s.addr4.Port()
 	cfg := s.cfg.NAT.Map
-	s.srcMu.Lock()
-	s.publish(func(st *NetworkStatus) {
-		st.PortMap, st.PortMapMethod, st.PortMapError, st.PortMapWarn, st.PortMapAddr = PortMapSearching, "", "", false, netip.AddrPort{}
+	// locked runs f unless the permission was taken back. SetPortMapping cancels
+	// ctx before it takes srcMu to publish "off", so a late report of this
+	// goroutine can never replace that.
+	locked := func(f func()) {
+		s.srcMu.Lock()
+		defer s.srcMu.Unlock()
+		if ctx.Err() == nil {
+			f()
+		}
+	}
+	locked(func() {
+		s.publish(func(st *NetworkStatus) {
+			st.PortMap, st.PortMapMethod, st.PortMapError, st.PortMapWarn, st.PortMapAddr = PortMapSearching, "", "", false, netip.AddrPort{}
+		})
 	})
-	s.srcMu.Unlock()
 	nat.CleanStale(ctx, cfg)
 	retry := s.cfg.NAT.RetryAfterLost
 	if retry <= 0 {
 		retry = pmRetry
 	}
+	var known netip.Addr // the router's address we reported last
 	for first := true; ctx.Err() == nil; first = false {
 		m, err := nat.MapUDP(ctx, port, cfg)
 		if ctx.Err() != nil {
@@ -192,9 +203,9 @@ func (s *Server) runPortMap(ctx context.Context) {
 		if err != nil {
 			s.log.Info("port mapping failed", "reason", failReason(err))
 			if first {
-				s.srcMu.Lock()
-				s.publish(func(st *NetworkStatus) { st.PortMap, st.PortMapError = PortMapFailed, failReason(err) })
-				s.srcMu.Unlock()
+				locked(func() {
+					s.publish(func(st *NetworkStatus) { st.PortMap, st.PortMapError = PortMapFailed, failReason(err) })
+				})
 				return
 			}
 			select {
@@ -207,8 +218,6 @@ func (s *Server) runPortMap(ctx context.Context) {
 		s.log.Info("port mapped", "method", string(m.Method()))
 		report := func() {
 			ext := m.External()
-			s.srcMu.Lock()
-			defer s.srcMu.Unlock()
 			if m.Lost() {
 				s.src.mapped = nil
 				s.publish(func(st *NetworkStatus) {
@@ -216,20 +225,30 @@ func (s *Server) runPortMap(ctx context.Context) {
 				})
 				return
 			}
+			if known.IsValid() && known != ext.Addr() && !s.cfg.NAT.DisableSTUN {
+				// The home address changed, so what STUN saw is out of date too.
+				s.src.stun = nil
+				s.netMu.Lock()
+				s.netSt.STUNAddr = netip.AddrPort{}
+				s.netMu.Unlock()
+				s.wg.Add(1) // we are in the group ourselves, so it is not done yet
+				go func() { defer s.wg.Done(); s.querySTUN(s.natCtx) }()
+			}
+			known = ext.Addr()
 			s.src.mapped = []netip.AddrPort{ext}
 			s.publish(func(st *NetworkStatus) {
 				st.PortMap, st.PortMapMethod, st.PortMapError, st.PortMapWarn, st.PortMapAddr =
 					PortMapMapped, m.Method(), "", m.Warning(), ext
 			})
 		}
-		report()
+		locked(report)
 		for lost := false; !lost; {
 			select {
 			case <-ctx.Done():
 				m.Close()
 				return
 			case <-m.Changed():
-				report()
+				locked(report)
 				lost = m.Lost()
 			}
 		}
@@ -254,7 +273,11 @@ func (s *Server) discover(ctx context.Context) {
 	s.src.lan, s.src.vpn, s.src.v6 = nat.Local(nat.SystemInterfaces(), port)
 	s.publish(nil)
 	s.srcMu.Unlock()
+	s.querySTUN(ctx)
+}
 
+// querySTUN asks a STUN server which address the internet sees.
+func (s *Server) querySTUN(ctx context.Context) {
 	if !s.cfg.NAT.DisableSTUN {
 		servers := s.cfg.NAT.STUNServers
 		if len(servers) == 0 {

@@ -223,7 +223,11 @@ func (u *upnpMapping) renew(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	u.permanent = p
+	u.permanent, u.rec.Permanent = p, p
+	// The provider may have given the router another address since.
+	if ip, err := externalAddr(ctx, u.tm, u.c); err == nil {
+		u.extIP = ip
+	}
 	return u.tm.Lease, nil
 }
 
@@ -242,19 +246,28 @@ func (u *upnpMapping) remove(ctx context.Context) error {
 	return err
 }
 
+// externalAddr asks the router for its address on the internet side.
+func externalAddr(ctx context.Context, tm Timing, c IGD) (netip.Addr, error) {
+	octx, cancel := context.WithTimeout(ctx, tm.OpTimeout)
+	defer cancel()
+	s, err := c.GetExternalIPAddressCtx(octx)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("external address: %w", err)
+	}
+	ip, err := netip.ParseAddr(s)
+	if err != nil || ip.IsUnspecified() {
+		return netip.Addr{}, errors.New("gateway reported no external address")
+	}
+	return ip.Unmap(), nil
+}
+
 // tryUPnP maps internalPort on one gateway. It never overwrites a mapping of
 // another device: a taken external port makes it try the next one.
 func tryUPnP(ctx context.Context, cfg MapConfig, c IGDClient, internalPort uint16) (active, time.Duration, error) {
 	tm := cfg.Timing
-	octx, cancel := context.WithTimeout(ctx, tm.OpTimeout)
-	ip, err := c.GetExternalIPAddressCtx(octx)
-	cancel()
+	ext, err := externalAddr(ctx, tm, c)
 	if err != nil {
-		return nil, 0, fmt.Errorf("external address: %w", err)
-	}
-	ext, err := netip.ParseAddr(ip)
-	if err != nil || ext.IsUnspecified() {
-		return nil, 0, errors.New("gateway reported no external address")
+		return nil, 0, err
 	}
 	var lastErr error
 	for i := 0; i < 4; i++ {
@@ -271,9 +284,12 @@ func tryUPnP(ctx context.Context, cfg MapConfig, c IGDClient, internalPort uint1
 		_ = cfg.store().Put(rec)
 		permanent, err := addMapping(ctx, tm, c, uint16(port), internalPort, cfg.Description)
 		if err != nil {
-			var f *soap.SOAPFaultError
-			if errors.As(err, &f) || ctx.Err() == nil {
-				cfg.store().Remove(rec) // refused (or silent): nothing known to be open
+			if upnpCode(err) != 0 {
+				cfg.store().Remove(rec) // the router said no: nothing is open
+			} else if permanent {
+				// No answer: it may be open all the same, so the record stays.
+				rec.Permanent = true
+				_ = cfg.store().Put(rec)
 			}
 			lastErr = err
 			if upnpCode(err) == upnpConflict {
@@ -286,7 +302,7 @@ func tryUPnP(ctx context.Context, cfg MapConfig, c IGDClient, internalPort uint1
 			_ = cfg.store().Put(rec)
 		}
 		return &upnpMapping{c: c, tm: tm, desc: cfg.Description, internal: internalPort, ext: uint16(port),
-			extIP: ext.Unmap(), permanent: permanent, rec: rec}, tm.Lease, nil
+			extIP: ext, permanent: permanent, rec: rec}, tm.Lease, nil
 	}
 	if lastErr == nil {
 		lastErr = ErrNoGateway
@@ -307,8 +323,9 @@ func cleanStaleUPnP(ctx context.Context, cfg MapConfig, c IGDClient, e Entry) bo
 		err := c.DeletePortMappingCtx(octx, "", e.ExternalPort, "UDP")
 		return err == nil || upnpCode(err) == upnpNoSuchEntry
 	case ownerUnknown:
-		// Cannot be checked, so it is not deleted blindly. It ends with its lease.
-		return true
+		// Cannot be checked, so it is not deleted blindly. It ends with its
+		// lease; a permanent one does not, so that record is kept for a later try.
+		return !e.Permanent
 	}
 	return true
 }

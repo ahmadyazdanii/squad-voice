@@ -44,8 +44,10 @@ const maxEntries = 32
 // keeps nothing.
 type store struct {
 	path string
-	mu   sync.Mutex
 }
+
+// storeMu guards the file: the server and the engine open it independently.
+var storeMu sync.Mutex
 
 func newStore(path string) *store {
 	if path == "" {
@@ -95,8 +97,8 @@ func (s *store) Put(e Entry) error {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	storeMu.Lock()
+	defer storeMu.Unlock()
 	if e.At == 0 {
 		e.At = time.Now().Unix()
 	}
@@ -115,8 +117,8 @@ func (s *store) Remove(e Entry) {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	storeMu.Lock()
+	defer storeMu.Unlock()
 	es := s.load()
 	out := es[:0:0]
 	for _, o := range es {
@@ -134,8 +136,8 @@ func (s *store) All() []Entry {
 	if s == nil {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	storeMu.Lock()
+	defer storeMu.Unlock()
 	es := s.load()
 	cut := time.Now().Add(-maxEntryAge).Unix()
 	out := es[:0:0]

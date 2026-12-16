@@ -335,3 +335,25 @@ func waitFor(t *testing.T, what string, f func() bool) {
 	}
 	t.Fatal("timed out waiting for", what)
 }
+
+// Taking the permission back wins over whatever the search reports at the same
+// moment: the status must not go back to searching or mapped.
+func TestPortMappingOffIsNotOverwrittenByALateReport(t *testing.T) {
+	r := newPMRig(t)
+	r.cfg.Gateway = func() (nat.Gateway, error) { return nat.Gateway{}, nat.ErrNoDefaultGateway }
+	srv := r.start(t, PermOff)
+	for i := range 300 {
+		srv.SetPortMapping(PermOn)
+		if i%3 != 0 {
+			time.Sleep(time.Duration(i%30) * 50 * time.Microsecond)
+		}
+		srv.SetPortMapping(PermOff)
+		srv.pmMu.Lock()
+		done := srv.pmDone
+		srv.pmMu.Unlock()
+		<-done // the search has ended and said all it had to say
+		if st := srv.Status(); st.PortMap != PortMapOff || st.PortMapAddr.IsValid() {
+			t.Fatalf("round %d: off, but the status is %v (address kept: %v)", i, st.PortMap, st.PortMapAddr.IsValid())
+		}
+	}
+}

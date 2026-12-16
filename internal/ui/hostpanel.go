@@ -91,7 +91,11 @@ func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
 	items = append(items, a.section("Invite friends", func(gtx C) D {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx C) D {
-				return a.sub(gtx, "The invite is copied to your clipboard and never shown here, because it contains your IP address. Send it privately.")
+				whose := "your"
+				if h.Mode == engine.HostRelay {
+					whose = "the relay's"
+				}
+				return a.sub(gtx, "The invite is copied to your clipboard and never shown here, because it contains "+whose+" IP address. Send it privately.")
 			}),
 			layout.Rigid(sp(10).Layout),
 			layout.Rigid(func(gtx C) D {

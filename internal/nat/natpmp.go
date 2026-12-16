@@ -130,6 +130,12 @@ func (p *pmpMapping) renew(ctx context.Context) (time.Duration, error) {
 		return 0, errors.New("natpmp: gateway gave no lifetime")
 	}
 	p.ext, p.desc.ExternalPort = a.External, a.External
+	// The provider may have given the router another address since.
+	if raw, err := pmpExchange(ctx, p.gw, p.tm, buildPMPAddr(), 0, pmpOpAddr); err == nil {
+		if ip, _, err := parsePMPAddr(raw); err == nil && !ip.IsUnspecified() {
+			p.extIP = ip
+		}
+	}
 	return time.Duration(a.Lifetime) * time.Second, nil
 }
 

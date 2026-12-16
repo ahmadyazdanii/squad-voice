@@ -163,6 +163,7 @@ type Server struct {
 	wg        sync.WaitGroup
 	stopOnce  sync.Once
 	stopped   atomic.Bool
+	natCtx    context.Context // ends with the server: address discovery
 	natCancel context.CancelFunc
 
 	mu          sync.RWMutex
@@ -335,7 +336,7 @@ func Start(cfg Config) (*Server, error) {
 	go func() { defer s.wg.Done(); s.videoLoop() }()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	s.natCancel = cancel
+	s.natCtx, s.natCancel = ctx, cancel
 	s.wg.Add(1)
 	go func() { defer s.wg.Done(); s.discover(ctx) }()
 	s.SetPortMapping(cfg.NAT.PortMapping)

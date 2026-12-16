@@ -425,6 +425,9 @@ func (a *App) layoutPortAsk(gtx C, snap engine.Snapshot, s config.Settings) D {
 
 func (a *App) openAddRelay() {
 	a.setErr("")
+	a.mu.Lock()
+	a.rl.add.done = false // of a claim whose page was closed before it ended
+	a.mu.Unlock()
 	a.rl.add.open = true
 }
 

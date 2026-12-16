@@ -222,6 +222,7 @@ func (m *Mapping) renewLoop(ctx context.Context, lease time.Duration) {
 			return
 		}
 		octx, cancel := context.WithTimeout(ctx, tm.DiscoverTimeout)
+		before := m.a.entry()
 		l, err := m.a.renew(octx)
 		cancel()
 		if ctx.Err() != nil {
@@ -231,6 +232,11 @@ func (m *Mapping) renewLoop(ctx context.Context, lease time.Duration) {
 			expiry = time.Now().Add(l)
 			next = tm.RenewAfter(l)
 			attempt = 0
+			// The record follows the port, and its age counts from now.
+			if after := m.a.entry(); !after.same(before) {
+				m.cfg.store().Remove(before)
+			}
+			_ = m.cfg.store().Put(m.a.entry())
 			ip, port := m.a.external()
 			m.mu.Lock()
 			if m.warn || m.ip != ip || m.port != port {
