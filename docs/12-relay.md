@@ -13,7 +13,7 @@ What an operator can see: IP addresses, connection times, member count, pseudony
 
 ## 12.2 Install on a VPS (binary)
 
-1. Download `squadvoice-relay-linux-amd64` (or `-arm64`) from the release page and check it against `SHA256SUMS.txt`. Put it at `/usr/local/bin/squadvoice-relay` and `chmod 755` it.
+1. Download `squadvoice-relay-linux-amd64` from the release page and check it against `SHA256SUMS.txt`. Put it at `/usr/local/bin/squadvoice-relay` and `chmod 755` it.
 2. Create an unprivileged user: `sudo useradd --system --home /var/lib/squadvoice-relay --shell /usr/sbin/nologin squadvoice-relay`.
 3. Create the state directory: `sudo install -d -m 700 -o squadvoice-relay /var/lib/squadvoice-relay`.
 4. Initialise (as that user): `sudo -u squadvoice-relay squadvoice-relay init --public YOUR.PUBLIC.IP` (use `host:port` for another port, a comma separated list for IPv4 and IPv6, or a name that resolves now). It prints the **relay address** (`SQR1-...`) and a **claim code**.

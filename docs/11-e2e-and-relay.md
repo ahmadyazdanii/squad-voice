@@ -108,7 +108,7 @@ Binding the two keys of a device: a device proves its Ed25519 key by sending it 
 - **Stored on the relay** (`/var/lib/squadvoice-relay`, mode 0700): relay key, owner keys, remembered members, active invites, room rules. Never content, never names.
 - **Limits:** handshakes per IP and global (as v1), unconfirmed sessions, members per room (default 16), total forwarding bandwidth (configurable), per-member packet rates (as v1). Invalid packets are dropped before any expensive work.
 - **Logs:** start, stop, owner claimed, room opened and closed, counts. No names, no content, no IP addresses unless debug logging is turned on.
-- **Platforms:** Linux `amd64` and `arm64` binaries and a Docker image, built and signed by the release workflow. No Windows build.
+- **Platforms:** a Linux `amd64` binary and a Docker image, built and signed by the release workflow. No ARM build (owner's decision, 2026-12-16; the code is portable) and no Windows build.
 
 ### 11.7.1 The room without its owner (relay mode)
 
@@ -224,7 +224,7 @@ Phase 2 is done: protocol v2 in local mode, content end to end, `SQ2` invites, w
 
 ## 11.14 Implemented in phase 3 (the private relay)
 
-Phase 3 is done: `squadvoice-relay` (Linux amd64 and arm64, Docker image), its owner control messages, persistence, limits, CI and release. The operator's guide is [12-relay.md](12-relay.md); the wire formats are in [02-protocol.md](02-protocol.md) section 2.13. The Windows app's relay mode is phase 4: the owner-side library `internal/relayctl` and the in-process harness `internal/relay/relaytest` exist so that phase 4 only wires them into the app. Deviations from the design above:
+Phase 3 is done: `squadvoice-relay` (Linux amd64, Docker image), its owner control messages, persistence, limits, CI and release. The operator's guide is [12-relay.md](12-relay.md); the wire formats are in [02-protocol.md](02-protocol.md) section 2.13. The Windows app's relay mode is phase 4: the owner-side library `internal/relayctl` and the in-process harness `internal/relay/relaytest` exist so that phase 4 only wires them into the app. Deviations from the design above:
 
 - **Claim handshake.** Noise IKpsk2 mixes the PSK in only after the first message, so a PSK alone cannot make a wrong code fail silently. The claim Init therefore carries a 32 byte claim proof (derived from the code) in the reserved bytes of its payload (mode 2), and the relay answers only a matching proof. The relay stores the derived PSK and a hash of the proof, never the code.
 - **No separate guest-pass Init mode.** A guest reconnects in member mode; the relay finds the pass by the transport key. The pass is handed over with the "allow once" decision, not in the Init.

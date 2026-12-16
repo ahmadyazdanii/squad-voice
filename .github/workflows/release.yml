@@ -121,11 +121,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          foreach ($arch in 'amd64', 'arm64') {
-            $env:GOOS = 'linux'; $env:GOARCH = $arch
-            go build -trimpath -ldflags "-s -w -X main.version=$env:VERSION" -o "dist/squadvoice-relay-linux-$arch" ./cmd/squadvoice-relay
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          $env:GOOS = 'linux'; $env:GOARCH = 'amd64'
+          go build -trimpath -ldflags "-s -w -X main.version=$env:VERSION" -o dist/squadvoice-relay-linux-amd64 ./cmd/squadvoice-relay
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item Env:GOOS, Env:GOARCH
 
       - name: Package
@@ -251,7 +249,6 @@ jobs:
             "dist/SquadVoice.exe"
             "dist/SquadVoice-${TAG}-windows-amd64.zip"
             "dist/squadvoice-relay-linux-amd64"
-            "dist/squadvoice-relay-linux-arm64"
             "dist/SHA256SUMS.txt"
             "dist/THIRD_PARTY_LICENSES.txt"
             "dist/LICENSE.md"

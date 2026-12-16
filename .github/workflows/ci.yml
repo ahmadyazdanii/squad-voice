@@ -74,12 +74,11 @@ jobs:
       - name: Test the relay and every package it uses
         run: go test -count=1 ./internal/relay/... ./internal/relayctl/... ./internal/relaywire/... ./internal/server/... ./internal/proto/... ./internal/invite/... ./internal/e2e/... ./internal/client/...
 
-      - name: Build for amd64 and arm64
+      - name: Build for amd64
         env:
           CGO_ENABLED: "0"
         run: |
           GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/squadvoice-relay
-          GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/squadvoice-relay
 
       - name: Build the Docker image
         run: docker build -t squadvoice-relay:ci .
