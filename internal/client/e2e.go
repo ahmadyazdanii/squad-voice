@@ -304,7 +304,7 @@ func (m *member) onLinkUp(uid uint8) {
 		m.hostUID = 0
 		m.rl.admitted = false
 		m.rl.mode, m.rl.modeAt = modePending, time.Now()
-		m.rl.sendSet, m.rl.rekeyReq = nil, false
+		m.rl.sendSet, m.rl.rekeyReq, m.rl.offer = nil, false, nil
 		// User IDs belong to a link: after a reconnect (and after a restart of the
 		// relay, which hands them out again) the same ID can be another person, so
 		// nothing keyed by one survives: channels, keys, the member list.
@@ -1289,7 +1289,7 @@ func (m *member) onPlainLocked(p *peer, pt []byte, now time.Time) bool {
 		if err != nil {
 			return false
 		}
-		m.applyRosterLocked(r)
+		m.offerRosterLocked(r, now)
 		return true
 	case e2e.MsgDocHave, e2e.MsgDocRegistry, e2e.MsgDocRules, e2e.MsgGuestPass, e2e.MsgPassEnd:
 		return m.onDocLocked(p, typ, pt, now)

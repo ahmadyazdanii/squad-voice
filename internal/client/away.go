@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"squadvoice/internal/e2e"
-	"squadvoice/internal/proto"
 )
 
 // The room without its owner (docs/02, section 2.15).
@@ -37,6 +36,9 @@ const (
 	pendingMax = 3 * time.Second
 	// awayHold is the time a new room key is announced before it seals (see 2.15.5).
 	awayHold = 250 * time.Millisecond
+	// rosterWait is how long a member that runs the room itself waits, after the
+	// owner's list arrived, for the list to name everybody it knows to be here.
+	rosterWait = 2 * time.Second
 	// awayDebounce merges changes of the send set that are close together.
 	awayDebounce = 100 * time.Millisecond
 	// guestWindow is how long a guest may be gone from the forwarder's roster
@@ -71,6 +73,11 @@ type relayState struct {
 	myPass                 []byte                   // the guest's own signed pass
 	myPassInfo             *e2e.GuestPass
 	passChanged            bool
+
+	// offer is the newest list of the owner that names this device and waits to
+	// take over (see offerRosterLocked).
+	offer   *e2e.Roster
+	offerAt time.Time
 
 	// Own keys in away mode.
 	counter  uint32
@@ -209,6 +216,61 @@ func (m *member) setModeLocked(to relayMode, now time.Time) {
 	m.wake()
 }
 
+// offerRosterLocked handles a verified member list of the owner. In the usual
+// case it takes over at once. A member that has been running the room itself
+// waits (two seconds at most) until the list names every person it verified and
+// sees in the room: the owner signs a list as the join requests reach it, so its
+// first list after it returned can lack people that are here, and showing the
+// room without them would close what is open to them (a screen share they
+// watch).
+func (m *member) offerRosterLocked(r *e2e.Roster, now time.Time) {
+	if !m.awayMember() || m.rl.mode == modeHosted {
+		m.applyRosterLocked(r)
+		return
+	}
+	self := uint8(m.selfUID.Load())
+	if mb := memberByUID(r, self); mb == nil || !mb.Identity.Equal(m.self) || self == 0 {
+		return // not a list this device is in
+	}
+	if m.rl.offer == nil {
+		m.rl.offerAt = now
+	}
+	m.rl.offer = r
+	m.takeOfferLocked(now)
+}
+
+// takeOfferLocked lets a waiting list take over when it is time.
+func (m *member) takeOfferLocked(now time.Time) {
+	r := m.rl.offer
+	if r == nil {
+		return
+	}
+	if m.rl.mode == modeAway && now.Sub(m.rl.offerAt) < rosterWait && m.rosterMissesPeersLocked(r) {
+		return
+	}
+	m.rl.offer = nil
+	m.applyRosterLocked(r)
+	m.dirty = true
+}
+
+// rosterMissesPeersLocked reports whether a verified person in the forwarder's
+// roster is not in the list.
+func (m *member) rosterMissesPeersLocked(r *e2e.Roster) bool {
+	in := map[uint8]bool{}
+	for _, u := range m.fwd {
+		in[u] = true
+	}
+	for uid, p := range m.peers {
+		if !in[uid] || uid == m.hostUID || !p.ap.verified {
+			continue
+		}
+		if mb := memberByUID(r, uid); mb == nil || !mb.Identity.Equal(p.ap.vid) {
+			return true
+		}
+	}
+	return false
+}
+
 // onAdmitted records that the forwarder admitted the link.
 func (m *member) onAdmitted() {
 	m.mu.Lock()
@@ -227,8 +289,11 @@ func (m *member) relayStatusLocked(hostUID uint8, now time.Time) {
 		if !m.isHost && changed {
 			m.peerLocked(hostUID, true)
 		}
-	} else if !m.isHost && m.rl.mode != modeAway {
-		m.setModeLocked(modeAway, now)
+	} else if !m.isHost {
+		m.rl.offer = nil // no owner: a list that waited for it is of no use
+		if m.rl.mode != modeAway {
+			m.setModeLocked(modeAway, now)
+		}
 	}
 	if changed {
 		m.dirty = true
@@ -324,6 +389,7 @@ func (m *member) relayPumpLocked(now time.Time) {
 	if r.mode == modePending && now.Sub(r.modeAt) > pendingMax {
 		m.setModeLocked(modeAway, now)
 	}
+	m.takeOfferLocked(now)
 	m.maybeSwitchKeyLocked(now)
 	m.expireGuestsLocked(now)
 	if r.mode == modeAway && r.admitted {
@@ -936,9 +1002,6 @@ func (s *Session) Docs() (registry, rules []byte) {
 	defer m.mu.Unlock()
 	return bytes.Clone(m.rl.regSigned), bytes.Clone(m.rl.rulesSigned)
 }
-
-// proto is used for the flags the display of an away room needs.
-var _ = proto.FlagHost
 
 // saveRelayDocs writes what a member learned about the room (the newest
 // documents and its own pass) into the saved room, and tells the app.
