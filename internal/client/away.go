@@ -193,6 +193,10 @@ func (m *member) setModeLocked(to relayMode, now time.Time) {
 			p.key.reset()
 			p.ap.docHave.reset()
 		}
+		// The people the owner's list held are known by their channels: work out
+		// who they are from the documents now, so that the room shown does not
+		// lose anybody in between (a viewer of a share would close).
+		m.reverifyLocked(now)
 	case modeHosted:
 		_ = from
 		r.sendSet, r.rekeyReq = nil, false

@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"squadvoice/internal/client"
+	"squadvoice/internal/media"
 	"squadvoice/internal/relay/relaytest"
 	"squadvoice/internal/resume"
+	"squadvoice/internal/share"
 )
 
 // relayAddr is the SQR1 text of a harness relay.
@@ -627,4 +629,98 @@ func TestRelayMemberUpdateRestartRejoins(t *testing.T) {
 	hears(t, bob2, carol, "Bob hears Carol again")
 	bob2.e.SetMuted(false)
 	hears(t, carol, bob2, "Carol hears Bob again")
+}
+
+// fullNode can share its screen and play music.
+func fullNode(t *testing.T, name string, snd *synthMusic, smtc *fakeSMTC) *node {
+	t.Helper()
+	b, _ := synthBackend()
+	return newNodeAt(t, name, t.TempDir(), false, nil, false, func(o *Options) {
+		o.ShareBackend = b
+		o.MusicSource = snd.start
+		o.MusicMedia = smtc
+		o.MusicApps = func() ([]MusicApp, error) {
+			return []MusicApp{{PID: spotifyPID, Exe: "Spotify.exe", Name: "Spotify", Active: true}}, nil
+		}
+		o.MusicWindowTitle = func(string) string { return "" }
+	})
+}
+
+// A screen share and music go on through both transitions of the owner, and
+// people can start watching while the owner is away.
+func TestRelayShareAndMusicSurviveTheOwnerLeavingAndReturning(t *testing.T) {
+	requireVideo(t)
+	r := relaytest.New(t, relaytest.Options{})
+	snd := &synthMusic{}
+	smtc := &fakeSMTC{t: media.Track{AppID: "Spotify.exe", Title: "Blue Monday", Artist: "New Order", Playing: true}}
+	alice := fullNode(t, "Alice", &synthMusic{}, &fakeSMTC{})
+	bob := fullNode(t, "Bob", snd, smtc)
+	carol := fullNode(t, "Carol", &synthMusic{}, &fakeSMTC{})
+	dave := fullNode(t, "Dave", &synthMusic{}, &fakeSMTC{})
+	claimAndHost(t, r, alice)
+	joinRelay(t, alice, bob, true)
+	joinRelay(t, alice, carol, true)
+	joinRelay(t, alice, dave, false)
+	kw := watchKeys(t, alice, bob, carol, dave)
+	for _, n := range []*node{alice, bob, carol, dave} {
+		waitCaps(t, n)
+		waitMusicCaps(t, n)
+	}
+	bobID := alice.uid("Bob")
+	if err := bob.e.StartShare("s1", "auto", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.e.StartMusic(spotifyPID); err != nil {
+		t.Fatal(err)
+	}
+	if err := carol.e.Watch(bobID, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Carol sees Bob's screen", func() bool { img, _, _ := carol.e.VideoFrame(bobID); return img != nil })
+	waitFor(t, "Carol hears the music", func() bool { l, _ := carol.fac.r().record(200 * time.Millisecond); return tone(l, 523) > 0.1 })
+	live := func(n *node) bool {
+		_, st, _ := n.e.VideoFrame(bobID)
+		return st.State == share.ViewerLive
+	}
+	frames := func(n *node) uint64 { _, _, g := n.e.VideoFrame(bobID); return g }
+
+	// the owner leaves
+	alice.e.Leave()
+	for _, n := range []*node{bob, carol, dave} {
+		n := n
+		waitFor(t, "away", func() bool { return n.e.Snapshot().OwnerAway })
+	}
+	g0 := frames(carol)
+	waitFor(t, "Carol still gets pictures", func() bool { return frames(carol) > g0+10 && live(carol) })
+	waitFor(t, "Carol still hears the music", func() bool { l, _ := carol.fac.r().record(200 * time.Millisecond); return tone(l, 523) > 0.1 })
+	// Dave starts to watch while the owner is away: the share key comes over the away channel
+	if err := dave.e.Watch(bobID, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Dave sees Bob's screen", func() bool { img, _, _ := dave.e.VideoFrame(bobID); return img != nil && live(dave) })
+	waitFor(t, "Dave hears the music", func() bool { l, _ := dave.fac.r().record(200 * time.Millisecond); return tone(l, 523) > 0.1 })
+	// a watcher leaves: the share key is replaced, the rest goes on
+	if err := carol.e.Watch(bobID, false); err != nil {
+		t.Fatal(err)
+	}
+	gd := frames(dave)
+	waitFor(t, "Dave still gets pictures", func() bool { return frames(dave) > gd+10 })
+
+	// the owner returns and watches too
+	if err := alice.e.HostOnRelay(alice.e.Relays()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	alice.waitPhase(PhaseConnected)
+	for _, n := range []*node{bob, carol, dave} {
+		n := n
+		waitFor(t, "hosted", func() bool { s := n.e.Snapshot(); return !s.OwnerAway && len(s.Users) == 4 })
+	}
+	gd = frames(dave)
+	waitFor(t, "Dave still gets pictures after the owner returned", func() bool { return frames(dave) > gd+10 && live(dave) })
+	waitFor(t, "Alice hears the music", func() bool { l, _ := alice.fac.r().record(200 * time.Millisecond); return tone(l, 523) > 0.1 })
+	if err := alice.e.Watch(alice.uid("Bob"), true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Alice sees Bob's screen", func() bool { img, _, _ := alice.e.VideoFrame(alice.uid("Bob")); return img != nil })
+	kw.Check()
 }
