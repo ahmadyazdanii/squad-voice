@@ -105,7 +105,7 @@ func computeVectors(t *testing.T) vectors {
 	reg := &Registry{Room: testRoom, Version: 6, Owner: d1.pub(), Entries: []RegistryEntry{
 		{Identity: d2.pub(), Name: "Bob", Flags: RegistryCanJoinWithoutOwner},
 		{Identity: d3.pub(), Name: "Zo\u00eb"},
-	}}
+	}, Ended: []PassID{{1, 2, 3, 4, 5, 6, 7, 8}, {9, 9, 9, 9, 9, 9, 9, 9}}}
 	sortRegistry(reg)
 	rb, err := reg.Sign(d1.sign)
 	if err != nil {

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"net/netip"
@@ -26,7 +27,11 @@ type endpoint struct {
 	sock *sock
 }
 
-type endSignal struct{ reason Reason }
+type endSignal struct {
+	reason Reason
+	// lost: the link is gone but the session goes on (a relay that stopped).
+	lost bool
+}
 
 // link is one connection attempt: its own sockets, handshake, and transport
 // session. A reconnect always builds a new link (new socket, new keys).
@@ -333,6 +338,10 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		}
 	case proto.MsgBye:
 		if r, err := proto.ParseBye(pl); err == nil {
+			if r == proto.ByeRelayStopped && s.tgt.relay {
+				l.lose()
+				return
+			}
 			l.end(byeReason(r))
 		}
 	case proto.MsgHostRestarting:
@@ -420,9 +429,17 @@ func byeReason(r byte) Reason {
 	}
 }
 
+// lose ends the link but not the session: it connects again.
+func (l *link) lose() {
+	select {
+	case l.ended <- endSignal{lost: true}:
+	default:
+	}
+}
+
 func (l *link) end(r Reason) {
 	select {
-	case l.ended <- endSignal{r}:
+	case l.ended <- endSignal{reason: r}:
 	default:
 	}
 }
@@ -452,6 +469,9 @@ func (l *link) admitted() {
 	s.mu.Lock()
 	s.fwdAdmitted = true
 	s.mu.Unlock()
+	if m := s.mp.Load(); m != nil && m.awayMember() {
+		m.onAdmitted()
+	}
 	s.maybeConnected()
 }
 
@@ -529,9 +549,20 @@ func (s *Session) saveRoom() {
 			hostID, room = id, rid
 		}
 	}
-	r := Room{HostKey: s.tgt.host, Label: s.cfg.Label, Candidates: s.tgt.cands, LastJoined: time.Now(), RoomID: room}
+	r := Room{HostKey: s.tgt.host, Label: s.cfg.Label, Candidates: s.tgt.cands, LastJoined: time.Now(), RoomID: room, Relay: s.tgt.relay}
 	copy(r.HostSign[:], hostID.Ed25519)
 	r.HostDevice = hostID.X25519
+	if old, ok := s.cfg.Rooms.Get(s.tgt.host); ok {
+		r.MoveVersion = old.MoveVersion
+	}
+	if s.tgt.relay {
+		r.Registry, r.Rules = s.Docs()
+		if m := s.mp.Load(); m != nil {
+			m.mu.Lock()
+			r.Pass = bytes.Clone(m.rl.myPass)
+			m.mu.Unlock()
+		}
+	}
 	err := s.cfg.Rooms.Upsert(r)
 	if err != nil {
 		s.log.Warn("saving room failed", "err", err)
@@ -804,6 +835,9 @@ wait:
 		case <-l.ready:
 			break wait
 		case e := <-l.ended:
+			if e.lost {
+				return resLost, 0, false
+			}
 			return resEnded, e.reason, false // for instance: the host speaks another protocol version
 		case <-retrans.C:
 			l.sendInit()
@@ -828,6 +862,9 @@ wait:
 	for {
 		select {
 		case e := <-l.ended:
+			if e.lost {
+				return resLost, 0, true
+			}
 			return resEnded, e.reason, true
 		case <-ping.C:
 			if time.Now().UnixNano()-l.lastRecv.Load() > int64(tm.SilenceTimeout) {
@@ -837,6 +874,11 @@ wait:
 		case <-s.pingNow:
 			l.sendPing()
 		case <-s.ctx.Done():
+			if r := byte(s.leaveReason.Load()); r != noBye && r != proto.ByeRestart {
+				if m := s.mp.Load(); m != nil {
+					m.sendPassEnd() // a guest that leaves says so, so the members end its pass
+				}
+			}
 			l.sendBye(byte(s.leaveReason.Load()))
 			return resCancelled, 0, true
 		}

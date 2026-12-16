@@ -1,0 +1,1029 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"squadvoice/internal/client"
+	"squadvoice/internal/e2e"
+	"squadvoice/internal/hostdocs"
+	"squadvoice/internal/identity"
+	"squadvoice/internal/invite"
+	"squadvoice/internal/members"
+	"squadvoice/internal/proto"
+	"squadvoice/internal/relayctl"
+	"squadvoice/internal/relaystore"
+	"squadvoice/internal/relaywire"
+	"squadvoice/internal/roomstate"
+	"squadvoice/internal/server"
+	"squadvoice/internal/udpsock"
+)
+
+// Relay mode (docs/11, docs/12, docs/02 2.15). The owner's app claims a private
+// relay once (ClaimRelay), then hosts its room on it (HostOnRelay): its member
+// client connects to the relay with the device key and drives it with the
+// relayctl Controller, doing there what the host's own server does in local mode.
+
+// Errors of relay mode, with the text the UI shows.
+var (
+	ErrBadRelayAddress  = errors.New("That is not a relay address. It starts with SQR1-.")
+	ErrNoRelay          = errors.New("That relay is not saved.")
+	ErrRelayUnreachable = errors.New("The relay did not answer. The address or the claim code may be wrong, the code may be used up or expired (the relay stays silent in all those cases), or the relay is not running or not reachable from here.")
+	ErrRelayVersion     = errors.New("The relay runs another version of SquadVoice. Update the relay and this app to the same version.")
+	ErrRelayRoom        = errors.New("This relay was claimed for another room of yours (the room file changed). Claim the relay again.")
+	// ErrNotOnRelay: the operation is for a room hosted on a relay.
+	ErrNotOnRelay = errors.New("not hosting on a relay")
+)
+
+// RelayView is a saved relay as the UI shows it.
+type RelayView struct {
+	ID      string
+	Label   string
+	Address string // SQR1-...
+	Claimed time.Time
+	// Hosting: the room is hosted on this relay now.
+	Hosting bool
+	// Announcing: the members of the room hosted on this PC are told to move to
+	// this relay (docs/11 11.7.2).
+	Announcing bool
+}
+
+// HostMode says where the room being hosted lives.
+type HostMode int
+
+// Host modes.
+const (
+	HostNone  HostMode = iota
+	HostLocal          // on this PC
+	HostRelay          // on a private relay
+)
+
+// RelayStatusView is what the UI shows about the relay of the room being hosted.
+type RelayStatusView struct {
+	ID, Label string
+	// Connected: the owner's session is up and the relay answered recently.
+	Connected                     bool
+	Members, MaxMembers, Waiting  int
+	EgressKbps, IngressKbps       uint32
+	Version                       string
+	Uptime                        time.Duration
+	RegistryVersion, RulesVersion uint32
+	// Err is the last problem pushing the documents or reaching the relay.
+	Err string
+}
+
+func (e *Engine) relayStore() (*relaystore.Store, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.relayStoreLocked()
+}
+
+func (e *Engine) relayStoreLocked() (*relaystore.Store, error) {
+	if e.relays != nil {
+		return e.relays, nil
+	}
+	path := ""
+	if e.opt.DataDir != "" {
+		path = filepath.Join(e.opt.DataDir, "relays.json")
+	}
+	rs, err := relaystore.Open(path)
+	if err != nil {
+		if path != "" {
+			_ = os.Rename(path, path+".bak") // kept for inspection, like rooms.json
+		}
+		if rs, err = relaystore.Open(path); err != nil {
+			return nil, err
+		}
+	}
+	e.relays = rs
+	return rs, nil
+}
+
+// Relays lists the saved relays, newest first.
+func (e *Engine) Relays() []RelayView {
+	rs, err := e.relayStore()
+	if err != nil {
+		return nil
+	}
+	e.mu.Lock()
+	var hosting [32]byte
+	if e.rh != nil {
+		hosting = e.rh.rel.Key
+	}
+	e.mu.Unlock()
+	var out []RelayView
+	for _, r := range rs.List() {
+		out = append(out, RelayView{ID: r.ID(), Label: r.Label, Address: r.Addr, Claimed: r.Claimed,
+			Hosting: hosting == r.Key, Announcing: r.Announcing})
+	}
+	return out
+}
+
+// prepareHostLocked loads what hosting needs: the device identity, the
+// remembered members and the room's persisted state. e.mu must be held.
+func (e *Engine) prepareHostLocked() (identity.Device, error) {
+	ident, err := e.loadIdentity()
+	if err != nil {
+		return ident, err
+	}
+	if e.mem == nil {
+		path := ""
+		if e.opt.DataDir != "" {
+			path = filepath.Join(e.opt.DataDir, "members.json")
+		}
+		m, err := members.Open(path)
+		if err != nil {
+			return ident, errors.New("The remembered-members file is damaged. Move members.json away and try again.")
+		}
+		e.mem = m
+	}
+	if e.rstate == nil {
+		rs, err := roomstate.Open(e.opt.DataDir)
+		if err != nil {
+			return ident, errors.New("The room file (room.json) is damaged. Move it away and try again.")
+		}
+		e.rstate = rs
+	}
+	return ident, nil
+}
+
+// ClaimRelay claims the relay at addr (SQR1-...) with its claim code and saves
+// it. The relay makes this device its owner; the room ID registered with it is
+// this device's room ID, so that members of the room hosted on this PC can be
+// moved to it (docs/11 11.7.2).
+func (e *Engine) ClaimRelay(addr, code, label string) (RelayView, error) {
+	a, err := relaywire.DecodeAddress(addr)
+	if err != nil {
+		return RelayView{}, ErrBadRelayAddress
+	}
+	e.mu.Lock()
+	ident, err := e.prepareHostLocked()
+	room := e.rstate
+	e.mu.Unlock()
+	if err != nil {
+		return RelayView{}, err
+	}
+	rs, err := e.relayStore()
+	if err != nil {
+		return RelayView{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	conn, err := relayctl.Claim(ctx, relayctl.DialConfig{Relay: a, Key: ident.X25519, HandshakeTimeout: 4 * time.Second}, code, ident.Sign, room.Room())
+	switch {
+	case errors.Is(err, relayctl.ErrUpdateRequired):
+		return RelayView{}, ErrRelayVersion
+	case err != nil:
+		return RelayView{}, ErrRelayUnreachable
+	}
+	conn.Close() // the session of the claim; hosting opens the owner's own
+	norm, _ := a.Encode()
+	label = strings.TrimSpace(label)
+	if label == "" {
+		label = "Relay " + norm[len(relaywire.AddressPrefix):][:6]
+	}
+	rel := relaystore.Relay{Addr: norm, Key: a.Key, Candidates: a.Candidates, Room: room.Room(), Label: label, Claimed: time.Now()}
+	if old, ok := rs.Get(a.Key); ok {
+		rel.Move, rel.Announcing = old.Move, old.Announcing
+	}
+	if err := rs.Upsert(rel); err != nil {
+		return RelayView{}, err
+	}
+	e.notify()
+	return RelayView{ID: rel.ID(), Label: rel.Label, Address: rel.Addr, Claimed: rel.Claimed}, nil
+}
+
+// ForgetRelay removes a saved relay from this app. The relay itself is not told
+// (to free it, run reset-owner on the relay).
+func (e *Engine) ForgetRelay(id string) error {
+	rs, err := e.relayStore()
+	if err != nil {
+		return err
+	}
+	rel, ok := rs.ByID(id)
+	if !ok {
+		return ErrNoRelay
+	}
+	e.mu.Lock()
+	busy := e.rh != nil && e.rh.rel.Key == rel.Key
+	e.mu.Unlock()
+	if busy {
+		return ErrBusy
+	}
+	defer e.notify()
+	return rs.Remove(rel.Key)
+}
+
+// SetRelayLabel renames a saved relay.
+func (e *Engine) SetRelayLabel(id, label string) error {
+	rs, err := e.relayStore()
+	if err != nil {
+		return err
+	}
+	rel, ok := rs.ByID(id)
+	if !ok {
+		return ErrNoRelay
+	}
+	if label = strings.TrimSpace(label); label != "" {
+		rel.Label = label
+	}
+	defer e.notify()
+	return rs.Upsert(rel)
+}
+
+// AnnounceRelayMove tells the members of the room hosted on this PC to move to
+// the relay: a signed RelayMove goes to each of them over their channel, now and
+// in every later local session, until StopRelayMove (docs/11 11.7.2).
+func (e *Engine) AnnounceRelayMove(id string) error {
+	rs, err := e.relayStore()
+	if err != nil {
+		return err
+	}
+	rel, ok := rs.ByID(id)
+	if !ok {
+		return ErrNoRelay
+	}
+	e.mu.Lock()
+	ident, err := e.prepareHostLocked()
+	room := e.rstate.Room()
+	e.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if room != rel.Room {
+		return ErrRelayRoom
+	}
+	raw, err := rel.Address().Marshal()
+	if err != nil {
+		return err
+	}
+	ver, err := rs.NextMoveVersion(rel.Key)
+	if err != nil {
+		return err
+	}
+	signed, err := (&e2e.RelayMove{Room: room, Version: ver, Address: raw}).Sign(ident.Sign)
+	if err != nil {
+		return err
+	}
+	rel.Move, rel.Announcing = signed, true
+	for _, o := range rs.List() {
+		if o.Key != rel.Key && o.Announcing {
+			o.Announcing = false // one move at a time
+			_ = rs.Upsert(o)
+		}
+	}
+	defer e.notify()
+	return rs.Upsert(rel)
+}
+
+// StopRelayMove stops telling the room's members to move.
+func (e *Engine) StopRelayMove(id string) error {
+	rs, err := e.relayStore()
+	if err != nil {
+		return err
+	}
+	rel, ok := rs.ByID(id)
+	if !ok {
+		return ErrNoRelay
+	}
+	rel.Announcing = false
+	defer e.notify()
+	return rs.Upsert(rel)
+}
+
+// currentMove returns the RelayMove local sessions hand to their members.
+func (e *Engine) currentMove() []byte {
+	rs, err := e.relayStore()
+	if err != nil {
+		return nil
+	}
+	for _, r := range rs.List() {
+		if r.Announcing && len(r.Move) > 0 {
+			return r.Move
+		}
+	}
+	return nil
+}
+
+// onRelayMove runs when the owner of the room this session is in sent a valid
+// RelayMove: the saved room now points at the relay.
+func (e *Engine) onRelayMove(mv *e2e.RelayMove, signed []byte) {
+	a, err := relaywire.Unmarshal(mv.Address)
+	if err != nil {
+		return
+	}
+	e.mu.Lock()
+	old, ok := e.rooms.Get(e.hostKey)
+	e.mu.Unlock()
+	if !ok || old.RoomID != mv.Room || old.Relay {
+		return
+	}
+	if mv.Version <= old.MoveVersion {
+		return
+	}
+	nr := old
+	nr.HostKey, nr.Candidates, nr.Relay, nr.MoveVersion = a.Key, a.Candidates, true, mv.Version
+	nr.Registry, nr.Rules, nr.Pass = nil, nil, nil
+	nr.LastJoined = time.Now()
+	if err := e.rooms.Upsert(nr); err != nil {
+		e.log.Warn("saving the moved room failed", "err", err)
+		return
+	}
+	if nr.HostKey != old.HostKey {
+		_ = e.rooms.Remove(old.HostKey)
+	}
+	e.notify()
+}
+
+// ---- hosting on a relay -----------------------------------------------------
+
+// guestInfo is a person this host allowed once.
+type guestInfo struct {
+	name string
+	sign []byte
+	pass []byte
+	id   e2e.PassID
+	seen time.Time // last time the relay listed them
+}
+
+// relayHost is the owner's side of one hosted room on a relay.
+type relayHost struct {
+	e    *Engine
+	rel  relaystore.Relay
+	addr *relaywire.Address
+	ctl  *relayctl.Controller
+	sess *client.Session
+	id   e2e.PublicIdentity
+	sign []byte
+	docs *hostdocs.Docs
+	mem  *members.Store
+	room e2e.RoomID
+
+	mu     sync.Mutex
+	locked bool
+	guests map[[32]byte]*guestInfo
+	codes  map[[8]byte]string
+	errStr string
+
+	kick chan struct{}
+	stop chan struct{}
+	done chan struct{}
+}
+
+func (rh *relayHost) wake() {
+	select {
+	case rh.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (rh *relayHost) setErr(s string) {
+	rh.mu.Lock()
+	rh.errStr = s
+	rh.mu.Unlock()
+}
+
+// keyOf is the transport key of the user the relay admitted under uid (the
+// relay reports it to its owner).
+func (rh *relayHost) keyOf(uid uint8) ([32]byte, bool) {
+	for _, m := range rh.ctl.Snapshot().Members {
+		if m.UID == uid {
+			return m.Key, true
+		}
+	}
+	return [32]byte{}, false
+}
+
+func (rh *relayHost) onControl(pl []byte) {
+	rh.ctl.Handle(pl)
+}
+
+// vet decides whether a user the relay admitted may be listed under this
+// identity: a remembered member must show the signing key it is remembered
+// with, a person allowed once the one it first showed. Anyone else is left to
+// the pass the person shows (client.HostConfig).
+func (rh *relayHost) vet(id e2e.PublicIdentity, name string) bool {
+	if m, ok := rh.mem.Get(id.X25519); ok {
+		_ = m
+		return vetMember(rh.mem, id)
+	}
+	rh.mu.Lock()
+	defer rh.mu.Unlock()
+	if g := rh.guests[id.X25519]; g != nil {
+		return bytes.Equal(g.sign, id.Ed25519)
+	}
+	return false
+}
+
+func (rh *relayHost) guestName(id e2e.PublicIdentity) (string, bool) {
+	rh.mu.Lock()
+	defer rh.mu.Unlock()
+	if g := rh.guests[id.X25519]; g != nil && bytes.Equal(g.sign, id.Ed25519) {
+		return g.name, true
+	}
+	return "", false
+}
+
+// rules is what the room rules say now.
+func (rh *relayHost) rules() hostdocs.Rules {
+	st := rh.e.cfg.Get()
+	rh.mu.Lock()
+	locked := rh.locked
+	rh.mu.Unlock()
+	return hostdocs.Rules{Share: e2e.Policy(policyOf(st.SharePolicy)), Music: e2e.Policy(policyOf(st.MusicPolicy)),
+		VideoLimitKbps: st.ShareUploadLimitKbps, Locked: locked}
+}
+
+// syncDocs signs what changed and makes the relay hold the newest documents.
+func (rh *relayHost) syncDocs() {
+	if _, err := rh.docs.UpdateRegistry(rh.mem.List()); err != nil {
+		rh.e.log.Warn("signing the member registry failed", "err", err)
+	}
+	if _, err := rh.docs.UpdateRules(rh.rules()); err != nil {
+		rh.e.log.Warn("signing the room rules failed", "err", err)
+	}
+	rh.pushDocs()
+}
+
+// pushDocs sends the relay the documents it does not hold yet (by the versions
+// it reports). It is called on every change, every second, and so after every
+// reconnect, until the relay says it has them.
+func (rh *relayHost) pushDocs() bool {
+	snap := rh.ctl.Snapshot()
+	if !snap.HaveStatus || time.Since(snap.Updated) > 6*time.Second || rh.sess.State() != client.StateConnected {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	ok := true
+	if signed, r := rh.docs.Registry(); r != nil && snap.Status.RegistryVersion < r.Version {
+		if err := rh.ctl.PushRegistry(ctx, signed); err != nil {
+			rh.setErr("The relay did not take the member list: " + err.Error())
+			ok = false
+		}
+	}
+	if signed, r := rh.docs.Rules(); r != nil && snap.Status.RulesVersion < r.Version {
+		if err := rh.ctl.PushRules(ctx, signed); err != nil {
+			rh.setErr("The relay did not take the room rules: " + err.Error())
+			ok = false
+		}
+	}
+	if ok {
+		rh.setErr("")
+	}
+	return ok
+}
+
+// pushNow brings the documents to the relay and waits for its answer; the
+// decisions that need the relay to know first (a member is remembered, a member
+// is removed) call it before they act.
+func (rh *relayHost) pushNow() error {
+	if _, err := rh.docs.UpdateRegistry(rh.mem.List()); err != nil {
+		return err
+	}
+	if _, err := rh.docs.UpdateRules(rh.rules()); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	snap := rh.ctl.Snapshot()
+	if signed, r := rh.docs.Registry(); r != nil && snap.Status.RegistryVersion < r.Version {
+		if err := rh.ctl.PushRegistry(ctx, signed); err != nil {
+			return err
+		}
+	}
+	if signed, r := rh.docs.Rules(); r != nil && snap.Status.RulesVersion < r.Version {
+		if err := rh.ctl.PushRules(ctx, signed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (rh *relayHost) run() {
+	defer close(rh.done)
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	wasUp := false
+	for {
+		// After every (re)connect the owner asks the relay for its state at once
+		// and brings the documents up to date.
+		up := rh.sess.State() == client.StateConnected
+		if up && !wasUp {
+			ctx, cancel := rh.ctx()
+			_ = rh.ctl.Sync(ctx)
+			cancel()
+		}
+		wasUp = up
+		rh.syncDocs()
+		rh.forgetGuests()
+		select {
+		case <-rh.stop:
+			return
+		case <-rh.kick:
+		case <-t.C:
+		}
+	}
+}
+
+// forgetGuests drops the passes of people who are no longer in the relay.
+func (rh *relayHost) forgetGuests() {
+	snap := rh.ctl.Snapshot()
+	if !snap.HaveMembers || time.Since(snap.Updated) > 6*time.Second {
+		return
+	}
+	present := map[[32]byte]bool{}
+	for _, m := range snap.Members {
+		present[m.Key] = true
+	}
+	now := time.Now()
+	rh.mu.Lock()
+	var gone [][32]byte
+	var goneIDs []e2e.PassID
+	for k, g := range rh.guests {
+		if present[k] {
+			g.seen = now
+		} else if now.Sub(g.seen) > 3*time.Minute {
+			gone = append(gone, k)
+			goneIDs = append(goneIDs, g.id)
+			delete(rh.guests, k)
+		}
+	}
+	rh.mu.Unlock()
+	for _, k := range gone {
+		rh.sess.RevokePass(k)
+	}
+	for _, id := range goneIDs {
+		rh.endPass(id) // nobody may use a pass of a guest we gave up on
+	}
+}
+
+// endPass ends a guest pass for good: the registry the owner signs lists it, so
+// the relay, the members and this app refuse it from then on. The registry is
+// pushed before the caller goes on (a kick follows).
+func (rh *relayHost) endPass(id e2e.PassID) error {
+	if id == (e2e.PassID{}) {
+		return nil
+	}
+	if _, err := rh.docs.EndPass(id); err != nil {
+		return err
+	}
+	return rh.pushNow()
+}
+
+// passEnded handles a guest saying, on its own channel, that its pass ends.
+func (rh *relayHost) passEnded(id e2e.PassID, device [32]byte) {
+	rh.mu.Lock()
+	g := rh.guests[device]
+	known := g != nil && g.id == id
+	if known {
+		delete(rh.guests, device)
+	}
+	rh.mu.Unlock()
+	if shown, ok := rh.sess.GuestPassShown(device); ok && shown == id {
+		known = true
+	}
+	if !known {
+		return
+	}
+	rh.sess.RevokePass(device)
+	go func() {
+		if err := rh.endPass(id); err != nil {
+			rh.e.log.Warn("ending a guest pass failed", "err", err)
+			rh.wake()
+		}
+	}()
+}
+
+// HostOnRelay hosts the room on a saved relay: the owner's member client
+// connects to it and everything the host does in local mode goes through the
+// relay's owner control messages. No port is opened on this PC.
+func (e *Engine) HostOnRelay(id string) error { return e.hostRelay(id, nil) }
+
+func (e *Engine) hostRelay(id string, carry *hostCarry) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sess != nil || e.closed {
+		return ErrBusy
+	}
+	rs, err := e.relayStoreLocked()
+	if err != nil {
+		return err
+	}
+	rel, ok := rs.ByID(id)
+	if !ok {
+		return ErrNoRelay
+	}
+	ident, err := e.prepareHostLocked()
+	if err != nil {
+		return err
+	}
+	if carry != nil {
+		if err := e.rstate.Adopt(carry.Room, carry.Epoch); err != nil {
+			return err
+		}
+	}
+	if e.rstate.Room() != rel.Room {
+		return ErrRelayRoom
+	}
+	docs, err := hostdocs.Open(e.opt.DataDir, e.rstate.Room(), e2e.PublicIdentity{X25519: ident.X25519.Public, Ed25519: ident.SignPublic()}, ident.Sign, e.rstate)
+	if err != nil {
+		return err
+	}
+	if carry != nil {
+		_ = docs.Adopt(carry.Registry, carry.Rules)
+	}
+	e.docs.Store(docs)
+	rh := &relayHost{e: e, rel: rel, addr: rel.Address(), docs: docs, mem: e.mem, room: e.rstate.Room(),
+		id:     e2e.PublicIdentity{X25519: ident.X25519.Public, Ed25519: ident.SignPublic()},
+		guests: map[[32]byte]*guestInfo{}, codes: map[[8]byte]string{},
+		kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
+	rh.sign = ident.Sign
+	if _, r := docs.Rules(); r != nil {
+		rh.locked = r.Locked // the lock is part of the signed rules and survives a restart
+	}
+	if carry != nil {
+		for _, p := range carry.Pins {
+			rh.guests[p.X25519] = &guestInfo{sign: bytes.Clone(p.Ed25519), name: p.Name, id: p.PassID, seen: time.Now()}
+		}
+	}
+	hostCfg := &client.HostConfig{
+		Room: e.rstate.Room(), Epochs: e.rstate, KeyOf: rh.keyOf, Vet: rh.vet, GuestName: rh.guestName, PassEnded: rh.passEnded,
+		Docs: func() ([]byte, []byte) {
+			reg, _ := docs.Registry()
+			rules, _ := docs.Rules()
+			return reg, rules
+		},
+	}
+	m := new(udpsock.Meter)
+	sess := e.newSession(ident.X25519, ident, nil, m, hostCfg, rh.onControl)
+	rh.sess = sess
+	rh.ctl = relayctl.New(sess.SendControl)
+	rh.ctl.OnChange(func() {
+		e.checkNewPending()
+		e.notify()
+	})
+	e.rh = rh
+	e.beginLocked(sess, nil, ident.X25519.Public, m)
+	if err := sess.ConnectRelayHost(rel.Key, rel.Candidates); err != nil {
+		e.rh = nil
+		e.abortUnlocked()
+		return err
+	}
+	e.rhw.Store(rh)
+	go rh.run()
+	return nil
+}
+
+// stopRelayHost stops the relay host's loop (before the session ends).
+func (e *Engine) stopRelayHost(rh *relayHost) {
+	if rh == nil {
+		return
+	}
+	e.rhw.CompareAndSwap(rh, nil)
+	close(rh.stop)
+	<-rh.done
+}
+
+// relayHostOf returns the relay host of the running session.
+func (e *Engine) relayHostOf() (*relayHost, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.rh == nil {
+		return nil, ErrNotOnRelay
+	}
+	return e.rh, nil
+}
+
+// ---- what the host does, through the relay -----------------------------------
+
+func (rh *relayHost) ctx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 6*time.Second)
+}
+
+func (rh *relayHost) createInvite(expiry time.Duration, uses int) (string, error) {
+	ctx, cancel := rh.ctx()
+	defer cancel()
+	inv, err := rh.ctl.CreateInvite(ctx, rh.addr, rh.id, rh.room, invite.Options{Expiry: expiry, Uses: uses})
+	if err != nil {
+		if errors.Is(err, relayctl.ErrNoAnswer) || errors.Is(err, client.ErrNotConnected) {
+			return "", errors.New("The relay does not answer. Wait for the connection and try again.")
+		}
+		return "", err
+	}
+	rh.mu.Lock()
+	rh.codes[inv.ID] = inv.Code
+	rh.mu.Unlock()
+	return inv.Code, nil
+}
+
+// pending lists the people waiting at the relay, with the name and the safety
+// code from their join request.
+func (rh *relayHost) pending() []server.PendingInfo {
+	snap := rh.ctl.Snapshot()
+	joins := rh.sess.Joins()
+	names := map[string]int{}
+	for _, u := range rh.sess.Status().Roster {
+		names[strings.ToLower(u.Name)]++
+	}
+	var out []server.PendingInfo
+	for _, w := range snap.Waiting {
+		for _, j := range joins {
+			if j.Identity.X25519 == w.Key {
+				out = append(out, server.PendingInfo{ID: w.ID, Name: j.Name, Key: w.Key, Fingerprint: proto.Fingerprint(w.Key),
+					SafetyCode: j.SafetyCode, Since: time.Now().Add(-time.Duration(w.AgeSec) * time.Second)})
+				names[strings.ToLower(j.Name)]++
+				break
+			}
+		}
+	}
+	for i := range out {
+		out[i].DuplicateName = names[strings.ToLower(out[i].Name)] > 1
+	}
+	return out
+}
+
+// takenNames are the names in use now: the people in the room and the members
+// the registry names.
+func (rh *relayHost) takenNames() map[string]bool {
+	taken := map[string]bool{}
+	for _, u := range rh.sess.Status().Roster {
+		taken[lowerASCII(u.Name)] = true
+	}
+	for _, m := range rh.mem.List() {
+		taken[lowerASCII(m.Name)] = true
+	}
+	rh.mu.Lock()
+	for _, g := range rh.guests {
+		taken[lowerASCII(g.name)] = true
+	}
+	rh.mu.Unlock()
+	return taken
+}
+
+func lowerASCII(s string) string { return strings.ToLower(s) }
+
+func (rh *relayHost) allow(id uint32, remember bool) error {
+	var pi *server.PendingInfo
+	pend := rh.pending()
+	for i := range pend {
+		if pend[i].ID == id {
+			pi = &pend[i]
+		}
+	}
+	if pi == nil {
+		return server.ErrNotFound
+	}
+	var ident e2e.PublicIdentity
+	for _, j := range rh.sess.Joins() {
+		if j.Identity.X25519 == pi.Key {
+			ident = j.Identity
+		}
+	}
+	if len(ident.Ed25519) == 0 {
+		return server.ErrNotFound
+	}
+	ctx, cancel := rh.ctx()
+	defer cancel()
+	if remember {
+		was := rh.mem.Has(pi.Key)
+		if err := rh.mem.AddIdentity(pi.Key, pi.Name, ident.Ed25519, time.Now()); err != nil {
+			return err
+		}
+		// The relay learns who is remembered before it admits the person, so
+		// there is no moment in which the person is in and the registry is not.
+		if err := rh.pushNow(); err != nil {
+			if !was {
+				_, _ = rh.mem.Remove(pi.Key)
+				_ = rh.pushNow()
+			}
+			return err
+		}
+		if err := rh.ctl.Allow(ctx, id); err != nil {
+			if !was {
+				_, _ = rh.mem.Remove(pi.Key)
+				rh.wake()
+			}
+			return relayErr(err)
+		}
+		rh.wake()
+		return nil
+	}
+	name := uniqueNameIn(pi.Name, rh.takenNames())
+	pass, pid, err := relayctl.NewGuestPass(rh.sign, rh.room, ident, name)
+	if err != nil {
+		return err
+	}
+	rh.mu.Lock()
+	var older e2e.PassID
+	if old := rh.guests[pi.Key]; old != nil {
+		older = old.id
+	}
+	rh.guests[pi.Key] = &guestInfo{name: name, sign: bytes.Clone(ident.Ed25519), pass: pass, id: pid, seen: time.Now()}
+	rh.mu.Unlock()
+	if older != (e2e.PassID{}) {
+		_ = rh.endPass(older) // the person is allowed again with a new pass
+	}
+	rh.sess.GrantPass(pi.Key, pass)
+	if err := rh.ctl.AllowOnce(ctx, id, pass); err != nil {
+		rh.mu.Lock()
+		delete(rh.guests, pi.Key)
+		rh.mu.Unlock()
+		rh.sess.RevokePass(pi.Key)
+		return relayErr(err)
+	}
+	return nil
+}
+
+func relayErr(err error) error {
+	switch {
+	case errors.Is(err, relayctl.ErrNotFound):
+		return server.ErrNotFound
+	case errors.Is(err, relayctl.ErrFull):
+		return server.ErrRoomFull
+	case errors.Is(err, relayctl.ErrNoAnswer), errors.Is(err, client.ErrNotConnected):
+		return errors.New("The relay does not answer. Try again in a moment.")
+	}
+	return err
+}
+
+func uniqueNameIn(base string, taken map[string]bool) string {
+	if !taken[strings.ToLower(base)] {
+		return base
+	}
+	for n := 2; ; n++ {
+		suffix := fmt.Sprintf(" (%d)", n)
+		cand := proto.TruncateName(base, proto.MaxNameBytes-len(suffix)) + suffix
+		if !taken[strings.ToLower(cand)] {
+			return cand
+		}
+	}
+}
+
+func (rh *relayHost) deny(id uint32) error {
+	ctx, cancel := rh.ctx()
+	defer cancel()
+	return relayErr(rh.ctl.Deny(ctx, id))
+}
+
+// uidKey finds the transport key of a user the relay lists.
+func (rh *relayHost) uidKey(uid uint8) ([32]byte, bool) { return rh.keyOf(uid) }
+
+// kick removes a user. A remembered member is also taken out of the registry,
+// first and for good: the relay's ban lasts only until it restarts.
+func (rh *relayHost) kickUser(uid uint8) error {
+	key, ok := rh.uidKey(uid)
+	if !ok {
+		return server.ErrNotFound
+	}
+	if rh.mem.Has(key) {
+		if _, err := rh.mem.Remove(key); err != nil {
+			return err
+		}
+		if err := rh.pushNow(); err != nil {
+			return relayErr(err)
+		}
+	}
+	// A person allowed once loses the pass first and for good: the registry that
+	// lists it is pushed before the kick, so that a relay that restarts, a
+	// forwarder that readmits the guest and every member refuse the pass.
+	rh.mu.Lock()
+	var pid e2e.PassID
+	if g := rh.guests[key]; g != nil {
+		pid = g.id
+		delete(rh.guests, key)
+	}
+	rh.mu.Unlock()
+	if shown, ok := rh.sess.GuestPassShown(key); ok && pid == (e2e.PassID{}) {
+		pid = shown
+	}
+	if pid != (e2e.PassID{}) {
+		rh.sess.RevokePass(key)
+		if err := rh.endPass(pid); err != nil {
+			return relayErr(err)
+		}
+	}
+	ctx, cancel := rh.ctx()
+	defer cancel()
+	err := rh.ctl.Kick(ctx, uid)
+	if errors.Is(err, relayctl.ErrNotFound) {
+		return nil // the registry already removed them
+	}
+	return relayErr(err)
+}
+
+func (rh *relayHost) removeMember(key [32]byte) error {
+	if _, err := rh.mem.Remove(key); err != nil {
+		return err
+	}
+	return relayErr(rh.pushNow())
+}
+
+// status describes the relay for the snapshot.
+func (rh *relayHost) status() *RelayStatusView {
+	snap := rh.ctl.Snapshot()
+	rh.mu.Lock()
+	errStr := rh.errStr
+	rh.mu.Unlock()
+	v := &RelayStatusView{ID: rh.rel.ID(), Label: rh.rel.Label, Err: errStr}
+	if snap.HaveStatus {
+		s := snap.Status
+		v.Connected = time.Since(snap.Updated) < 8*time.Second && rh.sess.State() == client.StateConnected
+		v.Members, v.MaxMembers, v.Waiting = int(s.Members), int(s.MaxMembers), int(s.Waiting)
+		v.EgressKbps, v.IngressKbps, v.Version = s.EgressKbps, s.IngressKbps, s.Version
+		v.Uptime = time.Duration(s.UptimeSeconds) * time.Second
+		v.RegistryVersion, v.RulesVersion = s.RegistryVersion, s.RulesVersion
+	}
+	return v
+}
+
+func (rh *relayHost) invites() []invite.Info {
+	var out []invite.Info
+	now := time.Now()
+	for _, i := range rh.ctl.Snapshot().Invites {
+		out = append(out, invite.Info{ID: i.ID, Expires: now.Add(time.Duration(i.SecondsLeft) * time.Second), UsesLeft: int(i.UsesLeft), Reserved: i.Reserved})
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Expires.Before(out[b].Expires) })
+	return out
+}
+
+func (rh *relayHost) memberList() []server.MemberInfo {
+	online := map[[32]byte]bool{}
+	for _, m := range rh.ctl.Snapshot().Members {
+		online[m.Key] = true
+	}
+	var out []server.MemberInfo
+	for _, m := range rh.mem.List() {
+		out = append(out, server.MemberInfo{Key: m.Key, Fingerprint: proto.Fingerprint(m.Key), Name: m.Name, Added: m.Added,
+			Online: online[m.Key], CanJoinWithoutOwner: !m.NeedsOwner})
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Added.Before(out[b].Added) })
+	return out
+}
+
+// SetMemberCanJoinWithoutOwner switches whether a remembered member may join a
+// relay room while the owner is away (the registry flag, on by default). The
+// relay and the members learn it from the new signed registry.
+func (e *Engine) SetMemberCanJoinWithoutOwner(key [32]byte, can bool) error {
+	e.mu.Lock()
+	mem := e.mem
+	rh := e.rh
+	e.mu.Unlock()
+	if mem == nil {
+		if _, err := e.mustMembers(); err != nil {
+			return err
+		}
+		mem = e.mem
+	}
+	if _, err := mem.SetNeedsOwner(key, !can); err != nil {
+		return err
+	}
+	if rh != nil {
+		if err := rh.pushNow(); err != nil {
+			return relayErr(err)
+		}
+	}
+	e.refreshDocs()
+	e.notify()
+	return nil
+}
+
+func (e *Engine) mustMembers() (*members.Store, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, err := e.prepareHostLocked(); err != nil {
+		return nil, err
+	}
+	return e.mem, nil
+}
+
+// exportRelayCarry is exportCarry for a room on a relay: the room ID and epoch,
+// the documents, and the people allowed once who are in the room (their pass
+// names and signing keys; the passes themselves are held by the relay).
+func (e *Engine) exportRelayCarry(rh *relayHost) *hostCarry {
+	e.mu.Lock()
+	rs := e.rstate
+	e.mu.Unlock()
+	if rs == nil {
+		return nil
+	}
+	c := &hostCarry{Room: rs.Room(), Epoch: rs.Last()}
+	c.Registry, _ = rh.docs.Registry()
+	c.Rules, _ = rh.docs.Rules()
+	rh.mu.Lock()
+	for k, g := range rh.guests {
+		c.Pins = append(c.Pins, hostPin{X25519: k, Ed25519: bytes.Clone(g.sign), Name: g.name, PassID: g.id})
+	}
+	rh.mu.Unlock()
+	return c
+}

@@ -96,6 +96,10 @@ const (
 	// the reconnect window, so an "allow once" admission is kept (ByeLeave
 	// ends it).
 	ByeRestart = 4
+	// ByeRelayStopped is what a private relay says to everyone when its program
+	// stops (an upgrade, a restart of the service): the members of a relay room
+	// treat it as a lost connection and reconnect by themselves.
+	ByeRelayStopped = 5
 )
 
 // Roster entry flags.

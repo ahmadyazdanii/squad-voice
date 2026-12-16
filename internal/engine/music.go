@@ -698,6 +698,12 @@ func (e *Engine) mixMusic(deaf bool) bool {
 // again until they stop on their own side, which their client does when it
 // learns about it.
 func (e *Engine) StopUserMusic(userID uint8) error {
+	if rh, err := e.relayHostOf(); err == nil {
+		defer e.notify()
+		ctx, cancel := rh.ctx()
+		defer cancel()
+		return relayErr(rh.ctl.StopMusic(ctx, userID))
+	}
 	srv, err := e.server()
 	if err != nil {
 		return err

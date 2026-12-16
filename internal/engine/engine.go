@@ -32,6 +32,7 @@ import (
 	"squadvoice/internal/members"
 	"squadvoice/internal/music"
 	"squadvoice/internal/proto"
+	"squadvoice/internal/relaystore"
 	"squadvoice/internal/roomstate"
 	"squadvoice/internal/server"
 	"squadvoice/internal/share"
@@ -100,6 +101,10 @@ type Options struct {
 	MusicIcon        func(app MusicApp, size int) (*image.RGBA, error)
 	MusicWindowTitle func(exe string) string
 
+	// AwayHold and GuestWindow shorten the timers of a room without its owner
+	// (tests only; see client.Config).
+	AwayHold, GuestWindow time.Duration
+
 	// Prober proves that a share source or a music app saved for an update
 	// restart is still the same one (default: the real windows and processes).
 	Prober Prober
@@ -140,11 +145,14 @@ type Engine struct {
 	rstate      *roomstate.State
 	docs        atomic.Pointer[hostdocs.Docs] // the signed registry and rules of the room being hosted
 	dw          atomic.Pointer[docsWorker]    // keeps docs current while hosting
+	rhw         atomic.Pointer[relayHost]     // the same for a room on a relay
 	pinMu       sync.Mutex
 	pins        map[[32]byte][]byte // signing keys of the people allowed once, by device key
 	rooms       *client.RoomStore
 	mem         *members.Store
 	srv         *server.Server
+	rh          *relayHost // the relay the room is hosted on (instead of srv)
+	relays      *relaystore.Store
 	sess        *client.Session
 	hostKey     [32]byte // pinned host key of the current room, for per-user prefs
 	gen         uint64
@@ -400,7 +408,7 @@ func (e *Engine) userName() string {
 	return n
 }
 
-func (e *Engine) newSession(key proto.Keypair, dev identity.Device, rooms *client.RoomStore, m *udpsock.Meter, host *client.HostConfig) *client.Session {
+func (e *Engine) newSession(key proto.Keypair, dev identity.Device, rooms *client.RoomStore, m *udpsock.Meter, host *client.HostConfig, onControl func([]byte)) *client.Session {
 	var s *client.Session
 	x := dev.X25519
 	cc := client.Config{
@@ -411,6 +419,8 @@ func (e *Engine) newSession(key proto.Keypair, dev identity.Device, rooms *clien
 		OnShareKeyframe: e.onShareKeyframe, OnShareKeyIn: e.onShareKeyIn, OnRoomRekey: e.onRoomRekey,
 		DropIn:      func() bool { d := e.opt.VideoDropIn; return d != nil && d() }, // read when asked: tests set it later
 		OnMusicInfo: e.onMusicInfo, OnMusicMeta: e.onMusicMeta, OnMusicAudio: e.onMusicAudio, OnMusicNack: e.onMusicNack,
+		OnControl: onControl, OnRelayMove: e.onRelayMove,
+		AwayHold: e.opt.AwayHold, GuestWindow: e.opt.GuestWindow,
 	}
 	cc.OnCaps = func(c proto.Caps) { e.onCaps(s, c) }
 	cc.OnChange = func() { e.onClientChange(s) }
@@ -510,7 +520,8 @@ func (e *Engine) host(resume *server.ResumeState, carry *hostCarry) error {
 		Room: rs.Room(), Epochs: rs, KeyOf: srv.UserKey,
 		Vet: func(id e2e.PublicIdentity, name string) bool { return e.vet(srv, mem, id) },
 	}
-	sess := e.newSession(hostKey, ident, nil, m, hostCfg)
+	hostCfg.RelayMove = e.currentMove
+	sess := e.newSession(hostKey, ident, nil, m, hostCfg, nil)
 	e.startDocs(docs, srv, mem)
 	addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), srv.Addr().Port())
 	e.beginLocked(sess, srv, ident.X25519.Public, m)
@@ -542,7 +553,7 @@ func (e *Engine) Join(code string) error {
 		return err
 	}
 	m := new(udpsock.Meter)
-	sess := e.newSession(ident.X25519, ident, e.rooms, m, nil)
+	sess := e.newSession(ident.X25519, ident, e.rooms, m, nil, nil)
 	e.beginLocked(sess, nil, inv.HostKey, m)
 	if err := sess.ConnectInvite(code); err != nil {
 		e.abortUnlocked()
@@ -576,7 +587,7 @@ func (e *Engine) JoinRoom(id string) error {
 		return err
 	}
 	m := new(udpsock.Meter)
-	sess := e.newSession(ident.X25519, ident, e.rooms, m, nil)
+	sess := e.newSession(ident.X25519, ident, e.rooms, m, nil, nil)
 	e.beginLocked(sess, nil, room.HostKey, m)
 	if err := sess.ConnectRoom(*room); err != nil {
 		e.abortUnlocked()
@@ -665,8 +676,8 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 		e.mu.Unlock()
 		return
 	}
-	sess, srv := e.sess, e.srv
-	e.sess, e.srv = nil, nil
+	sess, srv, rh := e.sess, e.srv, e.rh
+	e.sess, e.srv, e.rh = nil, nil, nil
 	e.resuming = ""
 	e.meter.Store(nil)
 	e.peerLoss.Store(0)
@@ -683,6 +694,7 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 	e.shutdownShare()
 	e.shutdownMusic()
 	e.stopDocs()
+	e.stopRelayHost(rh)
 	// Close sends Bye; the server stops last so it can tell the others. For an
 	// update restart the server instead tells everyone it will be back, first,
 	// so the others do not see the host leave.
@@ -733,13 +745,18 @@ func (e *Engine) onServerChange() {
 // request arrived).
 func (e *Engine) checkNewPending() {
 	e.mu.Lock()
-	sess, srv := e.sess, e.srv
+	sess, srv, rh := e.sess, e.srv, e.rh
 	e.mu.Unlock()
-	if srv == nil || sess == nil {
+	if (srv == nil && rh == nil) || sess == nil {
 		return
 	}
 	newReq := false
-	pend := e.pendingViews(sess, srv)
+	var pend []server.PendingInfo
+	if rh != nil {
+		pend = rh.pending()
+	} else {
+		pend = e.pendingViews(sess, srv)
+	}
 	e.mu.Lock()
 	for _, p := range pend {
 		if !e.seenPending[p.ID] {
@@ -846,7 +863,7 @@ func (e *Engine) diffRosterLocked(roster []proto.RosterEntry, self int) []Cue {
 // saveLabelLocked names a saved room after its host once the roster shows who
 // that is.
 func (e *Engine) saveLabelLocked(roster []proto.RosterEntry) {
-	if e.labelSaved || e.srv != nil {
+	if e.labelSaved || e.srv != nil || e.rh != nil {
 		return
 	}
 	for _, u := range roster {
@@ -1175,6 +1192,10 @@ func (e *Engine) server() (*server.Server, error) {
 // CreateInvite makes an invite and returns its code for the clipboard. The UI
 // must never display the code.
 func (e *Engine) CreateInvite(expiry time.Duration, uses int) (string, error) {
+	if rh, err := e.relayHostOf(); err == nil {
+		defer e.notify()
+		return rh.createInvite(expiry, uses)
+	}
 	srv, err := e.server()
 	if err != nil {
 		return "", err
@@ -1189,6 +1210,12 @@ func (e *Engine) CreateInvite(expiry time.Duration, uses int) (string, error) {
 
 // InviteCode returns the code of an existing invite, for copying again.
 func (e *Engine) InviteCode(id [8]byte) (string, bool) {
+	if rh, err := e.relayHostOf(); err == nil {
+		rh.mu.Lock()
+		defer rh.mu.Unlock()
+		c, ok := rh.codes[id]
+		return c, ok
+	}
 	srv, err := e.server()
 	if err != nil {
 		return "", false
@@ -1198,6 +1225,13 @@ func (e *Engine) InviteCode(id [8]byte) (string, bool) {
 
 // RevokeInvite revokes an invite.
 func (e *Engine) RevokeInvite(id [8]byte) {
+	if rh, err := e.relayHostOf(); err == nil {
+		ctx, cancel := rh.ctx()
+		defer cancel()
+		_ = rh.ctl.RevokeInvite(ctx, id)
+		e.notify()
+		return
+	}
 	if srv, err := e.server(); err == nil {
 		srv.RevokeInvite(id)
 		e.notify()
@@ -1206,6 +1240,14 @@ func (e *Engine) RevokeInvite(id [8]byte) {
 
 // SetLocked locks or unlocks the room.
 func (e *Engine) SetLocked(l bool) {
+	if rh, err := e.relayHostOf(); err == nil {
+		rh.mu.Lock()
+		rh.locked = l
+		rh.mu.Unlock()
+		rh.wake()
+		e.notify()
+		return
+	}
 	if srv, err := e.server(); err == nil {
 		srv.SetLocked(l)
 		e.refreshDocs()
@@ -1245,6 +1287,10 @@ func (e *Engine) pendingViews(sess *client.Session, srv *server.Server) []server
 // with the name it asked for and its signing key; otherwise it is admitted until
 // it leaves (or is gone longer than the reconnect window).
 func (e *Engine) Allow(id uint32, remember bool) error {
+	if rh, err := e.relayHostOf(); err == nil {
+		defer e.notify()
+		return rh.allow(id, remember)
+	}
 	e.mu.Lock()
 	sess, srv, mem := e.sess, e.srv, e.mem
 	e.mu.Unlock()
@@ -1287,6 +1333,10 @@ func (e *Engine) Allow(id uint32, remember bool) error {
 
 // Deny rejects a waiting client.
 func (e *Engine) Deny(id uint32) error {
+	if rh, err := e.relayHostOf(); err == nil {
+		defer e.notify()
+		return rh.deny(id)
+	}
 	srv, err := e.server()
 	if err != nil {
 		return err
@@ -1297,6 +1347,10 @@ func (e *Engine) Deny(id uint32) error {
 
 // Kick removes a user and bans the device until the server restarts.
 func (e *Engine) Kick(userID uint8) error {
+	if rh, err := e.relayHostOf(); err == nil {
+		defer e.notify()
+		return rh.kickUser(userID)
+	}
 	srv, err := e.server()
 	if err != nil {
 		return err
@@ -1307,6 +1361,12 @@ func (e *Engine) Kick(userID uint8) error {
 
 // SetServerMuted mutes a user for everyone.
 func (e *Engine) SetServerMuted(userID uint8, m bool) error {
+	if rh, err := e.relayHostOf(); err == nil {
+		defer e.notify()
+		ctx, cancel := rh.ctx()
+		defer cancel()
+		return relayErr(rh.ctl.ServerMute(ctx, userID, m))
+	}
 	srv, err := e.server()
 	if err != nil {
 		return err
@@ -1317,6 +1377,10 @@ func (e *Engine) SetServerMuted(userID uint8, m bool) error {
 
 // RemoveMember forgets a remembered device and disconnects it.
 func (e *Engine) RemoveMember(key [32]byte) error {
+	if rh, err := e.relayHostOf(); err == nil {
+		defer e.notify()
+		return rh.removeMember(key)
+	}
 	srv, err := e.server()
 	if err != nil {
 		return err
@@ -1436,6 +1500,9 @@ func (e *Engine) startDocs(d *hostdocs.Docs, srv *server.Server, mem *members.St
 // refreshDocs asks the worker to bring the documents up to date. It never
 // blocks and may be called with any lock held.
 func (e *Engine) refreshDocs() {
+	if rh := e.rhw.Load(); rh != nil {
+		rh.wake()
+	}
 	if w := e.dw.Load(); w != nil {
 		select {
 		case w.kick <- struct{}{}:
@@ -1467,6 +1534,10 @@ type hostCarry struct {
 type hostPin struct {
 	X25519  [32]byte `json:"x"`
 	Ed25519 []byte   `json:"ed"`
+	// Name is the name signed into the pass of a person allowed once on a relay.
+	Name string `json:"name,omitempty"`
+	// PassID is the ID of that pass (so that the owner can end it later).
+	PassID [8]byte `json:"pass,omitempty"`
 }
 
 // exportCarry captures hostCarry for a resume file. admitted are the device

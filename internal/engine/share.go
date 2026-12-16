@@ -672,6 +672,12 @@ func policyName(p server.SharePolicy) config.SharePolicy {
 // share again until they stop on their own side, which their client does when
 // it learns about it.
 func (e *Engine) StopUserShare(userID uint8) error {
+	if rh, err := e.relayHostOf(); err == nil {
+		defer e.notify()
+		ctx, cancel := rh.ctx()
+		defer cancel()
+		return relayErr(rh.ctl.StopShare(ctx, userID))
+	}
 	srv, err := e.server()
 	if err != nil {
 		return err
@@ -699,8 +705,12 @@ func (e *Engine) SetShareUploadLimit(kbps int) {
 // applyShareHost pushes the share settings to the server when hosting.
 func (e *Engine) applyShareHost() {
 	e.mu.Lock()
-	srv := e.srv
+	srv, rh := e.srv, e.rh
 	e.mu.Unlock()
+	if rh != nil {
+		rh.wake() // the rules document is signed again and pushed
+		return
+	}
 	if srv == nil {
 		return
 	}

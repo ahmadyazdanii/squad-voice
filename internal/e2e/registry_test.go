@@ -37,9 +37,16 @@ func TestRegistryRoundTrip(t *testing.T) {
 		big.Entries = append(big.Entries, RegistryEntry{Identity: newTestDevice(t, byte(10+i)).pub(), Name: strings.Repeat("n", MaxNameBytes)})
 	}
 	sortRegistry(big)
+	for i := 0; i < MaxEndedPassesInRegistry; i++ {
+		big.Ended = append(big.Ended, PassID{byte(i), 1})
+	}
 	bs, err := big.Sign(o.sign)
-	if err != nil || len(bs) != MaxSignedRegistry {
+	if err != nil || len(bs) != MaxSignedRegistry || MaxSignedRegistry != 6991 {
 		t.Fatal(err, len(bs), MaxSignedRegistry)
+	}
+	// it still fits seven chunks of 1000 bytes and the pairwise plaintext limit
+	if MaxSignedRegistry > 7*1000 || MaxSignedRegistry+1 > MaxPairPlain {
+		t.Fatal("the largest registry does not fit the transports")
 	}
 	if _, err := ParseSignedRegistry(bs, o.pub()); err != nil {
 		t.Fatal(err)
@@ -328,5 +335,45 @@ func TestRelayMove(t *testing.T) {
 	}
 	if _, err := tr.Accept(sg(4)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRegistryEndedPasses(t *testing.T) {
+	o, a := newTestDevice(t, 1), newTestDevice(t, 2)
+	r := testRegistry(t, o, 3, a)
+	r.Ended = []PassID{{1}, {2}, {3}}
+	signed, err := r.Sign(o.sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseSignedRegistry(signed, o.pub())
+	if err != nil || len(got.Ended) != 3 || got.Ended[0] != (PassID{1}) || got.Ended[2] != (PassID{3}) {
+		t.Fatal(err, got)
+	}
+	// a duplicate, too many, and a count that does not match the bytes are malformed
+	for name, ended := range map[string][]PassID{"duplicate": {{1}, {1}}, "too many": make([]PassID, MaxEndedPassesInRegistry+1)} {
+		for i := range ended {
+			if name == "too many" {
+				ended[i] = PassID{byte(i), 9}
+			}
+		}
+		bad := testRegistry(t, o, 4, a)
+		bad.Ended = ended
+		if _, err := bad.Sign(o.sign); err == nil {
+			t.Fatalf("%s: signed", name)
+		}
+	}
+	body := signed[:len(signed)-ed25519.SignatureSize]
+	for _, mut := range []func([]byte) []byte{
+		func(b []byte) []byte { b[len(b)-8*3-1] = 4; return b },               // count too high for the bytes
+		func(b []byte) []byte { b[len(b)-8*3-1] = 2; return b },               // count too low
+		func(b []byte) []byte { return append(b, 0) },                         // trailing byte
+		func(b []byte) []byte { copy(b[len(b)-8:], b[len(b)-16:]); return b }, // duplicate
+	} {
+		b := mut(bytes.Clone(body))
+		forged := append(b, ed25519.Sign(o.sign, signedInput(LabelRegistry, b))...)
+		if _, err := ParseSignedRegistry(forged, o.pub()); err == nil {
+			t.Fatal("a malformed ended list was accepted")
+		}
 	}
 }

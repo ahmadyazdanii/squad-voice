@@ -30,6 +30,14 @@ type Room struct {
 	HostSign   [32]byte
 	HostDevice [32]byte
 	RoomID     e2e.RoomID
+	// Relay: the room lives on a private relay (HostKey is the relay's key and
+	// Candidates are its addresses). Registry and Rules are the newest owner-signed
+	// documents this member holds, Pass its own guest pass, MoveVersion the
+	// version of the newest RelayMove it accepted (docs/02 2.15).
+	Relay           bool
+	Registry, Rules []byte
+	Pass            []byte
+	MoveVersion     uint32
 }
 
 // Pinned reports whether the room carries the keys protocol v2 needs.
@@ -53,6 +61,11 @@ type roomJSON struct {
 	HostSign   string    `json:"hostSign,omitempty"`
 	HostDevice string    `json:"hostDevice,omitempty"`
 	RoomID     string    `json:"roomID,omitempty"`
+	Relay      bool      `json:"relay,omitempty"`
+	Registry   string    `json:"registry,omitempty"`
+	Rules      string    `json:"rules,omitempty"`
+	Pass       string    `json:"pass,omitempty"`
+	MoveVer    uint32    `json:"moveVersion,omitempty"`
 }
 
 // RoomStore persists rooms.json. Safe for concurrent use.
@@ -88,8 +101,21 @@ func OpenRoomStore(path string) (*RoomStore, error) {
 		if err != nil || len(b) != 32 || len(rs.rooms) >= MaxRooms {
 			return nil, errors.New("rooms: corrupt file")
 		}
-		r := Room{Label: j.Label, LastJoined: j.LastJoined}
+		r := Room{Label: j.Label, LastJoined: j.LastJoined, Relay: j.Relay, MoveVersion: j.MoveVer}
 		copy(r.HostKey[:], b)
+		for _, f := range []struct {
+			dst *[]byte
+			src string
+		}{{&r.Registry, j.Registry}, {&r.Rules, j.Rules}, {&r.Pass, j.Pass}} {
+			if f.src == "" {
+				continue
+			}
+			d, err := hex.DecodeString(f.src)
+			if err != nil || len(d) > 16<<10 {
+				return nil, errors.New("rooms: corrupt file")
+			}
+			*f.dst = d
+		}
 		if !decodeHex(r.HostSign[:], j.HostSign) || !decodeHex(r.HostDevice[:], j.HostDevice) || !decodeHex(r.RoomID[:], j.RoomID) {
 			return nil, errors.New("rooms: corrupt file")
 		}
@@ -175,7 +201,8 @@ func (rs *RoomStore) saveLocked() error {
 	}
 	f := roomFile{Version: 1}
 	for _, r := range rs.rooms {
-		j := roomJSON{HostKey: r.ID(), Label: r.Label, LastJoined: r.LastJoined}
+		j := roomJSON{HostKey: r.ID(), Label: r.Label, LastJoined: r.LastJoined, Relay: r.Relay, MoveVer: r.MoveVersion,
+			Registry: hex.EncodeToString(r.Registry), Rules: hex.EncodeToString(r.Rules), Pass: hex.EncodeToString(r.Pass)}
 		if r.Pinned() {
 			j.HostSign, j.HostDevice, j.RoomID = hex.EncodeToString(r.HostSign[:]), hex.EncodeToString(r.HostDevice[:]), hex.EncodeToString(r.RoomID[:])
 		}

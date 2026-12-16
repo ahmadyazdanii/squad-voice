@@ -9,13 +9,13 @@ import (
 
 func testPass(t testing.TB, g testDevice) *GuestPass {
 	t.Helper()
-	return &GuestPass{Room: testRoom, ID: PassID{1, 2, 3, 4, 5, 6, 7, 8}, Guest: g.pub()}
+	return &GuestPass{Room: testRoom, ID: PassID{1, 2, 3, 4, 5, 6, 7, 8}, Guest: g.pub(), Name: "Guest"}
 }
 
 func TestGuestPass(t *testing.T) {
 	o, g, other, evil := newTestDevice(t, 1), newTestDevice(t, 2), newTestDevice(t, 3), newTestDevice(t, 99)
 	signed, err := testPass(t, g).Sign(o.sign)
-	if err != nil || len(signed) != SignedGuestPassLen {
+	if err != nil || len(signed) != MinSignedGuestPassLen-1+len("Guest") {
 		t.Fatal(err, len(signed))
 	}
 	owner := o.pub().Ed25519
@@ -52,7 +52,7 @@ func TestGuestPass(t *testing.T) {
 		t.Fatal("no owner key")
 	}
 	// domain separation
-	body := signed[:guestPassBodyLen]
+	body := signed[:len(signed)-ed25519.SignatureSize]
 	for _, label := range []string{LabelRegistry, LabelRules, LabelRoster, ""} {
 		x := append(bytes.Clone(body), ed25519.Sign(o.sign, signedInput(label, body))...)
 		if _, err := VerifyGuestPass(x, testRoom, owner); err == nil {
@@ -64,8 +64,19 @@ func TestGuestPass(t *testing.T) {
 	if _, err := VerifyGuestPass(self, testRoom, owner); err == nil {
 		t.Fatal("self-signed pass accepted")
 	}
-	if _, err := (&GuestPass{Room: testRoom}).Sign(o.sign); err == nil {
+	if _, err := (&GuestPass{Room: testRoom, Name: "x"}).Sign(o.sign); err == nil {
 		t.Fatal("pass without guest identity signed")
+	}
+	// the name is part of what is signed, and must be a canonical name
+	for _, name := range []string{"", " pad ", string(make([]byte, MaxNameBytes+1)), "bad\x00name"} {
+		pp := testPass(t, g)
+		pp.Name = name
+		if _, err := pp.Sign(o.sign); err == nil {
+			t.Fatalf("pass with name %q signed", name)
+		}
+	}
+	if p.Name != "Guest" {
+		t.Fatalf("name %q", p.Name)
 	}
 }
 

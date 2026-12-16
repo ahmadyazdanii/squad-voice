@@ -66,6 +66,9 @@ type HostView struct {
 	Members []server.MemberInfo
 	Locked  bool
 	Network server.NetworkStatus
+	// Mode says where the room is hosted; Relay is set for a room on a relay.
+	Mode  HostMode
+	Relay *RelayStatusView
 	// SharePolicy says who may share their screen; ShareUploadLimitKbps caps
 	// the video the host relays (0 = automatic).
 	SharePolicy          config.SharePolicy
@@ -119,9 +122,15 @@ func newDataView(r udpsock.Rates, tu, td, vu, vd, mu, md uint64) DataView {
 
 // Snapshot is a consistent view for the UI.
 type Snapshot struct {
-	Phase      Phase
-	Hosting    bool
-	SafetyCode string
+	Phase   Phase
+	Hosting bool
+	// HostMode: where the room being hosted lives (HostNone when not hosting).
+	HostMode HostMode
+	// RelayRoom: the room (hosted or joined) lives on a private relay. OwnerAway:
+	// it is a relay room whose owner is not here, so the members run it
+	// themselves (docs/02 2.15); names are the ones the owner signed.
+	RelayRoom, OwnerAway bool
+	SafetyCode           string
 	// EndReason is set after a session ended on its own or was left; the UI
 	// shows EndText until DismissEnded or the next Host or Join.
 	EndReason client.Reason
@@ -193,7 +202,7 @@ func ReasonText(r client.Reason) string {
 // Snapshot captures the current state.
 func (e *Engine) Snapshot() Snapshot {
 	e.mu.Lock()
-	sess, srv, end, dismissed := e.sess, e.srv, e.endReason, e.dismissGen == e.gen
+	sess, srv, rh, end, dismissed := e.sess, e.srv, e.rh, e.endReason, e.dismissGen == e.gen
 	e.mu.Unlock()
 
 	var s Snapshot
@@ -216,7 +225,14 @@ func (e *Engine) Snapshot() Snapshot {
 		return s
 	}
 	st := sess.Status()
-	s.Hosting = srv != nil
+	s.Hosting = srv != nil || rh != nil
+	switch {
+	case rh != nil:
+		s.HostMode = HostRelay
+	case srv != nil:
+		s.HostMode = HostLocal
+	}
+	s.RelayRoom, s.OwnerAway = st.RelayRoom || rh != nil, st.OwnerAway
 	if meter := e.meter.Load(); meter != nil {
 		tu, td := meter.Totals()
 		vu, vd := meter.VideoTotals()
@@ -264,7 +280,7 @@ func (e *Engine) Snapshot() Snapshot {
 				v.PingMs = int(st.RTT / time.Millisecond)
 				v.UpLossPct, v.DownLossPct = st.UpLossPct, st.DownLossPct
 				v.LossPct = max(st.UpLossPct, st.DownLossPct, 0)
-				v.LinkKnown = srv == nil // the host's own client talks over loopback
+				v.LinkKnown = srv == nil // the host's own client talks over loopback (a relay host's goes over the network)
 				v.Speaking = s.Talking
 				s.Self = v
 			} else if rm := e.remoteByID(u.ID); rm != nil {
@@ -282,12 +298,23 @@ func (e *Engine) Snapshot() Snapshot {
 		})
 	}
 	s.Music = e.musicView(sess, s.Users, int(st.UserID))
+	if rh != nil {
+		st := e.cfg.Get()
+		rh.mu.Lock()
+		locked := rh.locked
+		rh.mu.Unlock()
+		s.Host = &HostView{
+			Pending: rh.pending(), Invites: rh.invites(), Members: rh.memberList(), Locked: locked,
+			SharePolicy: st.SharePolicy, ShareUploadLimitKbps: st.ShareUploadLimitKbps, MusicPolicy: st.MusicPolicy,
+			Mode: HostRelay, Relay: rh.status(),
+		}
+	}
 	if srv != nil {
 		s.Host = &HostView{
 			Pending: e.pendingViews(sess, srv), Invites: srv.Invites(), Members: srv.Members(),
 			Locked: srv.Locked(), Network: srv.Status(),
 			SharePolicy: policyName(srv.SharePolicy()), ShareUploadLimitKbps: srv.ShareUploadLimit(),
-			MusicPolicy: musicHostPolicy(srv),
+			MusicPolicy: musicHostPolicy(srv), Mode: HostLocal,
 		}
 	}
 	return s

@@ -894,3 +894,78 @@ func TestOwnerReconnectReplacesItsSession(t *testing.T) {
 	default:
 	}
 }
+
+// A person allowed with "Allow and remember" is admitted for the run only until
+// the registry holds them; from then on the registry alone decides, so their
+// switch "can join without the owner" counts when the owner leaves, whether the
+// registry reached the relay before or after the decision.
+func TestRememberedMemberIsAdmittedByTheRegistryAlone(t *testing.T) {
+	t.Parallel()
+	for _, registryFirst := range []bool{true, false} {
+		g := newRig(t, relaytest.Options{})
+		d := relaytest.NewDevice(t)
+		inv := g.invite(invOpts())
+		c, err := g.r.DialInvite(d, inv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := g.waitWaiting(1)
+		if registryFirst {
+			g.pushRegistry(1, relaytest.Entry(d, "Needs", false))
+		}
+		if err := g.oc.Controller().Allow(g.ctx, w[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		if !registryFirst {
+			g.pushRegistry(1, relaytest.Entry(d, "Needs", false))
+		}
+		waitAdmitted(t, c)
+		g.ownerAway()
+		select {
+		case <-c.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatalf("registryFirst=%v: a remembered member who needs the owner stays while the owner is away", registryFirst)
+		}
+		g.refused(d)
+	}
+}
+
+// A registry that lists a guest pass as ended ends it on the relay: the guest
+// that holds it is sent away at once and is refused afterwards, also after the
+// relay restarts; a new pass for the same person works.
+func TestRegistryEndsListedGuestPasses(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, relaytest.Options{})
+	guest := relaytest.NewDevice(t)
+	gc, passID := g.joinOnce(guest)
+	if g.r.Srv().RelayInfo().Passes != 1 {
+		t.Fatal("no pass")
+	}
+	if err := g.oc.Controller().PushRegistry(g.ctx, g.owner.RegistryEnded(t, 1, []e2e.PassID{passID})); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gc.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the guest of an ended pass stays")
+	}
+	if g.r.Srv().RelayInfo().Passes != 0 {
+		t.Fatal("the pass is still active")
+	}
+	g.refused(guest)
+	g.ownerAway()
+	g.refused(guest)
+	g.r.Restart()
+	g.ownerBack()
+	g.refused(guest)
+	// allowed again with a new pass: fine
+	gc2, id2 := g.joinOnce(guest)
+	if id2 == passID {
+		t.Fatal("same pass")
+	}
+	select {
+	case <-gc2.Done():
+		t.Fatal("the new pass was refused")
+	case <-time.After(300 * time.Millisecond):
+	}
+}

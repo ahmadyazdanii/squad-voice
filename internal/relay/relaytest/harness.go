@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -99,6 +100,13 @@ func (r *Relay) start() {
 		r.T.Fatal(err)
 	}
 	r.Addr = relaywire.Address{Key: k.Public, Candidates: []netip.AddrPort{run.Addr}}
+}
+
+// Start starts the relay again after Stop or Kill, on the same directory (and
+// the same address when Options.Listen was set).
+func (r *Relay) Start() {
+	r.T.Helper()
+	r.start()
 }
 
 // Stop stops the relay (every session gets a Bye).
@@ -229,6 +237,12 @@ func (r *Relay) DialInvite(d *Device, inv *relayctl.Invite) (*relayctl.Conn, err
 // Registry signs a registry of the owner's room.
 func (o *Owner) Registry(t testing.TB, version uint32, entries ...e2e.RegistryEntry) []byte {
 	t.Helper()
+	return o.RegistryEnded(t, version, nil, entries...)
+}
+
+// RegistryEnded is Registry that also lists ended guest passes.
+func (o *Owner) RegistryEnded(t testing.TB, version uint32, ended []e2e.PassID, entries ...e2e.RegistryEntry) []byte {
+	t.Helper()
 	// Entries must be ascending by X25519 key.
 	sorted := append([]e2e.RegistryEntry(nil), entries...)
 	for i := 1; i < len(sorted); i++ {
@@ -236,7 +250,7 @@ func (o *Owner) Registry(t testing.TB, version uint32, entries ...e2e.RegistryEn
 			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
 		}
 	}
-	reg := &e2e.Registry{Room: o.Room, Version: version, Owner: o.ID, Entries: sorted}
+	reg := &e2e.Registry{Room: o.Room, Version: version, Owner: o.ID, Entries: sorted, Ended: ended}
 	b, err := reg.Sign(o.Sign)
 	if err != nil {
 		t.Fatal(err)
@@ -267,7 +281,7 @@ func (o *Owner) Rules(t testing.TB, version uint32, share, music e2e.Policy, lim
 // Pass signs a guest pass for a device.
 func (o *Owner) Pass(t testing.TB, guest *Device) ([]byte, e2e.PassID) {
 	t.Helper()
-	b, id, err := relayctl.NewGuestPass(o.Sign, o.Room, guest.ID)
+	b, id, err := relayctl.NewGuestPass(o.Sign, o.Room, guest.ID, "Guest")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,4 +299,16 @@ func Eventually(t testing.TB, d time.Duration, what string, f func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timeout waiting for %s", what)
+}
+
+// FreeAddr returns a loopback UDP address that was free a moment ago, for
+// Options.Listen of a relay that is restarted on the same address.
+func FreeAddr(t testing.TB) string {
+	t.Helper()
+	l, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.LocalAddr().String()
 }

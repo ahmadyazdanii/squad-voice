@@ -18,6 +18,7 @@ import (
 	"squadvoice/internal/proto"
 	"squadvoice/internal/relay/relaytest"
 	"squadvoice/internal/relayctl"
+	"squadvoice/internal/relaywire"
 )
 
 func cliTimings() client.Timings {
@@ -130,7 +131,7 @@ func TestRelayCarriesAnEndToEndRoomBlindly(t *testing.T) {
 		}
 		return false
 	})
-	pass, _, err := relayctl.NewGuestPass(owner.Sign, owner.Room, join.Identity)
+	pass, _, err := relayctl.NewGuestPass(owner.Sign, owner.Room, join.Identity, join.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +155,12 @@ func TestRelayCarriesAnEndToEndRoomBlindly(t *testing.T) {
 	}
 	for i, p := range tl.all {
 		for _, secret := range [][]byte{[]byte(ownerName), []byte(aliceName), []byte("SecretName"), []byte("PLAINTEXT-VOICE"), marker[:12]} {
+			// The guest pass is the owner's own signed document and carries the name
+			// the owner approved (members show it while the owner is away), so the
+			// relay sees that one name, in the Decide that holds the pass.
+			if p[0] == relaywire.MsgDecide && bytes.Contains([]byte(aliceName), secret) {
+				continue
+			}
 			if bytes.Contains(p, secret) {
 				t.Fatalf("payload %d (type %#x) shows %q to the relay", i, p[0], secret)
 			}
@@ -174,7 +181,7 @@ func TestRelayUsesNoContentKeyCode(t *testing.T) {
 	allowed := map[string]bool{
 		"PublicIdentity": true, "RoomID": true, "ParseSignedRegistry": true, "ParseSignedRules": true, "VerifyGuestPass": true,
 		"VerifyBinding": true, "NewRegistryTracker": true, "NewRulesTracker": true, "MaxSignedRegistry": true, "SignedRulesLen": true,
-		"SignedGuestPassLen": true, "MaxEndedPasses": true, "ErrWrongRoom": true, "ErrVersionStale": true, "RegistryTracker": true,
+		"MinSignedGuestPassLen": true, "MaxSignedGuestPassLen": true, "MaxEndedPasses": true, "ErrWrongRoom": true, "ErrVersionStale": true, "RegistryTracker": true,
 		"RulesTracker": true, "Registry": true, "Rules": true,
 	}
 	dirs := []string{".", "../server", "../relayctl", "../relaywire"}

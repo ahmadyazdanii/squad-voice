@@ -21,6 +21,8 @@ type RegistryInfo struct {
 	Room    [8]byte
 	Version uint32
 	Entries []RegistryEntryInfo
+	// Ended are the guest passes the owner ended, oldest first.
+	Ended [][8]byte
 }
 
 // RulesInfo is what the relay needs from verified signed rules. The policy

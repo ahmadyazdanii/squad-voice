@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,6 +118,18 @@ type room struct {
 	hostID e2e.PublicIdentity
 	roomID e2e.RoomID
 	ident  proto.Keypair
+	// hostSign is the host's signing key; move is the RelayMove its session hands
+	// to its members (nil: none).
+	hostSign ed25519.PrivateKey
+	move     atomic.Pointer[[]byte]
+}
+
+func (r *room) setMove(b []byte) { r.move.Store(&b) }
+func (r *room) getMove() []byte {
+	if p := r.move.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 func newRoom(t *testing.T) *room {
@@ -125,6 +138,7 @@ func newRoom(t *testing.T) *room {
 	r.ident = key(t)
 	hostKey := key(t)
 	_, hostSign, _ := ed25519.GenerateKey(rand.Reader)
+	r.hostSign = hostSign
 	rand.Read(r.roomID[:])
 	mem, err := members.Open("")
 	if err != nil {
@@ -158,7 +172,7 @@ func newRoom(t *testing.T) *room {
 	ident := r.ident
 	r.host = newNode(t, "Host", hostKey, hostSign, func(c *client.Config) {
 		c.E2EKey = &ident
-		c.Host = &client.HostConfig{Room: r.roomID, Epochs: epochs, KeyOf: srv.UserKey}
+		c.Host = &client.HostConfig{Room: r.roomID, Epochs: epochs, KeyOf: srv.UserKey, RelayMove: r.getMove}
 	})
 	if err := r.host.s.ConnectDirect(r.ident.Public, srv.Addr()); err != nil {
 		t.Fatal(err)

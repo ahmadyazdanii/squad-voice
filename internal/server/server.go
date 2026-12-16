@@ -379,8 +379,12 @@ func (s *Server) shutdownWith(bye bool, restartSeconds uint16) {
 				}
 			}
 			s.mu.RUnlock()
+			reason := byte(proto.ByeHostClosed)
+			if s.rel != nil {
+				reason = proto.ByeRelayStopped
+			}
 			for _, sc := range all {
-				s.sendBye(sc, proto.ByeHostClosed)
+				s.sendBye(sc, reason)
 			}
 		}
 		close(s.done)

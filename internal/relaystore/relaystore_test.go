@@ -1,0 +1,155 @@
+package relaystore
+
+import (
+	"net/netip"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"squadvoice/internal/e2e"
+	"squadvoice/internal/proto"
+	"squadvoice/internal/relaywire"
+)
+
+func testRelay(t *testing.T, label string) Relay {
+	t.Helper()
+	k, err := proto.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := relaywire.Address{Key: k.Public, Candidates: nil}
+	a.Candidates = append(a.Candidates, mustAP("203.0.113.5:7788"))
+	text, err := a.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Relay{Addr: text, Key: a.Key, Candidates: a.Candidates, Room: e2e.RoomID{1, 2, 3}, Label: label, Claimed: time.Now()}
+}
+
+func TestStoreSavesAndReloadsAndKeepsNoSecret(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relays.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := testRelay(t, "Home")
+	if err := s.Upsert(r); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := s2.ByID(r.ID())
+	if !ok || got.Label != "Home" || got.Room != r.Room || got.Key != r.Key || len(got.Candidates) != 1 {
+		t.Fatalf("%+v %v", got, ok)
+	}
+	raw, _ := os.ReadFile(path)
+	if len(raw) == 0 || containsSecretish(raw) {
+		t.Fatalf("file: %s", raw)
+	}
+	if err := s2.Remove(r.Key); err != nil {
+		t.Fatal(err)
+	}
+	if len(s2.List()) != 0 {
+		t.Fatal("not removed")
+	}
+}
+
+func containsSecretish(b []byte) bool {
+	for _, w := range []string{"code", "private", "secret", "password"} {
+		if indexFold(string(b), w) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func indexFold(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if equalFold(s[i:i+len(sub)], sub) {
+			return i
+		}
+	}
+	return -1
+}
+
+func equalFold(a, b string) bool {
+	for i := range a {
+		x, y := a[i], b[i]
+		if x >= 'A' && x <= 'Z' {
+			x += 32
+		}
+		if y >= 'A' && y <= 'Z' {
+			y += 32
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
+
+func TestDamagedFileIsAnErrorAndIsNotOverwritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relays.json")
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); err == nil {
+		t.Fatal("a damaged file was accepted")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "{not json" {
+		t.Fatal("the damaged file was changed")
+	}
+	// an address that does not decode is damage too
+	if err := os.WriteFile(path, []byte(`{"version":1,"relays":[{"addr":"SQR1-0000","room":"0102030405060708"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); err == nil {
+		t.Fatal("a bad address was accepted")
+	}
+}
+
+func TestMoveVersionsOnlyGoUpAndSurviveACrash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relays.json")
+	s, _ := Open(path)
+	r := testRelay(t, "R")
+	if err := s.Upsert(r); err != nil {
+		t.Fatal(err)
+	}
+	var last uint32
+	for i := 0; i < 20; i++ {
+		v, err := s.NextMoveVersion(r.Key)
+		if err != nil || v <= last {
+			t.Fatalf("version %d after %d: %v", v, last, err)
+		}
+		last = v
+	}
+	// a restart (or a crash right after a version was handed out) never repeats one
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s2.NextMoveVersion(r.Key)
+	if err != nil || v <= last {
+		t.Fatalf("after a restart: %d, last %d, %v", v, last, err)
+	}
+	if _, err := s2.NextMoveVersion([32]byte{9}); err == nil {
+		t.Fatal("a version for a relay that is not saved")
+	}
+}
+
+func TestAtMostMaxRelays(t *testing.T) {
+	s, _ := Open("")
+	for i := 0; i < MaxRelays; i++ {
+		if err := s.Upsert(testRelay(t, "r")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Upsert(testRelay(t, "one too many")); err == nil {
+		t.Fatal("too many relays accepted")
+	}
+}
+
+func mustAP(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }

@@ -240,8 +240,8 @@ func (t *RosterTracker) Accept(b []byte) (*Roster, error) {
 	if r.Room != t.room {
 		return nil, ErrRosterRoom
 	}
-	if r.Epoch == 0 || r.Epoch <= t.epoch {
-		return nil, ErrRosterStale
+	if r.Epoch == 0 || r.Epoch <= t.epoch || r.Epoch >= AwayEpochBit {
+		return nil, ErrRosterStale // never accept an epoch of the away space
 	}
 	t.epoch, t.last = r.Epoch, r
 	return r, nil

@@ -202,9 +202,10 @@ func ParseRevokeInvite(b []byte) (RevokeInvite, error) {
 }
 
 // Decide answers a person in the waiting room. Pass is the signed guest pass
-// (e2e.SignedGuestPassLen bytes) and is present exactly for DecideOnce.
+// (between MinSignedGuestPassLen and MaxSignedGuestPassLen bytes: it carries the
+// guest's name) and is present exactly for DecideOnce.
 //
-//	type(1)=0x23 | seq(2) | waiting id(4) | decision(1) | [guest pass(145)]
+//	type(1)=0x23 | seq(2) | waiting id(4) | decision(1) | [guest pass(147 to 178)]
 type Decide struct {
 	Seq      uint16
 	WaitID   uint32
@@ -214,9 +215,11 @@ type Decide struct {
 
 const (
 	decideFixed = 1 + 2 + 4 + 1
-	// SignedGuestPassLen is e2e.SignedGuestPassLen; it is repeated here so that
-	// this package does not depend on the cryptographic core (checked by a test).
-	SignedGuestPassLen = 1 + 8 + 8 + 32 + 32 + ed25519.SignatureSize
+	// MinSignedGuestPassLen and MaxSignedGuestPassLen are e2e.MinSignedGuestPassLen
+	// and e2e.MaxSignedGuestPassLen; they are repeated here so that this package
+	// does not depend on the cryptographic core (checked by a test).
+	MinSignedGuestPassLen = 1 + 8 + 8 + 32 + 32 + 1 + 1 + ed25519.SignatureSize
+	MaxSignedGuestPassLen = 1 + 8 + 8 + 32 + 32 + 1 + 32 + ed25519.SignatureSize
 )
 
 // AppendDecide appends the message.
@@ -243,7 +246,7 @@ func ParseDecide(b []byte) (Decide, error) {
 			return Decide{}, ErrMalformed
 		}
 	case DecideOnce:
-		if len(b) != decideFixed+SignedGuestPassLen {
+		if len(b) < decideFixed+MinSignedGuestPassLen || len(b) > decideFixed+MaxSignedGuestPassLen {
 			return Decide{}, ErrMalformed
 		}
 		m.Pass = append([]byte(nil), b[decideFixed:]...)

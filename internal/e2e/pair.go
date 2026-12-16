@@ -40,9 +40,9 @@ const (
 
 // Pairwise size bounds.
 const (
-	// MaxPairPlain bounds one pairwise plaintext (a signed roster is the
-	// largest message, MaxSignedRosterLen+1).
-	MaxPairPlain = 4096
+	// MaxPairPlain bounds one pairwise plaintext (a signed registry is the
+	// largest message, MaxSignedRegistry+1, about 6.5 KB; a roster is 3 KB).
+	MaxPairPlain = 8192
 	// pairCounterLen is the explicit counter in front of each transport message.
 	pairCounterLen = 8
 	gcmTagLen      = 16
