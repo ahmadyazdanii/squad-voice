@@ -512,7 +512,17 @@ func (rh *relayHost) run() {
 	defer close(rh.done)
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	wasUp := false
 	for {
+		// After every (re)connect the owner asks the relay for its state at once
+		// and brings the documents up to date.
+		up := rh.sess.State() == client.StateConnected
+		if up && !wasUp {
+			ctx, cancel := rh.ctx()
+			_ = rh.ctl.Sync(ctx)
+			cancel()
+		}
+		wasUp = up
 		rh.syncDocs()
 		rh.forgetGuests()
 		select {
