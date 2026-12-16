@@ -264,12 +264,19 @@ func (s *Server) relayMusicMeta(sc *sess, m proto.MusicMetaWire, now int64) {
 	}
 	key := c.key()
 	owner := cur.owner
+	// Who has what is noted before the lock is given up: otherwise syncMusicMeta
+	// could run in between, see nobody served, and send the same data again.
+	room := *s.room.Load()
+	for _, v := range room {
+		if v != owner {
+			v.metaKey.Store(key)
+		}
+	}
 	s.mh.mu.Unlock()
-	for _, v := range *s.room.Load() {
+	for _, v := range room {
 		if v == owner {
 			continue
 		}
-		v.metaKey.Store(key)
 		for _, q := range again {
 			s.sendPayloadKind(v, q, kindMusic)
 		}
@@ -293,13 +300,16 @@ func (s *Server) syncMusicMeta(now int64) {
 	}
 	var buf [2 + proto.MaxMusicArtChunks][]byte
 	pls := cur.meta.payloads(buf[:0])
-	owner := cur.owner
-	s.mh.mu.Unlock()
+	var to []*sess
 	for _, v := range *s.room.Load() {
-		if v == owner || v.state.Load() != stAdmitted || (!again && v.metaKey.Load() == key) {
+		if v == cur.owner || v.state.Load() != stAdmitted || (!again && v.metaKey.Load() == key) {
 			continue
 		}
 		v.metaKey.Store(key)
+		to = append(to, v)
+	}
+	s.mh.mu.Unlock()
+	for _, v := range to {
 		for _, p := range pls {
 			s.sendPayloadKind(v, p, kindMusic)
 		}
