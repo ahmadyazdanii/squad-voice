@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -99,6 +100,13 @@ func (r *Relay) start() {
 		r.T.Fatal(err)
 	}
 	r.Addr = relaywire.Address{Key: k.Public, Candidates: []netip.AddrPort{run.Addr}}
+}
+
+// Start starts the relay again after Stop or Kill, on the same directory (and
+// the same address when Options.Listen was set).
+func (r *Relay) Start() {
+	r.T.Helper()
+	r.start()
 }
 
 // Stop stops the relay (every session gets a Bye).
@@ -285,4 +293,16 @@ func Eventually(t testing.TB, d time.Duration, what string, f func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timeout waiting for %s", what)
+}
+
+// FreeAddr returns a loopback UDP address that was free a moment ago, for
+// Options.Listen of a relay that is restarted on the same address.
+func FreeAddr(t testing.TB) string {
+	t.Helper()
+	l, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.LocalAddr().String()
 }

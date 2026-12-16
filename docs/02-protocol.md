@@ -316,9 +316,9 @@ Sent in either direction, **3 times**.
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x06` |
-| reason | 1 (u8) | `0` leave, `1` kicked, `2` host closed, `3` denied, `4` restart |
+| reason | 1 (u8) | `0` leave, `1` kicked, `2` host closed, `3` denied, `4` restart, `5` relay stopped |
 
-Payload size: 2 bytes. Denied and kicked clients do not reconnect automatically. Reason `4` is a leave for an update restart of the app: the person comes back, so a person allowed once keeps the admission for the reconnect window (a plain leave `0` ends it, 2.9.4).
+Payload size: 2 bytes. Denied and kicked clients do not reconnect automatically. Reason `4` is a leave for an update restart of the app: the person comes back, so a person allowed once keeps the admission for the reconnect window (a plain leave `0` ends it, 2.9.4). Reason `5` is what a private relay says to everyone when its program stops (an upgrade or a restart of the service): the members of a relay room treat it as a lost connection and reconnect by themselves, while `2` (the owner reset the relay, or a member is not allowed here while the owner is away) ends their session.
 
 #### Caps s2c (0x09)
 

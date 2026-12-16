@@ -2,12 +2,14 @@ package engine
 
 import (
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"squadvoice/internal/client"
 	"squadvoice/internal/relay/relaytest"
+	"squadvoice/internal/resume"
 )
 
 // relayAddr is the SQR1 text of a harness relay.
@@ -422,4 +424,207 @@ func TestRelayJoinWhileTheOwnerIsAway(t *testing.T) {
 	carol.waitPhase(PhaseConnected)
 	waitFor(t, "carol in", func() bool { return len(alice.e.Snapshot().Users) == 5 })
 	kw.Check()
+}
+
+// waitRefused waits until n tried to join a room and got no answer.
+func waitRefused(t *testing.T, n *node, roomID string) {
+	t.Helper()
+	if err := n.e.JoinRoom(roomID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, n.cfgName()+" refused", func() bool {
+		s := n.e.Snapshot()
+		return s.Phase == PhaseIdle && s.EndReason != 0
+	})
+}
+
+func roomOf(n *node) string { return n.e.Rooms()[0].ID() }
+
+func TestRelayKickOfARememberedMemberSurvivesARelayRestart(t *testing.T) {
+	listen := relaytest.FreeAddr(t)
+	r := relaytest.New(t, relaytest.Options{Listen: listen})
+	alice, bob, carol, _ := awayRoom(t, r)
+	bobUID := alice.uid("Bob")
+	bobKey := bob.e.identKey()
+	if err := alice.e.Kick(bobUID); err != nil {
+		t.Fatal(err)
+	}
+	if alice.e.mem.Has(bobKey) {
+		t.Fatal("a kicked remembered member is still remembered")
+	}
+	waitFor(t, "Bob is out", func() bool { return bob.e.Snapshot().Phase == PhaseIdle })
+	waitFor(t, "the registry on the relay no longer holds Bob", func() bool {
+		_, reg := alice.e.rh.docs.Registry()
+		return reg != nil && r.Srv().RelayInfo().RegistryVersion >= reg.Version
+	})
+	// The relay forgets its bans when it restarts; the registry does not.
+	r.Restart()
+	waitFor(t, "owner back", func() bool { return alice.e.Snapshot().Host.Relay.Connected })
+	waitRefused(t, bob, roomOf(bob))
+	// the others reconnected by themselves
+	for _, n := range []*node{carol} {
+		waitFor(t, "carol connected", func() bool { return n.e.Snapshot().Phase == PhaseConnected && len(n.e.Snapshot().Users) == 3 })
+	}
+	// and with the owner away Bob is still out
+	alice.e.Leave()
+	waitFor(t, "away", func() bool { return carol.e.Snapshot().OwnerAway })
+	waitRefused(t, bob, roomOf(bob))
+}
+
+// roomKey is the fingerprint of the key a node seals with now.
+func (n *node) roomKey() uint64 {
+	if s := n.e.cur.Load(); s != nil {
+		return s.E2EStats().RoomKey.Fingerprint
+	}
+	return 0
+}
+
+// rejoined waits until n has been through a reconnect: its sealing key is a new
+// one and it is connected again (a check of the phase alone can be answered by
+// the state from before the connection was noticed as lost).
+func (n *node) rejoined(old uint64, oldCap *fakeCap, extra func(Snapshot) bool) {
+	n.t.Helper()
+	waitFor(n.t, n.cfgName()+" back", func() bool {
+		s := n.e.Snapshot()
+		return n.roomKey() != old && s.Phase == PhaseConnected && extra(s)
+	})
+	// the audio streams are made again after a reconnect: wait for the new ones
+	waitFor(n.t, n.cfgName()+" audio", func() bool { return n.fac.r() != nil && n.fac.c() != nil && n.fac.c() != oldCap })
+}
+
+func TestRelayRestartEveryoneComesBack(t *testing.T) {
+	listen := relaytest.FreeAddr(t)
+	r := relaytest.New(t, relaytest.Options{Listen: listen})
+	alice, bob, carol, dave := awayRoom(t, r)
+	kw := watchKeys(t, alice, bob, carol, dave)
+	hears(t, bob, alice, "Bob hears Alice")
+	before, caps := map[*node]uint64{}, map[*node]*fakeCap{}
+	for _, n := range []*node{alice, bob, carol, dave} {
+		before[n], caps[n] = n.roomKey(), n.fac.c()
+	}
+	r.Restart()
+	for _, n := range []*node{alice, bob, carol, dave} {
+		n.rejoined(before[n], caps[n], func(s Snapshot) bool { return len(s.Users) == 4 && !s.OwnerAway })
+	}
+	hears(t, bob, alice, "Bob hears Alice after the restart")
+	hears(t, alice, dave, "Alice hears Dave after the restart")
+	// the same with a crash and the owner away at the time
+	alice.e.Leave()
+	waitFor(t, "away", func() bool { return carol.e.Snapshot().OwnerAway })
+	before, caps = map[*node]uint64{bob: bob.roomKey(), carol: carol.roomKey()}, map[*node]*fakeCap{bob: bob.fac.c(), carol: carol.fac.c()}
+	r.Kill()
+	r.Start()
+	for _, n := range []*node{bob, carol} {
+		n.rejoined(before[n], caps[n], func(s Snapshot) bool { return s.OwnerAway && len(s.Users) >= 2 })
+	}
+	hears(t, bob, carol, "Bob hears Carol after the crash")
+	kw.Check()
+}
+
+func TestRelayGuestCannotComeBackAfterLeavingButSurvivesADrop(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice, bob, _, dave := awayRoom(t, r)
+	// a lost connection: back within the reconnect window
+	dave.e.cur.Load().CloseWithoutBye()
+	waitFor(t, "dave gone", func() bool { return dave.e.Snapshot().Phase == PhaseIdle })
+	if err := dave.e.JoinRoom(roomOf(dave)); err != nil {
+		t.Fatal(err)
+	}
+	dave.waitPhase(PhaseConnected)
+	waitFor(t, "back in the room", func() bool { return len(bob.e.Snapshot().Users) == 4 && len(dave.e.Snapshot().Users) == 4 })
+	// the owner goes away; the guest leaves on purpose and cannot come back
+	alice.e.Leave()
+	waitFor(t, "away", func() bool { return bob.e.Snapshot().OwnerAway && dave.e.Snapshot().OwnerAway })
+	dave.e.Leave()
+	waitFor(t, "dave gone", func() bool { return len(bob.e.Snapshot().Users) == 2 })
+	waitRefused(t, dave, roomOf(dave))
+	// not with the owner back either: it needs a new invite
+	if err := alice.e.HostOnRelay(alice.e.Relays()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	alice.waitPhase(PhaseConnected)
+	waitRefused(t, dave, roomOf(dave))
+}
+
+func TestRelayOwnerUpdateRestartKeepsTheRoomAndTheCall(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	dir := filepath.Join(t.TempDir(), "host")
+	alice := newNodeAt(t, "Alice", dir, true, nil, false)
+	bob := newNode(t, "Bob", nil)
+	dave := newNode(t, "Dave", nil)
+	rv := claimAndHost(t, r, alice)
+	joinRelay(t, alice, bob, true)
+	joinRelay(t, alice, dave, false)
+	alice.e.SetLocked(true)
+	alice.e.SetMuted(true)
+	waitFor(t, "lock signed", func() bool { return r.Srv().RelayInfo().Locked })
+	token, _ := resume.NewToken()
+	if kind, err := alice.e.PrepareRestart(token); err != nil || kind != RestartHost {
+		t.Fatalf("%v %v", kind, err)
+	}
+	alice.e.CloseForUpdate()
+	alice.cfg.Close()
+	// the room goes on without the owner while the new process starts
+	for _, n := range []*node{bob, dave} {
+		n := n
+		waitFor(t, "away during the update", func() bool { s := n.e.Snapshot(); return s.OwnerAway && s.Phase == PhaseConnected })
+	}
+	hears(t, bob, dave, "Bob hears Dave during the update")
+	alice2 := newNodeAt(t, "Alice", dir, true, nil, false)
+	if k, err := alice2.e.ResumeAfterUpdate(token); err != nil || k != RestartHost {
+		t.Fatalf("%v %v", k, err)
+	}
+	alice2.waitPhase(PhaseConnected)
+	for _, n := range []*node{bob, dave} {
+		n := n
+		waitFor(t, "hosted again", func() bool { s := n.e.Snapshot(); return !s.OwnerAway && len(s.Users) == 3 })
+	}
+	if !alice2.e.Snapshot().Host.Locked || !r.Srv().RelayInfo().Locked {
+		t.Fatal("the lock was lost in the update")
+	}
+	if !alice2.e.Snapshot().Muted {
+		t.Fatal("mute was lost in the update")
+	}
+	if alice2.e.Snapshot().Host.Relay.ID != rv.ID {
+		t.Fatal("another relay")
+	}
+	// the guest allowed once is still known: no new approval
+	if n := len(alice2.e.Snapshot().Host.Pending); n != 0 {
+		t.Fatalf("%d waiting", n)
+	}
+	hears(t, dave, bob, "Dave hears Bob")
+	_ = rv
+}
+
+func TestRelayMemberUpdateRestartRejoins(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice := newNode(t, "Alice", nil)
+	dir := filepath.Join(t.TempDir(), "bob")
+	bob := newNodeAt(t, "Bob", dir, true, nil, false)
+	carol := newNode(t, "Carol", nil)
+	claimAndHost(t, r, alice)
+	joinRelay(t, alice, bob, true)
+	joinRelay(t, alice, carol, true)
+	bob.e.SetMuted(true)
+	alice.e.Leave() // the update happens while the owner is away
+	waitFor(t, "away", func() bool { return bob.e.Snapshot().OwnerAway })
+	token, _ := resume.NewToken()
+	if kind, err := bob.e.PrepareRestart(token); err != nil || kind != RestartGuest {
+		t.Fatalf("%v %v", kind, err)
+	}
+	bob.e.CloseForUpdate()
+	bob.cfg.Close()
+	bob2 := newNodeAt(t, "Bob", dir, true, nil, false)
+	if k, err := bob2.e.ResumeAfterUpdate(token); err != nil || k != RestartGuest {
+		t.Fatalf("%v %v", k, err)
+	}
+	bob2.waitPhase(PhaseConnected)
+	waitFor(t, "away and in the room", func() bool { s := bob2.e.Snapshot(); return s.OwnerAway && len(s.Users) == 2 })
+	if !bob2.e.Snapshot().Muted {
+		t.Fatal("mute was lost")
+	}
+	waitFor(t, "audio streams", func() bool { return bob2.fac.r() != nil && bob2.fac.c() != nil })
+	hears(t, bob2, carol, "Bob hears Carol again")
+	bob2.e.SetMuted(false)
+	hears(t, carol, bob2, "Carol hears Bob again")
 }

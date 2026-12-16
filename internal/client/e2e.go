@@ -305,12 +305,25 @@ func (m *member) onLinkUp(uid uint8) {
 		m.rl.admitted = false
 		m.rl.mode, m.rl.modeAt = modePending, time.Now()
 		m.rl.sendSet, m.rl.rekeyReq = nil, false
-		delete(m.peers, uid)
-		for _, p := range m.peers {
-			p.ap.heard = false
-			p.ap.intro.reset()
-			p.ap.docHave.reset()
-			p.ap.passOut.reset()
+		// User IDs belong to a link: after a reconnect (and after a restart of the
+		// relay, which hands them out again) the same ID can be another person, so
+		// nothing keyed by one survives: channels, keys, the member list.
+		clear(m.peers)
+		clear(m.pend)
+		clear(m.watching)
+		clear(m.stops)
+		clear(m.watchers)
+		m.kr.Wipe()
+		m.roster = nil
+		if old := m.room_.Swap(nil); old != nil {
+			old.wipe()
+		}
+		if old := m.share_.Swap(nil); old != nil {
+			old.wipe()
+		}
+		if m.rl.next != nil {
+			m.rl.next.wipe()
+			m.rl.next = nil
 		}
 	}
 	m.updateInRosterLocked()

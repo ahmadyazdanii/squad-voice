@@ -597,6 +597,9 @@ func (e *Engine) hostRelay(id string, carry *hostCarry) error {
 		guests: map[[32]byte]*guestInfo{}, codes: map[[8]byte]string{},
 		kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 	rh.sign = ident.Sign
+	if _, r := docs.Rules(); r != nil {
+		rh.locked = r.Locked // the lock is part of the signed rules and survives a restart
+	}
 	if carry != nil {
 		for _, p := range carry.Pins {
 			rh.guests[p.X25519] = &guestInfo{sign: bytes.Clone(p.Ed25519), name: p.Name, seen: time.Now()}

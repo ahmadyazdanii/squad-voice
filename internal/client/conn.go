@@ -27,7 +27,11 @@ type endpoint struct {
 	sock *sock
 }
 
-type endSignal struct{ reason Reason }
+type endSignal struct {
+	reason Reason
+	// lost: the link is gone but the session goes on (a relay that stopped).
+	lost bool
+}
 
 // link is one connection attempt: its own sockets, handshake, and transport
 // session. A reconnect always builds a new link (new socket, new keys).
@@ -334,6 +338,10 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 		}
 	case proto.MsgBye:
 		if r, err := proto.ParseBye(pl); err == nil {
+			if r == proto.ByeRelayStopped && s.tgt.relay {
+				l.lose()
+				return
+			}
 			l.end(byeReason(r))
 		}
 	case proto.MsgHostRestarting:
@@ -421,9 +429,17 @@ func byeReason(r byte) Reason {
 	}
 }
 
+// lose ends the link but not the session: it connects again.
+func (l *link) lose() {
+	select {
+	case l.ended <- endSignal{lost: true}:
+	default:
+	}
+}
+
 func (l *link) end(r Reason) {
 	select {
-	case l.ended <- endSignal{r}:
+	case l.ended <- endSignal{reason: r}:
 	default:
 	}
 }
@@ -819,6 +835,9 @@ wait:
 		case <-l.ready:
 			break wait
 		case e := <-l.ended:
+			if e.lost {
+				return resLost, 0, false
+			}
 			return resEnded, e.reason, false // for instance: the host speaks another protocol version
 		case <-retrans.C:
 			l.sendInit()
@@ -843,6 +862,9 @@ wait:
 	for {
 		select {
 		case e := <-l.ended:
+			if e.lost {
+				return resLost, 0, true
+			}
 			return resEnded, e.reason, true
 		case <-ping.C:
 			if time.Now().UnixNano()-l.lastRecv.Load() > int64(tm.SilenceTimeout) {
