@@ -277,3 +277,120 @@ func DecodeHelloRequest(b []byte) error {
 	}
 	return nil
 }
+
+// Document messages (owner-away mode, docs/02 2.15). The signed documents are
+// self-verifying: a member takes one only after checking the owner's signature,
+// whoever sent it and over whatever channel, so these messages carry no
+// authority of their own. A member that holds a newer document than its peer
+// says it has sends it on.
+const (
+	MsgDocHave     byte = 10 // member <-> member: the newest document versions held
+	MsgDocRegistry byte = 11 // a signed registry
+	MsgDocRules    byte = 12 // signed rules
+	MsgGuestPass   byte = 13 // a signed guest pass (the guest's own, or to the guest from the owner)
+	MsgPassEnd     byte = 14 // guest -> member: "my pass ends, I am leaving"
+)
+
+// MarshalDocHave encodes the versions held: type(1)=10 | registry(4 BE) | rules(4 BE).
+func MarshalDocHave(registry, rules uint32) []byte {
+	b := []byte{MsgDocHave}
+	b = binary.BigEndian.AppendUint32(b, registry)
+	return binary.BigEndian.AppendUint32(b, rules)
+}
+
+// DecodeDocHave parses a DocHave.
+func DecodeDocHave(b []byte) (registry, rules uint32, err error) {
+	if len(b) != 9 || b[0] != MsgDocHave {
+		return 0, 0, ErrMalformed
+	}
+	return binary.BigEndian.Uint32(b[1:5]), binary.BigEndian.Uint32(b[5:9]), nil
+}
+
+// MarshalDocRegistry wraps a signed registry.
+func MarshalDocRegistry(signed []byte) ([]byte, error) {
+	if _, _, _, err := parseSignedRegistryStructure(signed); err != nil {
+		return nil, err
+	}
+	return append([]byte{MsgDocRegistry}, signed...), nil
+}
+
+// DecodeDocRegistry returns the signed registry in a DocRegistry after a
+// structural check; the signature is checked by RegistryTracker.Accept.
+func DecodeDocRegistry(b []byte) ([]byte, error) {
+	if len(b) < 1 || b[0] != MsgDocRegistry {
+		return nil, ErrMalformed
+	}
+	if _, _, _, err := parseSignedRegistryStructure(b[1:]); err != nil {
+		return nil, err
+	}
+	return bytes.Clone(b[1:]), nil
+}
+
+// MarshalDocRules wraps signed rules.
+func MarshalDocRules(signed []byte) ([]byte, error) {
+	if _, _, _, err := parseSignedRulesStructure(signed); err != nil {
+		return nil, err
+	}
+	return append([]byte{MsgDocRules}, signed...), nil
+}
+
+// DecodeDocRules returns the signed rules in a DocRules after a structural check.
+func DecodeDocRules(b []byte) ([]byte, error) {
+	if len(b) < 1 || b[0] != MsgDocRules {
+		return nil, ErrMalformed
+	}
+	if _, _, _, err := parseSignedRulesStructure(b[1:]); err != nil {
+		return nil, err
+	}
+	return bytes.Clone(b[1:]), nil
+}
+
+// MarshalGuestPass wraps a signed guest pass.
+func MarshalGuestPass(signed []byte) ([]byte, error) {
+	if _, _, _, err := parseGuestPassStructure(signed); err != nil {
+		return nil, err
+	}
+	return append([]byte{MsgGuestPass}, signed...), nil
+}
+
+// DecodeGuestPass returns the signed pass in a GuestPass after a structural check.
+func DecodeGuestPass(b []byte) ([]byte, error) {
+	if len(b) < 1 || b[0] != MsgGuestPass {
+		return nil, ErrMalformed
+	}
+	if _, _, _, err := parseGuestPassStructure(b[1:]); err != nil {
+		return nil, err
+	}
+	return bytes.Clone(b[1:]), nil
+}
+
+// MarshalPassEnd encodes type(1)=14 | pass ID(8).
+func MarshalPassEnd(id PassID) []byte { return append([]byte{MsgPassEnd}, id[:]...) }
+
+// DecodePassEnd parses a PassEnd.
+func DecodePassEnd(b []byte) (PassID, error) {
+	var id PassID
+	if len(b) != 9 || b[0] != MsgPassEnd {
+		return id, ErrMalformed
+	}
+	copy(id[:], b[1:])
+	return id, nil
+}
+
+// PeekRegistryVersion returns the version in a signed registry without parsing
+// or verifying it (a cheap check to skip a document that is not newer); ok is
+// false for anything too short.
+func PeekRegistryVersion(b []byte) (uint32, bool) {
+	if len(b) < registryMinSignedSz || b[0] != registryFormat {
+		return 0, false
+	}
+	return binary.BigEndian.Uint32(b[9:13]), true
+}
+
+// PeekRulesVersion is PeekRegistryVersion for signed rules.
+func PeekRulesVersion(b []byte) (uint32, bool) {
+	if len(b) != SignedRulesLen || b[0] != rulesFormat {
+		return 0, false
+	}
+	return binary.BigEndian.Uint32(b[9:13]), true
+}

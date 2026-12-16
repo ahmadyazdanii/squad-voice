@@ -90,6 +90,25 @@ type SenderKey struct {
 	Secret [32]byte
 }
 
+// Epoch spaces. A room has two kinds of epoch (docs/02, 2.15). While the owner
+// is the authority, the epoch of a key is the epoch of the owner's signed member
+// list: a counter the owner stores, always below 2^31. While the owner is away
+// no one hands out epochs, so each member names its own keys: the epoch has the
+// top bit set and the rest is a counter that member keeps for as long as its
+// program runs and never uses twice.
+const (
+	// AwayEpochBit is set in every epoch a member makes for itself.
+	AwayEpochBit uint32 = 1 << 31
+	// MaxAwayCounter is the largest counter an away epoch holds.
+	MaxAwayCounter uint32 = AwayEpochBit - 1
+)
+
+// IsAwayEpoch reports whether e is an epoch a member made for itself.
+func IsAwayEpoch(e uint32) bool { return e&AwayEpochBit != 0 }
+
+// AwayEpoch returns the away epoch for counter n (1 to MaxAwayCounter).
+func AwayEpoch(n uint32) uint32 { return AwayEpochBit | n }
+
 // NewSenderKey makes a fresh random key.
 func NewSenderKey(class Class, epoch uint32, keyID uint8) (SenderKey, error) {
 	if class != ClassRoom && class != ClassShare {
@@ -312,7 +331,17 @@ func (r *Keyring) purge() {
 // sender's current one is refused (ErrStaleKey), except an exact repeat, which
 // is accepted and ignored. The previous current key is retired and wiped after
 // KeyGrace.
-func (r *Keyring) Add(sender uint8, key SenderKey) error {
+func (r *Keyring) Add(sender uint8, key SenderKey) error { return r.add(sender, key, false) }
+
+// AddSwitch is Add for the change between the two epoch spaces (host epochs and
+// away epochs, see AwayEpochBit): when the sender's current key is in the other
+// space, the new key replaces it although its epoch is numerically smaller; the
+// old one stays usable for KeyGrace. Within one space it behaves exactly like
+// Add. Callers use it only for keys they have already checked belong to the
+// space their current mode accepts.
+func (r *Keyring) AddSwitch(sender uint8, key SenderKey) error { return r.add(sender, key, true) }
+
+func (r *Keyring) add(sender uint8, key SenderKey, crossOK bool) error {
 	if key.Class != ClassRoom && key.Class != ClassShare {
 		return ErrStream
 	}
@@ -341,7 +370,7 @@ func (r *Keyring) Add(sender uint8, key SenderKey) error {
 			cur, curRef = e, kr
 		}
 	}
-	if cur != nil && !newer(curRef, ref) {
+	if cur != nil && !newer(curRef, ref) && !(crossOK && IsAwayEpoch(curRef.epoch) != IsAwayEpoch(ref.epoch)) {
 		return ErrStaleKey
 	}
 	if len(r.entries) >= MaxKeyringEntries {
