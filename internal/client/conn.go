@@ -795,14 +795,10 @@ func (s *Session) finish(r Reason) {
 }
 
 func (s *Session) nextTimestamp() uint64 {
-	ts := uint64(time.Now().UnixMilli())
-	s.mu.Lock()
-	if ts <= s.lastTS {
-		ts = s.lastTS + 1
+	if st := s.cfg.Stamper; st != nil {
+		return st.Next()
 	}
-	s.lastTS = ts
-	s.mu.Unlock()
-	return ts
+	return proto.DefaultStamper.Next()
 }
 
 // attempt runs one connection: handshake on fresh sockets, then ping and

@@ -16,8 +16,6 @@ import (
 	"squadvoice/internal/udpsock"
 )
 
-var lastTS atomic.Uint64
-
 // cookies are what relays gave this process for mac2 of an Init (docs/02 2.5.3).
 var cookies proto.CookieJar
 
@@ -47,22 +45,6 @@ func sendInit(sock *net.UDPConn, in *proto.Initiator, to netip.AddrPort) {
 	_, _ = sock.WriteToUDPAddrPort(d, to)
 }
 
-// nextTimestamp returns an Init timestamp that is greater than every one this
-// process used before (a relay refuses an Init that is not newer than the
-// last from the same key).
-func nextTimestamp() uint64 {
-	for {
-		now := uint64(time.Now().UnixMilli())
-		old := lastTS.Load()
-		if now <= old {
-			now = old + 1
-		}
-		if lastTS.CompareAndSwap(old, now) {
-			return now
-		}
-	}
-}
-
 // Errors of Dial and Claim.
 var (
 	ErrUnreachable    = errors.New("relayctl: the relay did not answer (wrong address or claim code, expired code, or the relay is down)")
@@ -79,6 +61,11 @@ type DialConfig struct {
 	HandshakeTimeout time.Duration
 	// PingEvery keeps the session alive (default 1 s).
 	PingEvery time.Duration
+	// Stamper hands out the Init timestamps (a relay refuses an Init that is not
+	// newer than the last from the same key). The app gives the one its sessions
+	// use, so that the numbers go up across them and across restarts; nil uses a
+	// Stamper of this process.
+	Stamper *proto.Stamper
 }
 
 // Conn is one transport session to a relay with a Controller on it. It does
@@ -114,7 +101,11 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 	if cfg.PingEvery <= 0 {
 		cfg.PingEvery = time.Second
 	}
-	p.TimestampMs = nextTimestamp()
+	if cfg.Stamper != nil {
+		p.TimestampMs = cfg.Stamper.Next()
+	} else {
+		p.TimestampMs = proto.DefaultStamper.Next()
+	}
 	in, err := proto.NewInitiator(cfg.Key, cfg.Relay.Key, psk, p)
 	if err != nil {
 		return nil, err

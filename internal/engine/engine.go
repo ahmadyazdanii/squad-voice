@@ -133,6 +133,11 @@ type Engine struct {
 
 	changed chan struct{}
 
+	// stamper hands out the timestamps of this device's Init messages (they must
+	// only go up, also across restarts and when the clock goes back). Its value
+	// is kept in DataDir (init-stamp), not in config.json.
+	stamper *proto.Stamper
+
 	// opMu serializes lifecycle operations (Host, Join, Leave, teardown, Close)
 	// so a new session waits for the previous one to finish shutting down. It
 	// is never held by code that an e.mu holder waits for.
@@ -235,6 +240,9 @@ func New(opt Options) (*Engine, error) {
 	}
 	e := &Engine{opt: opt, cfg: opt.Config, log: opt.Logger, fac: opt.Audio,
 		changed: make(chan struct{}, 1)}
+	if opt.DataDir != "" {
+		e.stamper = proto.NewStamper(proto.FileStamps{Path: filepath.Join(opt.DataDir, "init-stamp")}, nil)
+	}
 	e.sh.co.init()
 	lis, err := music.NewListener(nil)
 	if err != nil {
@@ -424,7 +432,7 @@ func (e *Engine) newSession(key proto.Keypair, dev identity.Device, rooms *clien
 		DropIn:      func() bool { d := e.opt.VideoDropIn; return d != nil && d() }, // read when asked: tests set it later
 		OnMusicInfo: e.onMusicInfo, OnMusicMeta: e.onMusicMeta, OnMusicAudio: e.onMusicAudio, OnMusicNack: e.onMusicNack,
 		OnControl: onControl, OnRelayMove: e.onRelayMove,
-		AwayHold: e.opt.AwayHold, GuestWindow: e.opt.GuestWindow,
+		AwayHold: e.opt.AwayHold, GuestWindow: e.opt.GuestWindow, Stamper: e.stamper,
 	}
 	cc.OnCaps = func(c proto.Caps) { e.onCaps(s, c) }
 	cc.OnChange = func() { e.onClientChange(s) }
