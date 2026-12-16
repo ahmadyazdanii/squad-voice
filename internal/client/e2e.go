@@ -322,7 +322,7 @@ func (m *member) onLinkUp(uid uint8) {
 		m.hostUID = 0
 		m.rl.admitted = false
 		m.rl.mode, m.rl.modeAt = modePending, time.Now()
-		m.rl.sendSet, m.rl.rekeyReq, m.rl.offer = nil, false, nil
+		m.rl.sendSet, m.rl.rekeyReq, m.rl.offer, m.rl.withheld = nil, false, nil, time.Time{}
 		// User IDs belong to a link: after a reconnect (and after a restart of the
 		// relay, which hands them out again) the same ID can be another person, so
 		// nothing keyed by one survives: channels, keys, the member list.
@@ -465,6 +465,7 @@ func (m *member) applyRosterLocked(r *e2e.Roster) {
 		}
 	}
 	m.roster = r
+	m.rl.withheld = time.Time{} // a newer list of the owner is here: nothing is withheld
 	if m.awayMember() && prevMode != modeHosted {
 		// Away (or waiting) to hosted. Whoever the owner's list does not hold is
 		// not in the room any more: their keys and channels go.
@@ -1602,7 +1603,7 @@ func (m *member) reconcileLocked(now time.Time) {
 			// A person allowed once, back after the owner's app restarted: the pass
 			// the owner signed for them, shown on their channel, is the proof.
 			gp := m.rl.guestPass[uid]
-			if gp == nil || !gp.Guest.Equal(j.id) || m.rl.passes.Ended(gp.ID) {
+			if gp == nil || !gp.Guest.Equal(j.id) || m.rl.passes.Dead(gp) {
 				continue
 			}
 			name = gp.Name

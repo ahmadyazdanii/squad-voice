@@ -367,14 +367,14 @@ func (c *Controller) CreateInvite(ctx context.Context, addr *relaywire.Address, 
 }
 
 // NewGuestPass signs a guest pass for a person the owner allows once. sign is
-// the owner's signing key; guest is the identity the person proved in their
+// the owner's signing key; issue is the number of the pass (from the room's counter, never 0); guest is the identity the person proved in their
 // join request; name is the name the owner approved for them (members show it
 // while the owner is away).
-func NewGuestPass(sign ed25519.PrivateKey, room e2e.RoomID, guest e2e.PublicIdentity, name string) (signed []byte, id e2e.PassID, err error) {
+func NewGuestPass(sign ed25519.PrivateKey, room e2e.RoomID, guest e2e.PublicIdentity, name string, issue uint32) (signed []byte, id e2e.PassID, err error) {
 	if _, err = rand.Read(id[:]); err != nil {
 		return nil, id, err
 	}
-	p := &e2e.GuestPass{Room: room, ID: id, Guest: guest, Name: name}
+	p := &e2e.GuestPass{Room: room, ID: id, Issue: issue, Guest: guest, Name: name}
 	signed, err = p.Sign(sign)
 	return signed, id, err
 }

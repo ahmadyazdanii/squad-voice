@@ -34,6 +34,8 @@ type file struct {
 	Reserved         uint32 `json:"reserved"`
 	RegistryReserved uint32 `json:"registryReserved,omitempty"`
 	RulesReserved    uint32 `json:"rulesReserved,omitempty"`
+	// PassReserved is the same for the issue numbers of guest passes.
+	PassReserved uint32 `json:"passReserved,omitempty"`
 }
 
 // counter hands out strictly increasing numbers. The stored value is always
@@ -51,6 +53,8 @@ type State struct {
 	// epoch counts the member list epochs, reg and rules the versions of the
 	// signed registry and rules.
 	epoch, reg, rules counter
+	// pass counts the issue numbers of guest passes.
+	pass counter
 }
 
 // Open loads the state in dir, or makes a new room ID and counter. An empty dir
@@ -74,6 +78,7 @@ func Open(dir string) (*State, error) {
 			s.epoch = counter{f.Reserved, f.Reserved}
 			s.reg = counter{f.RegistryReserved, f.RegistryReserved}
 			s.rules = counter{f.RulesReserved, f.RulesReserved}
+			s.pass = counter{f.PassReserved, f.PassReserved}
 			return s, nil
 		case !errors.Is(err, os.ErrNotExist):
 			return nil, err
@@ -161,7 +166,7 @@ func (s *State) save() error {
 		return nil
 	}
 	data, err := json.Marshal(file{Version: 1, Room: hex.EncodeToString(s.room[:]), Reserved: s.epoch.reserved,
-		RegistryReserved: s.reg.reserved, RulesReserved: s.rules.reserved})
+		RegistryReserved: s.reg.reserved, RulesReserved: s.rules.reserved, PassReserved: s.pass.reserved})
 	if err != nil {
 		return err
 	}
@@ -200,3 +205,17 @@ func (s *State) NextRegistryVersion() (uint32, error) { return s.take(&s.reg) }
 
 // NextRulesVersion returns the next version of the signed rules.
 func (s *State) NextRulesVersion() (uint32, error) { return s.take(&s.rules) }
+
+// NextPassIssue returns the next issue number of a guest pass (1 or more, above
+// every number this room has ever handed out). The counter is stored ahead of
+// use, so a crash can never repeat a number.
+func (s *State) NextPassIssue() (uint32, error) { return s.take(&s.pass) }
+
+// LastPassIssue returns the highest issue number that may have been handed out
+// (after a restart: the stored value, which is above every number handed out
+// before it). The next pass gets a higher number.
+func (s *State) LastPassIssue() uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pass.next
+}

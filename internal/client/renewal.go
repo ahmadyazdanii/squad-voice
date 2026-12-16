@@ -182,3 +182,59 @@ func (m *member) listSignedLocked(now time.Time, list []e2e.Member) {
 		p.holdList = false
 	}
 }
+
+// ---- a member list that is withheld --------------------------------------------
+
+// noteWithheldLocked runs when a hosted relay member accepted a newer registry
+// (prev is the one it held before, reg the new one). A person who is in this
+// member's current list, is not this member or the owner, and either was in the
+// registry before and is not in the new one, or holds a guest pass the new
+// registry ends, has lost its place: the owner is about to sign a new list
+// without it. If the list does not come, a forwarder is withholding it, and this
+// member would go on sealing with a key that person holds. So it gives the list
+// withheldWait and then works as if the owner were away (checkWithheldLocked),
+// which seals a new key at once without that person.
+//
+// The evidence is the owner's own signed registry and nothing else. Another
+// member's key epoch that is newer than this member's list is deliberately NOT
+// taken as evidence that a list is missing: any member could send one and
+// silence everybody else.
+func (m *member) noteWithheldLocked(prev, reg *e2e.Registry, now time.Time) {
+	r := &m.rl
+	if !m.awayMember() || r.mode != modeHosted || m.roster == nil || !r.withheld.IsZero() {
+		return
+	}
+	self := uint8(m.selfUID.Load())
+	for _, mb := range m.roster.Members {
+		if mb.UserID == self || mb.Identity.Equal(m.self) || mb.Identity.Equal(m.host) {
+			continue
+		}
+		if prev != nil {
+			if _, was := prev.Find(mb.Identity.X25519); was {
+				if _, is := reg.Find(mb.Identity.X25519); !is {
+					r.withheld = now.Add(withheldWait)
+					return
+				}
+			}
+		}
+		if p := m.peers[mb.UserID]; p != nil && p.ap.pass != nil && reg.EndsPass(p.ap.pass) {
+			r.withheld = now.Add(withheldWait)
+			return
+		}
+	}
+}
+
+// checkWithheldLocked ends the wait: no newer list of the owner was applied in
+// time, so this member works as if the owner were away. A newer list of the owner
+// takes over again through the usual offer.
+func (m *member) checkWithheldLocked(now time.Time) {
+	r := &m.rl
+	if r.withheld.IsZero() || now.Before(r.withheld) {
+		return
+	}
+	r.withheld = time.Time{}
+	if r.mode == modeHosted {
+		m.log.Info("the owner's member list did not follow the registry: working as if the owner were away")
+		m.setModeLocked(modeAway, now)
+	}
+}

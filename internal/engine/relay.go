@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"squadvoice/internal/client"
@@ -549,6 +550,12 @@ func (rh *relayHost) run() {
 	}
 }
 
+// guestGoneAfter is how long a guest may be away from the relay before the owner
+// gives up on its pass (the nanoseconds of a duration; tests shorten it).
+var guestGoneAfter atomic.Int64
+
+func init() { guestGoneAfter.Store(int64(3 * time.Minute)) }
+
 // forgetGuests drops the passes of people who are no longer in the relay.
 func (rh *relayHost) forgetGuests() {
 	snap := rh.ctl.Snapshot()
@@ -566,7 +573,7 @@ func (rh *relayHost) forgetGuests() {
 	for k, g := range rh.guests {
 		if present[k] {
 			g.seen = now
-		} else if now.Sub(g.seen) > 3*time.Minute {
+		} else if now.Sub(g.seen) > time.Duration(guestGoneAfter.Load()) {
 			gone = append(gone, k)
 			goneIDs = append(goneIDs, g.id)
 			delete(rh.guests, k)
@@ -588,10 +595,44 @@ func (rh *relayHost) endPass(id e2e.PassID) error {
 	if id == (e2e.PassID{}) {
 		return nil
 	}
-	if _, err := rh.docs.EndPass(id); err != nil {
+	_, forced, err := rh.docs.EndPass(id)
+	rh.dropForcedPasses(forced)
+	if err != nil {
 		return err
 	}
 	return rh.pushNow()
+}
+
+// endPassLater ends a pass in the background (after a failure that must not wait
+// for the relay), and tries again at the next change if it cannot.
+func (rh *relayHost) endPassLater(id e2e.PassID) {
+	if err := rh.endPass(id); err != nil {
+		rh.e.log.Warn("ending a guest pass failed", "err", err)
+		rh.wake()
+	}
+}
+
+// dropForcedPasses forgets the guests whose passes ended because too many passes
+// ended above the minimum for the registry to list them (hostdocs.EndPass): the
+// registry that follows sends them away.
+func (rh *relayHost) dropForcedPasses(ids []e2e.PassID) {
+	if len(ids) == 0 {
+		return
+	}
+	var keys [][32]byte
+	rh.mu.Lock()
+	for k, g := range rh.guests {
+		for _, id := range ids {
+			if g.id == id {
+				keys = append(keys, k)
+				delete(rh.guests, k)
+			}
+		}
+	}
+	rh.mu.Unlock()
+	for _, k := range keys {
+		rh.sess.RevokePass(k)
+	}
 }
 
 // passEnded handles a guest saying, on its own channel, that its pass ends.
@@ -667,9 +708,22 @@ func (e *Engine) hostRelay(id string, carry *hostCarry) error {
 	if _, r := docs.Rules(); r != nil {
 		rh.locked = r.Locked // the lock is part of the signed rules and survives a restart
 	}
-	if carry != nil {
-		for _, p := range carry.Pins {
-			rh.guests[p.X25519] = &guestInfo{sign: bytes.Clone(p.Ed25519), name: p.Name, id: p.PassID, seen: time.Now()}
+	// The people allowed once who are still in the room (or were when the app last
+	// ran) come back with their passes: the passes that were issued and have not
+	// ended are kept next to registry.sig. A guest that is gone is given up on by
+	// the usual rule (guestGoneAfter), which ends its pass in the registry, so no
+	// pass of an earlier run stays alive for ever. A carry from an update restart
+	// names the same passes: it adds nothing the file does not hold.
+	var superseded []e2e.PassID
+	for _, lp := range docs.LivePasses() { // lowest issue number first: the newest pass of a person wins
+		if old := rh.guests[lp.Guest.X25519]; old != nil {
+			superseded = append(superseded, old.id)
+		}
+		rh.guests[lp.Guest.X25519] = &guestInfo{sign: bytes.Clone(lp.Guest.Ed25519), name: lp.Name, pass: lp.Signed, id: lp.ID, seen: time.Now()}
+	}
+	for _, id := range superseded {
+		if _, _, err := docs.EndPass(id); err != nil {
+			e.log.Warn("ending a guest pass failed", "err", err)
 		}
 	}
 	hostCfg := &client.HostConfig{
@@ -824,6 +878,20 @@ func (rh *relayHost) allow(id uint32, remember bool) error {
 			}
 			return err
 		}
+		// A pass the person held from an earlier "allow once" is not needed any more
+		// (the registry admits it) and must not outlive its removal from the registry:
+		// it ends now, with the registry already pushed.
+		rh.mu.Lock()
+		var older e2e.PassID
+		if old := rh.guests[pi.Key]; old != nil {
+			older = old.id
+			delete(rh.guests, pi.Key)
+		}
+		rh.mu.Unlock()
+		if older != (e2e.PassID{}) {
+			rh.sess.RevokePass(pi.Key)
+			_ = rh.endPass(older)
+		}
 		if err := rh.ctl.Allow(ctx, id); err != nil {
 			if !was {
 				_, _ = rh.mem.Remove(pi.Key)
@@ -835,7 +903,7 @@ func (rh *relayHost) allow(id uint32, remember bool) error {
 		return nil
 	}
 	name := uniqueNameIn(pi.Name, rh.takenNames())
-	pass, pid, err := relayctl.NewGuestPass(rh.sign, rh.room, ident, name)
+	pass, pid, err := rh.docs.IssuePass(ident, name)
 	if err != nil {
 		return err
 	}
@@ -855,6 +923,7 @@ func (rh *relayHost) allow(id uint32, remember bool) error {
 		delete(rh.guests, pi.Key)
 		rh.mu.Unlock()
 		rh.sess.RevokePass(pi.Key)
+		go rh.endPassLater(pid) // the pass was never used, and must not keep the minimum down
 		return relayErr(err)
 	}
 	return nil
@@ -941,7 +1010,27 @@ func (rh *relayHost) removeMember(key [32]byte) error {
 	if _, err := rh.mem.Remove(key); err != nil {
 		return err
 	}
-	return relayErr(rh.pushNow())
+	if err := rh.pushNow(); err != nil {
+		return relayErr(err)
+	}
+	// A person who also holds a guest pass of the room (it was allowed once before
+	// it was remembered) loses it too, or the pass would let it back in: the
+	// registry that removed it is pushed first, then the one that ends the pass.
+	rh.mu.Lock()
+	var pid e2e.PassID
+	if g := rh.guests[key]; g != nil {
+		pid = g.id
+		delete(rh.guests, key)
+	}
+	rh.mu.Unlock()
+	if shown, ok := rh.sess.GuestPassShown(key); ok && pid == (e2e.PassID{}) {
+		pid = shown
+	}
+	if pid != (e2e.PassID{}) {
+		rh.sess.RevokePass(key)
+		return relayErr(rh.endPass(pid))
+	}
+	return nil
 }
 
 // status describes the relay for the snapshot.

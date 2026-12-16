@@ -71,6 +71,8 @@ type lab struct {
 	// filter sees every datagram on its way and returns what is delivered
 	// instead (nil: the datagram itself).
 	filter func(d labDatagram) []labDatagram
+	// issued counts the passes signed in this lab (their issue numbers).
+	issued uint32
 	// seen is everything that was sent.
 	seen []labDatagram
 }
@@ -144,7 +146,8 @@ func (l *lab) passID(n *labNode) ([]byte, e2e.PassID) {
 	l.t.Helper()
 	var id e2e.PassID
 	rand.Read(id[:])
-	b, err := (&e2e.GuestPass{Room: l.owner.room, ID: id, Guest: n.id, Name: n.name}).Sign(l.owner.sign)
+	l.issued++
+	b, err := (&e2e.GuestPass{Room: l.owner.room, ID: id, Issue: l.issued, Guest: n.id, Name: n.name}).Sign(l.owner.sign)
 	if err != nil {
 		l.t.Fatal(err)
 	}

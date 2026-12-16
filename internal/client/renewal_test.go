@@ -147,7 +147,11 @@ func TestHostedMemberRestartedTwiceWaitsForANewList(t *testing.T) {
 	}
 	last := mk.last
 	own.m.mu.Unlock()
-	for time.Since(last) < 1800*time.Millisecond {
+	// The list that waits is due two seconds after the last one. The test is the
+	// only thing that pumps the lab, so a stall cannot make the host sign early; a
+	// list seen before 1.95 s would be a list signed before the time (it cannot be
+	// signed later than it is seen).
+	for time.Since(last) < 2500*time.Millisecond && own.m.rosterEpoch() <= e1 {
 		l.run(20 * time.Millisecond)
 		if ep := ann3.m.rosterEpoch(); ep != 0 && ep <= e1 {
 			t.Fatalf("the restarted member was given the list of epoch %d it had before (new list: %d)", ep, e1+1)
@@ -156,8 +160,8 @@ func TestHostedMemberRestartedTwiceWaitsForANewList(t *testing.T) {
 			t.Fatal("a recorded packet opened after the receiver restarted")
 		}
 	}
-	if own.m.rosterEpoch() > e1 {
-		t.Fatalf("a second list within two seconds for one member's new channels (epoch %d, was %d)", own.m.rosterEpoch(), e1)
+	if since := time.Since(last); own.m.rosterEpoch() > e1 && since < 1950*time.Millisecond {
+		t.Fatalf("a second list %v after the last for one member's new channels (epoch %d, was %d)", since, own.m.rosterEpoch(), e1)
 	}
 	l.until("the list that waited", 6*time.Second, func() bool { return ann3.m.rosterEpoch() > e1 })
 	l.talkAll("after the second restart", ann3, bob, xan)

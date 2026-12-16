@@ -39,6 +39,10 @@ const (
 	// rosterWait is how long a member that runs the room itself waits, after the
 	// owner's list arrived, for the list to name everybody it knows to be here.
 	rosterWait = 2 * time.Second
+	// withheldWait is how long a hosted member waits for the owner's list after it
+	// learned from a newer registry that somebody in its list was removed or lost
+	// its pass (see noteWithheldLocked).
+	withheldWait = 2 * time.Second
 	// maxHold bounds the time the old key keeps sealing while new keys wait.
 	maxHold = time.Second
 	// awayDebounce merges changes of the send set that are close together.
@@ -80,6 +84,10 @@ type relayState struct {
 	// take over (see offerRosterLocked).
 	offer   *e2e.Roster
 	offerAt time.Time
+
+	// withheld, if set, is when a hosted member gives up waiting for the owner's
+	// list that the newest registry makes necessary.
+	withheld time.Time
 
 	// Own keys in away mode.
 	counter   uint32
@@ -166,7 +174,7 @@ func (m *member) initRelay(s *Session, isHost bool) {
 	if b := s.cfg.Registry; len(b) > 0 {
 		if reg, err := r.regTr.Accept(b); err == nil {
 			r.regSigned = bytes.Clone(b)
-			m.endPassesLocked(reg.Ended)
+			m.endPassesLocked(reg)
 		}
 	}
 	if b := s.cfg.Rules; len(b) > 0 {
@@ -202,7 +210,7 @@ func (m *member) setModeLocked(to relayMode, now time.Time) {
 		return
 	}
 	from := r.mode
-	r.mode, r.modeAt = to, now
+	r.mode, r.modeAt, r.withheld = to, now, time.Time{}
 	switch to {
 	case modeAway:
 		// A new key for the people who are here now (2.15.5). The key held
@@ -448,6 +456,7 @@ func (m *member) relayPumpLocked(now time.Time) {
 	if r.mode == modePending && now.Sub(r.modeAt) > pendingMax {
 		m.setModeLocked(modeAway, now)
 	}
+	m.checkWithheldLocked(now)
 	m.takeOfferLocked(now)
 	m.maybeSwitchKeyLocked(now)
 	m.expireGuestsLocked(now)
@@ -646,7 +655,7 @@ func (m *member) verifyLocked(p *peer, now time.Time) {
 				}
 			}
 		}
-		if !ok && p.ap.pass != nil && p.ap.pass.Guest.X25519 == k && !r.passes.Ended(p.ap.pass.ID) {
+		if !ok && p.ap.pass != nil && p.ap.pass.Guest.X25519 == k && !r.passes.Dead(p.ap.pass) {
 			ok, viaPass, id, name = true, true, p.ap.pass.Guest, p.ap.pass.Name
 			delete(r.gone, p.ap.pass.ID)
 		}
@@ -769,6 +778,7 @@ func (m *member) acceptRegistryLocked(signed []byte, now time.Time) bool {
 	if v, ok := e2e.PeekRegistryVersion(signed); !ok || v <= r.regTr.Version() {
 		return false
 	}
+	prev := r.regTr.Current()
 	reg, err := r.regTr.Accept(signed)
 	if err != nil {
 		return false
@@ -779,7 +789,8 @@ func (m *member) acceptRegistryLocked(signed []byte, now time.Time) bool {
 		p.ap.docHave.reset()
 		p.ap.docReg.reset()
 	}
-	m.endPassesLocked(reg.Ended)
+	m.noteWithheldLocked(prev, reg, now)
+	m.endPassesLocked(reg)
 	m.reverifyLocked(now)
 	m.dirty = true
 	return true
@@ -806,28 +817,30 @@ func (m *member) acceptRulesLocked(signed []byte) bool {
 	return true
 }
 
-// endPassesLocked takes the passes the owner's registry lists as ended: nobody
-// is verified by one again, a guest that was shown one is not accepted by the
+// endPassesLocked takes what the owner's registry says about guest passes: the
+// ones below its MinPass and the ones it lists are dead for good. Nobody is
+// verified by one again, a guest that was shown one is not accepted by the
 // owner's session, and the guest itself drops its pass.
-func (m *member) endPassesLocked(ids []e2e.PassID) {
+func (m *member) endPassesLocked(reg *e2e.Registry) {
 	r := &m.rl
-	for _, id := range ids {
+	r.passes.RaiseMin(reg.MinPass)
+	for _, id := range reg.Ended {
 		r.passes.End(id)
 		delete(r.gone, id)
-		for uid, gp := range r.guestPass {
-			if gp.ID == id {
-				delete(r.guestPass, uid)
-			}
+	}
+	for uid, gp := range r.guestPass {
+		if r.passes.Dead(gp) {
+			delete(r.guestPass, uid)
 		}
-		for _, p := range m.peers {
-			if p.ap.pass != nil && p.ap.pass.ID == id {
-				p.ap.pass = nil
-			}
+	}
+	for _, p := range m.peers {
+		if p.ap.pass != nil && r.passes.Dead(p.ap.pass) {
+			p.ap.pass = nil
 		}
-		if r.myPassInfo != nil && r.myPassInfo.ID == id {
-			r.myPass, r.myPassInfo = nil, nil
-			r.passChanged = true
-		}
+	}
+	if r.myPassInfo != nil && r.passes.Dead(r.myPassInfo) {
+		r.myPass, r.myPassInfo = nil, nil
+		r.passChanged = true
 	}
 }
 
@@ -866,7 +879,7 @@ func (m *member) pollHostDocsLocked() {
 						p.ap.docHave.reset()
 						p.ap.docReg.reset()
 					}
-					m.endPassesLocked(doc.Ended)
+					m.endPassesLocked(doc)
 				}
 			}
 		}
@@ -945,7 +958,7 @@ func (m *member) takeMyPassLocked(signed []byte) bool {
 		return false
 	}
 	p, err := e2e.VerifyGuestPass(signed, m.room, m.host.Ed25519)
-	if err != nil || !p.Guest.Equal(m.self) || m.rl.passes.Ended(p.ID) {
+	if err != nil || !p.Guest.Equal(m.self) || m.rl.passes.Dead(p) {
 		return false
 	}
 	if m.rl.myPassInfo != nil && m.rl.myPassInfo.ID == p.ID {
@@ -993,7 +1006,7 @@ func (m *member) onDocLocked(p *peer, typ byte, pt []byte, now time.Time) (chang
 		k, ok := p.channelKey()
 		if m.isHost {
 			// A guest shows the owner the pass the owner signed for it.
-			if ok && gp.Guest.X25519 == k && !r.passes.Ended(gp.ID) {
+			if ok && gp.Guest.X25519 == k && !r.passes.Dead(gp) {
 				r.guestPass[p.uid] = gp
 				m.wake()
 			}
@@ -1007,7 +1020,7 @@ func (m *member) onDocLocked(p *peer, typ byte, pt []byte, now time.Time) (chang
 			return false
 		}
 		// Another guest showing us its own pass over its own channel.
-		if ok && gp.Guest.X25519 == k && !r.passes.Ended(gp.ID) && (p.ap.pass == nil || p.ap.pass.ID != gp.ID) {
+		if ok && gp.Guest.X25519 == k && !r.passes.Dead(gp) && (p.ap.pass == nil || p.ap.pass.ID != gp.ID) {
 			p.ap.pass = gp
 			if r.mode == modeAway {
 				m.verifyLocked(p, now)

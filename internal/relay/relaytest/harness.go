@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -162,6 +163,8 @@ func NewDevice(t testing.TB) *Device {
 type Owner struct {
 	*Device
 	Room e2e.RoomID
+	// issued counts the passes the owner signed (their issue numbers).
+	issued atomic.Uint32
 }
 
 // NewOwner makes an owner device with a random room ID.
@@ -243,6 +246,13 @@ func (o *Owner) Registry(t testing.TB, version uint32, entries ...e2e.RegistryEn
 // RegistryEnded is Registry that also lists ended guest passes.
 func (o *Owner) RegistryEnded(t testing.TB, version uint32, ended []e2e.PassID, entries ...e2e.RegistryEntry) []byte {
 	t.Helper()
+	return o.RegistryWith(t, version, 0, ended, entries...)
+}
+
+// RegistryWith is RegistryEnded that also sets the lowest pass issue number that
+// lives (MinPass).
+func (o *Owner) RegistryWith(t testing.TB, version, minPass uint32, ended []e2e.PassID, entries ...e2e.RegistryEntry) []byte {
+	t.Helper()
 	// Entries must be ascending by X25519 key.
 	sorted := append([]e2e.RegistryEntry(nil), entries...)
 	for i := 1; i < len(sorted); i++ {
@@ -250,7 +260,7 @@ func (o *Owner) RegistryEnded(t testing.TB, version uint32, ended []e2e.PassID, 
 			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
 		}
 	}
-	reg := &e2e.Registry{Room: o.Room, Version: version, Owner: o.ID, Entries: sorted, Ended: ended}
+	reg := &e2e.Registry{Room: o.Room, Version: version, Owner: o.ID, Entries: sorted, MinPass: minPass, Ended: ended}
 	b, err := reg.Sign(o.Sign)
 	if err != nil {
 		t.Fatal(err)
@@ -278,14 +288,23 @@ func (o *Owner) Rules(t testing.TB, version uint32, share, music e2e.Policy, lim
 	return b
 }
 
-// Pass signs a guest pass for a device.
+// Pass signs a guest pass for a device. Its issue number is the next one the
+// owner has not used.
 func (o *Owner) Pass(t testing.TB, guest *Device) ([]byte, e2e.PassID) {
 	t.Helper()
-	b, id, err := relayctl.NewGuestPass(o.Sign, o.Room, guest.ID, "Guest")
+	b, id, _ := o.PassNumbered(t, guest)
+	return b, id
+}
+
+// PassNumbered is Pass that also returns the issue number.
+func (o *Owner) PassNumbered(t testing.TB, guest *Device) ([]byte, e2e.PassID, uint32) {
+	t.Helper()
+	issue := o.issued.Add(1)
+	b, id, err := relayctl.NewGuestPass(o.Sign, o.Room, guest.ID, "Guest", issue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return b, id
+	return b, id, issue
 }
 
 // Eventually polls until f is true.
