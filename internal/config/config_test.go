@@ -300,3 +300,22 @@ func TestPortMappingAndRandomPortSettings(t *testing.T) {
 		t.Fatal("random flag kept with a hand-set port")
 	}
 }
+
+func TestMoveHostPrefs(t *testing.T) {
+	st := Open("")
+	a, b := [32]byte{1}, [32]byte{2}
+	st.SetUser(UserKey(a, "Ada"), UserPref{Percent: 150})
+	st.SetUser(UserKey(a, "Bo"), UserPref{Percent: 50, Muted: true})
+	st.SetUser(UserKey(b, "Bo"), UserPref{Percent: 80}) // already there: kept
+	st.SetUser(UserKey([32]byte{3}, "Ada"), UserPref{Percent: 10})
+	st.SetShareAudioPref(UserKey(a, "Ada"), UserPref{Percent: 20})
+	st.MoveHostPrefs(a, b)
+	g := st.Get()
+	if g.User(UserKey(b, "Ada")).Percent != 150 || g.User(UserKey(b, "Bo")).Percent != 80 ||
+		g.ShareAudioPref(UserKey(b, "Ada")).Percent != 20 || g.User(UserKey([32]byte{3}, "Ada")).Percent != 10 {
+		t.Fatalf("%+v", g.Users)
+	}
+	if _, ok := g.Users[UserKey(a, "Ada")]; ok {
+		t.Fatal("old entry kept")
+	}
+}

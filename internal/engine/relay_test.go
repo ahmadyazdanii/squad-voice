@@ -754,6 +754,11 @@ func TestRelayMoveOfALocalRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := bob.e.Rooms()[0]
+	bob.e.SetUserVolume(bob.uid("Alice"), 150) // kept per host key; must survive the move
+	oldPref := config.UserKey(old.HostKey, "Alice")
+	if bob.cfg.Get().User(oldPref).Percent != 150 {
+		t.Fatal("setup: volume not stored")
+	}
 	if err := alice.e.AnnounceRelayMove(v.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -762,6 +767,15 @@ func TestRelayMoveOfALocalRoom(t *testing.T) {
 		return len(rs) == 1 && rs[0].Relay && rs[0].HostKey == r.Addr.Key && rs[0].MoveVersion > 0
 	})
 	moved := bob.e.Rooms()[0]
+	if moved.Label != old.Label || !moved.LastJoined.Equal(old.LastJoined) {
+		t.Fatalf("the saved room lost its label or its place: %q %v -> %q %v", old.Label, old.LastJoined, moved.Label, moved.LastJoined)
+	}
+	if got := bob.cfg.Get().User(config.UserKey(moved.HostKey, "Alice")); got.Percent != 150 {
+		t.Fatalf("the volume of Alice did not move with the room: %+v", got)
+	}
+	if _, still := bob.cfg.Get().Users[oldPref]; still {
+		t.Fatal("the old volume entry is still there")
+	}
 	if moved.RoomID != old.RoomID || moved.HostSign != old.HostSign || moved.HostDevice != old.HostDevice {
 		t.Fatal("the move changed who the owner is")
 	}

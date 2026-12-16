@@ -332,13 +332,16 @@ func (e *Engine) onRelayMove(mv *e2e.RelayMove, signed []byte) {
 	nr := old
 	nr.HostKey, nr.Candidates, nr.Relay, nr.MoveVersion = a.Key, a.Candidates, true, mv.Version
 	nr.Registry, nr.Rules, nr.Pass = nil, nil, nil
-	nr.LastJoined = time.Now()
+	// The saved room keeps its label and its place in the list (LastJoined is
+	// the order); only where it lives changes.
 	if err := e.rooms.Upsert(nr); err != nil {
 		e.log.Warn("saving the moved room failed", "err", err)
 		return
 	}
 	if nr.HostKey != old.HostKey {
 		_ = e.rooms.Remove(old.HostKey)
+		// Volumes and mutes are kept per host key; the people are the same.
+		e.cfg.MoveHostPrefs(old.HostKey, nr.HostKey)
 	}
 	e.notify()
 }

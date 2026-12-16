@@ -470,6 +470,30 @@ func randomN(n int) int {
 	return int(v.Int64())
 }
 
+// MoveHostPrefs carries the per-person volumes, mutes and share-sound settings
+// kept for one host key over to another, for a room that moved (its host key
+// changed, the people did not). The old entries are dropped.
+func (st *Store) MoveHostPrefs(from, to [32]byte) {
+	if from == to {
+		return
+	}
+	fp, tp := hex.EncodeToString(from[:])+"|", hex.EncodeToString(to[:])+"|"
+	move := func(m map[string]UserPref) {
+		for k, v := range m {
+			if len(k) >= len(fp) && k[:len(fp)] == fp {
+				if _, has := m[tp+k[len(fp):]]; !has {
+					m[tp+k[len(fp):]] = v
+				}
+				delete(m, k)
+			}
+		}
+	}
+	st.Update(func(s *Settings) {
+		move(s.Users)
+		move(s.ShareAudioUsers)
+	})
+}
+
 // SetUser stores a per-user preference; default values remove the entry.
 func (st *Store) SetUser(key string, p UserPref) {
 	st.Update(func(s *Settings) {
