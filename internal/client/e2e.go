@@ -129,6 +129,8 @@ type sealState struct {
 	// and share keys alike). A device that lost its state must only be given keys
 	// with a higher gen than the last one it could have held (renewal.go).
 	gen uint64
+	// given is the channel over which each device got this key (under member.mu).
+	given map[[32]byte]*pairLink
 }
 
 func newSealState(k e2e.SenderKey) *sealState {
@@ -379,12 +381,30 @@ func (m *member) onStatus(hostUID uint8) {
 	changed := m.hostUID != hostUID
 	m.hostUID = hostUID
 	if !m.isHost && changed {
-		m.peerLocked(hostUID, true)
+		m.hostPeerLocked(hostUID)
 	}
 	m.mu.Unlock()
 	if changed {
 		m.wake()
 	}
+}
+
+// hostPeerLocked makes the entry for the user ID the forwarder now calls the
+// host. After the host's program restarted the user IDs are handed out again, in
+// the order people come back, so this ID may have been another member's. Its
+// channel, identity and keys say nothing about the host: kept, they would stand
+// in the way of the host's own channel, and this member would wait for a member
+// list for ever.
+func (m *member) hostPeerLocked(uid uint8) {
+	if p := m.peers[uid]; p != nil && !m.ownerChannelLocked(p) {
+		dev, known := p.deviceKey()
+		if known && dev != m.host.X25519 {
+			m.markLostLocked(dev)
+			m.forgetPeerKeysLocked(uid)
+			delete(m.peers, uid)
+		}
+	}
+	m.peerLocked(uid, true)
 }
 
 // peerLocked returns the peer for uid, creating it if create is set. Pre-roster
@@ -707,6 +727,7 @@ func (m *member) pumpWatchLocked(p *peer, now time.Time) {
 				m.rotateWant = true
 			} else if msg, err := e2e.MarshalShareKey(uint8(m.selfUID.Load()), ss.key); err == nil && m.sendPlainLocked(p, msg, now) {
 				p.share.sent(now)
+				ss.gaveLocked(p)
 			}
 		}
 	}
@@ -1027,6 +1048,7 @@ func (m *member) pumpAwayPeerLocked(p *peer, now time.Time) {
 		if rs := m.keyForPeersLocked(); rs != nil && m.mayGiveLocked(p, rs) {
 			if msg, err := e2e.MarshalSenderKey(uint8(m.selfUID.Load()), rs.key); err == nil && m.sendPlainLocked(p, msg, now) {
 				p.key.sent(now)
+				rs.gaveLocked(p)
 			}
 		}
 	}

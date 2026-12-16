@@ -345,7 +345,7 @@ func (m *member) relayStatusLocked(hostUID uint8, now time.Time) {
 	m.hostUID = hostUID
 	if hostUID != 0 {
 		if !m.isHost && changed {
-			m.peerLocked(hostUID, true)
+			m.hostPeerLocked(hostUID)
 		}
 	} else if !m.isHost {
 		m.rl.offer = nil // no owner: a list that waited for it is of no use
