@@ -75,3 +75,155 @@ func TestRelayClaimHostInviteTalk(t *testing.T) {
 	bob.fac.c().setAmp(0.3)
 	waitFor(t, "Alice hears Bob", func() bool { return host.fac.r().avg(200*time.Millisecond) > 0.03 })
 }
+
+// threeMembers builds a relay room with the owner Alice, remembered members
+// Bob and Carol and the guest Dave (allowed once).
+func awayRoom(t *testing.T, r *relaytest.Relay) (alice, bob, carol, dave *node) {
+	t.Helper()
+	alice = newNode(t, "Alice", nil)
+	bob = newNode(t, "Bob", nil)
+	carol = newNode(t, "Carol", nil)
+	dave = newNode(t, "Dave", nil)
+	claimAndHost(t, r, alice)
+	joinRelay(t, alice, bob, true)
+	joinRelay(t, alice, carol, true)
+	joinRelay(t, alice, dave, false)
+	waitFor(t, "everybody sees everybody", func() bool {
+		for _, n := range []*node{alice, bob, carol, dave} {
+			if len(n.e.Snapshot().Users) != 4 {
+				return false
+			}
+		}
+		return true
+	})
+	return
+}
+
+// hears waits until listener plays speaker's tone.
+func hears(t *testing.T, listener, speaker *node, what string) {
+	t.Helper()
+	for _, n := range []*node{speaker} {
+		n.fac.c().setAmp(0.3)
+	}
+	waitFor(t, what, func() bool { return listener.fac.r().avg(200*time.Millisecond) > 0.03 })
+	speaker.fac.c().setAmp(0)
+}
+
+func TestRelayOwnerLeavesAndTheRoomGoesOn(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice, bob, carol, dave := awayRoom(t, r)
+	alice.e.Leave()
+	for _, n := range []*node{bob, carol, dave} {
+		n := n
+		waitFor(t, "owner away", func() bool { s := n.e.Snapshot(); return s.OwnerAway && s.Phase == PhaseConnected && len(s.Users) == 3 })
+	}
+	names := func(n *node) map[string]bool {
+		m := map[string]bool{}
+		for _, u := range n.e.Snapshot().Users {
+			m[u.Name] = true
+		}
+		return m
+	}
+	for _, n := range []*node{bob, carol, dave} {
+		got := names(n)
+		if !got["Bob"] || !got["Carol"] || !got["Dave"] || got["Alice"] {
+			t.Fatalf("names while away: %v", got)
+		}
+	}
+	hears(t, carol, bob, "Carol hears Bob")
+	hears(t, dave, bob, "Dave hears Bob")
+	hears(t, bob, carol, "Bob hears Carol")
+	hears(t, bob, dave, "Bob hears Dave")
+	hears(t, carol, dave, "Carol hears Dave")
+}
+
+// mark returns how many frames the renderer has played.
+func (r *fakeRen) mark() int { r.mu.Lock(); defer r.mu.Unlock(); return len(r.rms) }
+
+// longestSilence is the longest run of silent frames between two marks.
+func (r *fakeRen) longestSilence(from, to int) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	to = min(to, len(r.rms))
+	best, run := 0, 0
+	for _, v := range r.rms[from:to] {
+		if v < 0.005 {
+			run++
+			best = max(best, run)
+		} else {
+			run = 0
+		}
+	}
+	return time.Duration(best) * 20 * time.Millisecond
+}
+
+// packetGap is the longest time between two voice packets of user that the
+// listener opened between from and to (the transport-level gap: what the
+// jitter buffer and the player have to bridge).
+func (n *node) packetGap(user uint8, from, to time.Time) time.Duration {
+	n.tapMu.Lock()
+	defer n.tapMu.Unlock()
+	last, worst := from, time.Duration(0)
+	for _, p := range n.pkts {
+		if p.user != user || p.at.Before(from) || p.at.After(to) {
+			continue
+		}
+		worst = max(worst, p.at.Sub(last))
+		last = p.at
+	}
+	return max(worst, to.Sub(last))
+}
+
+// gapAround runs transition while speaker talks without pause and returns the
+// longest silence listener played during it and for settle afterwards, and the
+// longest time without an opened packet of the speaker.
+func gapAround(t *testing.T, listener, speaker *node, settle time.Duration, transition func()) (played, packets time.Duration) {
+	t.Helper()
+	speaker.fac.c().setAmp(0.3)
+	waitFor(t, "steady tone", func() bool { return listener.fac.r().avg(200*time.Millisecond) > 0.03 })
+	// Keep the same renderer: a new one starts after a reconnect of the audio.
+	ren := listener.fac.r()
+	from, t0 := ren.mark(), time.Now()
+	transition()
+	time.Sleep(settle)
+	played = ren.longestSilence(from, ren.mark())
+	packets = listener.packetGap(speaker.uid(speaker.e.cfg.Get().Name), t0, time.Now())
+	speaker.fac.c().setAmp(0)
+	return
+}
+
+func TestRelayTransitionsHaveNoAudibleGap(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice, bob, carol, dave := awayRoom(t, r)
+	rel := alice.e.Relays()[0].ID
+	// owner leaves while Bob talks and Carol listens
+	gap1, pk1 := gapAround(t, carol, bob, 2*time.Second, func() {
+		alice.e.Leave()
+		for _, n := range []*node{bob, carol, dave} {
+			n := n
+			waitFor(t, "owner away", func() bool { return n.e.Snapshot().OwnerAway })
+		}
+	})
+	t.Logf("gap when the owner leaves: played silence %v, no packet for %v", gap1, pk1)
+	if gap1 > time.Second || pk1 > time.Second {
+		t.Fatalf("audio gap when the owner leaves: %v, %v", gap1, pk1)
+	}
+	hears(t, dave, carol, "Dave hears Carol")
+	// owner returns
+	gap2, pk2 := gapAround(t, carol, bob, 2*time.Second, func() {
+		if err := alice.e.HostOnRelay(rel); err != nil {
+			t.Fatal(err)
+		}
+		alice.waitPhase(PhaseConnected)
+		for _, n := range []*node{bob, carol, dave} {
+			n := n
+			waitFor(t, "owner back", func() bool { s := n.e.Snapshot(); return !s.OwnerAway && len(s.Users) == 4 })
+		}
+	})
+	t.Logf("gap when the owner returns: played silence %v, no packet for %v", gap2, pk2)
+	if gap2 > time.Second || pk2 > time.Second {
+		t.Fatalf("audio gap when the owner returns: %v, %v", gap2, pk2)
+	}
+	hears(t, alice, dave, "Alice hears Dave")
+	hears(t, dave, alice, "Dave hears Alice")
+}
