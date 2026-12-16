@@ -278,18 +278,25 @@ func TestUnconfirmedSessionLimit(t *testing.T) {
 	// A TTL long enough that no slot can expire while the nine handshakes run,
 	// even on a starved machine; the test then waits for the expiry itself.
 	h := newHost(t, hostOpts{tm: func(tm *Timings) { tm.UnconfirmedTTL = 6 * time.Second }})
+	// The limit counts people nobody approved: here guests with an invite each.
 	ok := 0
 	var last *rawClient
 	for i := 0; i < MaxUnconfirmed; i++ {
-		c := h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
+		c := h.rawInvite(t, "guest")
 		if !c.handshake(10 * time.Second) { // must succeed: wait generously
 			t.Fatalf("handshake %d did not complete", i+1)
 		}
 		ok++
 	}
-	last = h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
+	last = h.rawInvite(t, "ninth")
 	if last.handshake(400 * time.Millisecond) { // must be refused: a short wait is enough
 		t.Fatalf("%d handshakes completed, want %d", ok+1, MaxUnconfirmed)
+	}
+	// People who are approved are outside the limit: a remembered member comes in
+	// while the table is full of strangers.
+	m := h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
+	if !m.handshake(5 * time.Second) {
+		t.Fatal("a remembered member was kept out by unconfirmed strangers")
 	}
 	// unconfirmed sessions expire and free their slots
 	eventually(t, 20*time.Second, "slot freed", func() bool { return last.handshake(200 * time.Millisecond) })

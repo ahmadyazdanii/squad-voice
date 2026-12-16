@@ -127,6 +127,14 @@ func (s *Server) processInit(job *initJob) {
 	case !approved && s.pending[key] == nil && len(s.pending) >= MaxWaiting:
 		reject = proto.StatusFull
 	}
+	// A person who is turned away (the room is locked, or full) holds a slot until its
+	// Init expires. One invite is one place, so it gets one such slot at a time: the
+	// holder of an invite cannot fill the table of unconfirmed sessions with fresh
+	// keys that are all going to be rejected.
+	if reject != 0 && pl.Mode == proto.ModeInvite && s.rejectedByInviteLocked(pl.InviteID, key) {
+		s.mu.Unlock()
+		return
+	}
 	if reject == 0 && !approved && !claiming {
 		if _, err := s.invites.Reserve(pl.InviteID, key); err != nil {
 			s.mu.Unlock()
@@ -139,7 +147,11 @@ func (s *Server) processInit(job *initJob) {
 			s.invites.Release(pl.InviteID, key)
 		}
 	}
-	if s.unconfirmedLocked(key) >= MaxUnconfirmed {
+	// The limit protects the table from people nobody approved. An approved key (the
+	// host's, a remembered member, someone allowed once) is bounded by its own
+	// single unconfirmed session, so strangers who fill the table cannot keep it
+	// out.
+	if !approved && s.unconfirmedLocked(key) >= MaxUnconfirmed {
 		release()
 		s.mu.Unlock()
 		return
@@ -214,16 +226,28 @@ func (s *Server) inRunLocked(key [32]byte) bool {
 	return s.rel != nil && s.rel.inRegistryLocked(key)
 }
 
-// unconfirmedLocked counts unconfirmed sessions of other keys: a key's own
-// older unconfirmed session is replaced by a newer Init, so it takes no slot.
+// unconfirmedLocked counts the unconfirmed sessions of people who are not
+// approved, other than key's own: a key's own older unconfirmed session is
+// replaced by a newer Init, so it takes no slot.
 func (s *Server) unconfirmedLocked(key [32]byte) int {
 	n := 0
 	for _, sc := range s.sessions {
-		if !sc.confirmed.Load() && sc.key != key {
+		if !sc.confirmed.Load() && !sc.approved && sc.key != key {
 			n++
 		}
 	}
 	return n
+}
+
+// rejectedByInviteLocked reports whether another key already holds an unconfirmed
+// session of this invite that is going to be rejected.
+func (s *Server) rejectedByInviteLocked(id [8]byte, key [32]byte) bool {
+	for _, sc := range s.sessions {
+		if !sc.confirmed.Load() && sc.reject != 0 && sc.mode == proto.ModeInvite && sc.inviteID == id && sc.key != key {
+			return true
+		}
+	}
+	return false
 }
 
 // allocUIDLocked picks a user ID: the same one a reconnecting key already
