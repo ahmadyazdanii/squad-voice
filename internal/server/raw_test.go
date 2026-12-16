@@ -13,6 +13,7 @@ import (
 	"squadvoice/internal/client"
 	"squadvoice/internal/invite"
 	"squadvoice/internal/proto"
+	"squadvoice/internal/udpsock"
 )
 
 // rawClient speaks the wire protocol directly, so tests can do what a real
@@ -32,6 +33,9 @@ func rawSocket(t testing.TB) *net.UDPConn {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The app's buffer size: with the small system default, a test client that
+	// is not scheduled for a moment loses packets a real client would keep.
+	_ = c.SetReadBuffer(udpsock.BufferSize)
 	t.Cleanup(func() { c.Close() })
 	return c
 }
