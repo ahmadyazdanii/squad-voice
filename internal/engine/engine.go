@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-
 	"squadvoice/internal/audio"
 	"squadvoice/internal/client"
 	"squadvoice/internal/codec"
