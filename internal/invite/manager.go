@@ -271,3 +271,90 @@ func (m *Manager) Restore(hostKey [32]byte, states []State) int {
 	}
 	return n
 }
+
+// ErrExists is returned by Register for an invite that is already active.
+var ErrExists = errors.New("invite: already registered")
+
+// Register adds an invite made elsewhere (the owner of a private relay makes
+// the secret and the relay only keeps it). The ID is derived from the secret.
+// max bounds the number of active invites (0: MaxActive). Registering an
+// active invite again changes nothing and returns ErrExists with its info, so a
+// retransmitted request is harmless.
+func (m *Manager) Register(secret [32]byte, ttl time.Duration, uses, max int) (Info, error) {
+	if ttl <= 0 || ttl > MaxExpiry || uses < 1 || uses > MaxUses || secret == ([32]byte{}) {
+		return Info{}, ErrBadOptions
+	}
+	if max <= 0 || max > MaxActive {
+		max = MaxActive
+	}
+	id := ID(secret)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.purgeLocked()
+	if e, ok := m.m[id]; ok {
+		return e.info, ErrExists
+	}
+	if len(m.m) >= max {
+		return Info{}, ErrTooMany
+	}
+	t := m.now()
+	e := &entry{info: Info{ID: id, Created: t, Expires: t.Add(ttl), Uses: uses, UsesLeft: uses}, secret: secret}
+	m.m[id] = e
+	return e.info, nil
+}
+
+// Secret is one invite with its secret, as a private relay keeps it on disk.
+// It may only be stored in a file only the relay can read.
+type Secret struct {
+	Secret   [32]byte  `json:"secret"`
+	Created  time.Time `json:"created"`
+	Expires  time.Time `json:"expires"`
+	Uses     int       `json:"uses"`
+	UsesLeft int       `json:"usesLeft"`
+}
+
+// ExportSecrets returns the active invites with their secrets, oldest first.
+func (m *Manager) ExportSecrets() []Secret {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.purgeLocked()
+	out := make([]Secret, 0, len(m.m))
+	for _, e := range m.m {
+		out = append(out, Secret{Secret: e.secret, Created: e.info.Created, Expires: e.info.Expires, Uses: e.info.Uses, UsesLeft: e.info.UsesLeft})
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Created.Before(out[b].Created) })
+	return out
+}
+
+// RestoreSecrets loads invites saved with ExportSecrets. It fails on an entry
+// that is out of bounds (a damaged file), and drops entries that expired.
+func (m *Manager) RestoreSecrets(list []Secret, max int) error {
+	if max <= 0 || max > MaxActive {
+		max = MaxActive
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, st := range list {
+		if st.Secret == ([32]byte{}) || st.Uses < 1 || st.Uses > MaxUses || st.UsesLeft < 1 || st.UsesLeft > st.Uses ||
+			st.Expires.Sub(st.Created) > MaxExpiry || st.Expires.Before(st.Created) {
+			return errors.New("invite: bad saved invite")
+		}
+		if !m.now().Before(st.Expires) {
+			continue
+		}
+		if len(m.m) >= max {
+			return ErrTooMany
+		}
+		id := ID(st.Secret)
+		m.m[id] = &entry{info: Info{ID: id, Created: st.Created, Expires: st.Expires, Uses: st.Uses, UsesLeft: st.UsesLeft}, secret: st.Secret}
+	}
+	return nil
+}
+
+// Active reports whether the invite exists and is usable (not expired, used up
+// or revoked), without reserving it.
+func (m *Manager) Active(id [8]byte) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeLocked(id) != nil
+}
