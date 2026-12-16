@@ -103,3 +103,11 @@ type Frame struct {
 
 // Size is the byte size of a packed NV12 image.
 func nv12Size(w, h int) int { return w * h * 3 / 2 }
+
+// validCodedSize judges the macroblock-aligned size an SPS announces against
+// the same limits rounded up to whole macroblocks: 1080 rows are coded as 1088,
+// and a stream may not hide a large picture behind a small crop.
+func validCodedSize(w, h int) bool {
+	up := func(v int) int { return (v + 15) &^ 15 }
+	return w >= MinDim && h >= MinDim && w <= up(MaxWidth) && h <= up(MaxHeight)
+}

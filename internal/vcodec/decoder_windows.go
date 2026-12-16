@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -15,6 +16,10 @@ import (
 const MaxAccessUnit = 4 << 20
 
 const maxConsecutiveErrors = 8
+
+// errRebuildDelayed is returned while the decoder is down and the rebuild limit
+// holds the next attempt back.
+var errRebuildDelayed = errors.New("vcodec: decoder is being rebuilt, try again shortly")
 
 // DecoderStats are counters of a decoder.
 type DecoderStats struct {
@@ -99,7 +104,7 @@ func (d *Decoder) Decode(au []byte, fn func(*Frame)) error {
 func (d *Decoder) Reset() error {
 	var err error
 	var resets uint64
-	if !d.w.do(func() { err = d.d.recreate(); resets = d.d.resets }) {
+	if !d.w.do(func() { _, err = d.d.rebuild(); resets = d.d.resets }) {
 		return ErrClosed
 	}
 	d.mu.Lock()
@@ -140,6 +145,7 @@ type mfDecoder struct {
 	resets   uint64
 	errs     int
 	nextTime int64
+	limit    rebuildLimiter // survives a rebuild
 }
 
 func openDecoder() (*mfDecoder, error) {
@@ -266,14 +272,18 @@ func (d *mfDecoder) readLayout() error {
 
 func (d *mfDecoder) decode(au []byte, fn func(*Frame)) error {
 	if d.mft.isNil() { // a previous rebuild failed
-		if err := d.recreate(); err != nil {
+		did, err := d.rebuild()
+		if err != nil {
 			return err
+		}
+		if !did {
+			return errRebuildDelayed
 		}
 	}
 	if len(au) == 0 || len(au) > MaxAccessUnit || !isAnnexB(au) {
 		return ErrBadStream
 	}
-	if w, h, ok := StreamSize(au); ok && !validSize(w, h) {
+	if CheckStream(au) != nil {
 		return ErrBadStream // refused before it reaches the decoder
 	}
 	sample, buf, err := newSample(len(au))
@@ -295,12 +305,12 @@ func (d *mfDecoder) decode(au []byte, fn func(*Frame)) error {
 	err = d.feed(sample, fn)
 	switch {
 	case errors.Is(err, ErrBadStream):
-		d.recreate()
+		_, _ = d.rebuild()
 		return err
 	case err != nil:
 		d.errs++
 		if d.errs >= maxConsecutiveErrors {
-			d.recreate()
+			_, _ = d.rebuild()
 		}
 		return err
 	}
@@ -391,21 +401,32 @@ func (d *mfDecoder) deliver(s comObj, fn func(*Frame)) error {
 		UV: mem[ySize+(d.dispY/2)*d.stride+d.dispX : ySize*3/2],
 	}
 	d.frames++
+	d.limit.picture()
 	if fn != nil {
 		fn(f)
 	}
 	return nil
 }
 
+// rebuild is recreate, but after several rebuilds in a row that gave no picture
+// it happens at most once per second: a stream that only fails must not make us
+// build a decoder per access unit. It reports whether it rebuilt.
+func (d *mfDecoder) rebuild() (bool, error) {
+	if !d.limit.allow(time.Now()) {
+		return false, nil
+	}
+	return true, d.recreate()
+}
+
 // recreate throws the decoder away and opens a fresh one.
 func (d *mfDecoder) recreate() error {
-	resets, frames, next := d.resets+1, d.frames, d.nextTime
+	resets, frames, next, limit := d.resets+1, d.frames, d.nextTime, d.limit
 	d.close()
-	*d = mfDecoder{resets: resets, frames: frames, nextTime: next}
+	*d = mfDecoder{resets: resets, frames: frames, nextTime: next, limit: limit}
 	if err := d.open(); err != nil {
 		d.close()
-		resets, frames, next = d.resets, d.frames, d.nextTime
-		*d = mfDecoder{resets: resets, frames: frames, nextTime: next}
+		resets, frames, next, limit = d.resets, d.frames, d.nextTime, d.limit
+		*d = mfDecoder{resets: resets, frames: frames, nextTime: next, limit: limit}
 		return err
 	}
 	return nil

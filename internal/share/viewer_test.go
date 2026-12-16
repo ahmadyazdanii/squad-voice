@@ -14,7 +14,7 @@ import (
 )
 
 // fakeDecoder turns an access unit "w/2, h/2, shade, ..." into a w x h
-// picture of one luma value; an AU starting with 0xEE fails.
+// picture of one luma value; an AU starting with 0xEE fails, one with 0xED is refused as a bad stream.
 type fakeDecoder struct {
 	mu     sync.Mutex
 	gate   chan struct{} // if set, Decode waits for it
@@ -29,6 +29,9 @@ func (d *fakeDecoder) Decode(au []byte, fn func(*vcodec.Frame)) error {
 	}
 	if au[0] == 0xEE {
 		return errors.New("bad stream")
+	}
+	if au[0] == 0xED { // refused by the decoder, which has already dealt with its own state
+		return vcodec.ErrBadStream
 	}
 	w, h, shade := int(au[0])*2, int(au[1])*2, au[2]
 	y := bytes.Repeat([]byte{shade}, w*h)
@@ -317,6 +320,31 @@ func TestViewerDecodeErrorResetsDecoderAndAsksKeyframe(t *testing.T) {
 		dec.mu.Unlock()
 		return r >= 1 && v.Stats().KeyframeRequests > reqs && v.Stats().DecodeErrors == 1
 	})
+}
+
+// A refused stream is not a reason to rebuild the decoder a second time: it has
+// rebuilt itself (or never touched its state). The sharer still gets asked for a
+// keyframe.
+func TestViewerBadStreamDoesNotRebuildTheDecoderAgain(t *testing.T) {
+	dec := &fakeDecoder{}
+	v, _, f, _ := newViewerRig(t, dec)
+	f.send(64, 48, 100, true, 300)
+	waitUntil(t, "picture", func() bool { return v.Stats().Frames == 1 })
+	reqs := v.Stats().KeyframeRequests
+	au := make([]byte, 300)
+	au[0] = 0xED
+	pkts, _ := f.pk.Packetize(nil, au, false, 0)
+	for _, p := range pkts {
+		v.Push(proto.VideoHeader{Stream: p.Stream, Seq: p.Seq, Frame: p.Frame, Frag: p.Frag, Frags: p.Frags}, p.Data)
+	}
+	waitUntil(t, "keyframe request", func() bool {
+		return v.Stats().KeyframeRequests > reqs && v.Stats().DecodeErrors == 1
+	})
+	dec.mu.Lock()
+	defer dec.mu.Unlock()
+	if dec.resets != 0 {
+		t.Fatalf("decoder reset %d times after a refused stream", dec.resets)
+	}
 }
 
 func TestViewerResyncAndStop(t *testing.T) {

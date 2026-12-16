@@ -4,12 +4,13 @@ import "bytes"
 
 // H.264 NAL unit types used here.
 const (
-	nalSlice = 1
-	nalIDR   = 5
-	nalSEI   = 6
-	nalSPS   = 7
-	nalPPS   = 8
-	nalAUD   = 9
+	nalSlice     = 1
+	nalIDR       = 5
+	nalSEI       = 6
+	nalSPS       = 7
+	nalPPS       = 8
+	nalAUD       = 9
+	nalSubsetSPS = 15 // SVC/MVC extension: never used by our encoder
 )
 
 var startCode = []byte{0, 0, 0, 1}
@@ -157,4 +158,30 @@ func StreamSize(au []byte) (w, h int, ok bool) {
 		return false
 	})
 	return w, h, ok
+}
+
+// CheckStream is the guard the decoder runs before an access unit reaches the
+// Media Foundation decoder, which allocates by what an SPS announces. It looks
+// at every SPS in the unit, not only the first, and judges the coded size (whole
+// macroblocks, which is what is allocated) as well as the cropped one. A subset
+// SPS (NAL type 15) is refused: it can announce a second, unchecked size, and
+// we never send one. An SPS we cannot parse counts as hostile.
+func CheckStream(au []byte) error {
+	bad := false
+	forEachNAL(au, func(nal []byte) bool {
+		switch nal[0] & 0x1F {
+		case nalSubsetSPS:
+			bad = true
+		case nalSPS:
+			info, err := parseSPS(nal)
+			if err != nil || !validSize(info.Width, info.Height) || !validCodedSize(info.CodedW, info.CodedH) {
+				bad = true
+			}
+		}
+		return !bad
+	})
+	if bad {
+		return ErrBadStream
+	}
+	return nil
 }

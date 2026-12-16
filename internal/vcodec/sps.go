@@ -6,6 +6,7 @@ import "errors"
 type spsInfo struct {
 	Profile, Level int
 	Width, Height  int // after cropping
+	CodedW, CodedH int // whole macroblocks, before cropping
 }
 
 var errSPS = errors.New("vcodec: malformed SPS")
@@ -178,5 +179,6 @@ func parseSPS(nal []byte) (spsInfo, error) {
 		return info, errSPS
 	}
 	info.Width, info.Height = int(w), int(h)
+	info.CodedW, info.CodedH = int(mbsW*16), int(mbsH*16)
 	return info, nil
 }

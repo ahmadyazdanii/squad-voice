@@ -397,8 +397,12 @@ func (v *Viewer) decode(au []byte) {
 	err := v.dec.Decode(au, func(f *vcodec.Frame) { v.keep(f) })
 	if err != nil {
 		v.decErrs++
+		// A refused stream was either never given to the decoder or made it rebuild
+		// itself; resetting here would rebuild it a second time.
 		if !errors.Is(err, vcodec.ErrClosed) {
-			_ = v.dec.Reset()
+			if !errors.Is(err, vcodec.ErrBadStream) {
+				_ = v.dec.Reset()
+			}
 			v.decKey = true
 		}
 	}
