@@ -82,7 +82,7 @@ func cleanText(s string, hide func(rune) bool, marks int) string {
 			run = 0
 		}
 		if space {
-			b.WriteByte(32)
+			b.WriteByte(' ')
 			space = false
 			run = 0
 		}
