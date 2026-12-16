@@ -80,18 +80,10 @@ func TestRosterTrackerRefusesAwayEpochs(t *testing.T) {
 	if _, err := tr.Accept(b); err == nil {
 		t.Fatal("a roster with an away epoch was accepted")
 	}
-	r.Epoch = 5
+	r.Epoch = AwayEpochBit - 1
 	b, _ = r.Sign(h.sign)
-	if _, fresh, err := tr.AcceptOrCurrent(b); err != nil || !fresh {
-		t.Fatal(err, fresh)
-	}
-	if got, fresh, err := tr.AcceptOrCurrent(b); err != nil || fresh || got.Epoch != 5 {
-		t.Fatal("a repeat must be reported, not accepted again", err, fresh)
-	}
-	r.Epoch = 4
-	b, _ = r.Sign(h.sign)
-	if _, _, err := tr.AcceptOrCurrent(b); err == nil {
-		t.Fatal("older roster accepted")
+	if _, err := tr.Accept(b); err != nil {
+		t.Fatal("the largest host epoch must be accepted:", err)
 	}
 }
 

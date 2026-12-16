@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"net/netip"
@@ -452,6 +453,9 @@ func (l *link) admitted() {
 	s.mu.Lock()
 	s.fwdAdmitted = true
 	s.mu.Unlock()
+	if m := s.mp.Load(); m != nil && m.awayMember() {
+		m.onAdmitted()
+	}
 	s.maybeConnected()
 }
 
@@ -529,9 +533,20 @@ func (s *Session) saveRoom() {
 			hostID, room = id, rid
 		}
 	}
-	r := Room{HostKey: s.tgt.host, Label: s.cfg.Label, Candidates: s.tgt.cands, LastJoined: time.Now(), RoomID: room}
+	r := Room{HostKey: s.tgt.host, Label: s.cfg.Label, Candidates: s.tgt.cands, LastJoined: time.Now(), RoomID: room, Relay: s.tgt.relay}
 	copy(r.HostSign[:], hostID.Ed25519)
 	r.HostDevice = hostID.X25519
+	if old, ok := s.cfg.Rooms.Get(s.tgt.host); ok {
+		r.MoveVersion = old.MoveVersion
+	}
+	if s.tgt.relay {
+		r.Registry, r.Rules = s.Docs()
+		if m := s.mp.Load(); m != nil {
+			m.mu.Lock()
+			r.Pass = bytes.Clone(m.rl.myPass)
+			m.mu.Unlock()
+		}
+	}
 	err := s.cfg.Rooms.Upsert(r)
 	if err != nil {
 		s.log.Warn("saving room failed", "err", err)
@@ -837,6 +852,11 @@ wait:
 		case <-s.pingNow:
 			l.sendPing()
 		case <-s.ctx.Done():
+			if r := byte(s.leaveReason.Load()); r != noBye && r != proto.ByeRestart {
+				if m := s.mp.Load(); m != nil {
+					m.sendPassEnd() // a guest that leaves says so, so the members end its pass
+				}
+			}
 			l.sendBye(byte(s.leaveReason.Load()))
 			return resCancelled, 0, true
 		}

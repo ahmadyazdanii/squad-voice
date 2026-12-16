@@ -247,30 +247,6 @@ func (t *RosterTracker) Accept(b []byte) (*Roster, error) {
 	return r, nil
 }
 
-// AcceptOrCurrent is Accept that also reports a roster that is exactly the one
-// accepted last (a repeat) as fresh=false instead of an error. A member that
-// left the host's authority because the forwarder said the owner is away uses it
-// to see that the owner is back with the roster it already holds.
-func (t *RosterTracker) AcceptOrCurrent(b []byte) (r *Roster, fresh bool, err error) {
-	r, err = ParseSignedRoster(b, t.host)
-	if err != nil {
-		return nil, false, err
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if r.Room != t.room {
-		return nil, false, ErrRosterRoom
-	}
-	if r.Epoch != 0 && t.last != nil && r.Epoch == t.epoch {
-		return t.last, false, nil
-	}
-	if r.Epoch == 0 || r.Epoch <= t.epoch || r.Epoch >= AwayEpochBit {
-		return nil, false, ErrRosterStale
-	}
-	t.epoch, t.last = r.Epoch, r
-	return r, true, nil
-}
-
 // Epoch returns the last accepted epoch (0 if none).
 func (t *RosterTracker) Epoch() uint32 {
 	t.mu.Lock()

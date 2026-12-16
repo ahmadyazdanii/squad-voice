@@ -99,6 +99,18 @@ type HostConfig struct {
 	// Vet, if set, may refuse a device that has asked to join (for example one
 	// whose signing key differs from the one saved for it).
 	Vet func(id e2e.PublicIdentity, name string) bool
+	// Docs, if set, returns the newest signed registry and rules the app keeps
+	// (they are handed to the members, docs/02 2.15.4). It is polled and must
+	// not block.
+	Docs func() (registry, rules []byte)
+	// RelayMove, if set, returns the signed RelayMove to hand to the members
+	// that are in the room (nil: none; docs/02 2.15.8). It is polled.
+	RelayMove func() []byte
+	// Relay says the room lives on a private relay (ConnectRelayHost sets it).
+	Relay bool
+	// GuestName, if set, returns the name the owner approved for a person it
+	// allowed once (a guest pass names it); the member list uses it.
+	GuestName func(id e2e.PublicIdentity) (string, bool)
 }
 
 // EpochSource hands out member list epochs.
@@ -165,6 +177,22 @@ type Config struct {
 	// valid during the call; it must not block. Send owner control messages with
 	// SendControl.
 	OnControl func(payload []byte)
+	// Registry, Rules and GuestPass are the newest owner-signed documents a
+	// member saved with the room; the session verifies them again and uses
+	// them to know who is who while the owner is away. MoveVersion is the
+	// version of the newest RelayMove the room accepted.
+	Registry, Rules, GuestPass []byte
+	MoveVersion                uint32
+	// OnDocs is called (no lock held) when this member accepted a newer registry
+	// or rules, with the newest of both; OnGuestPass when it got its own pass.
+	OnDocs      func(registry, rules []byte)
+	OnGuestPass func(signed []byte)
+	// OnRelayMove is called (no lock held) when the owner's signed RelayMove
+	// was verified and is newer than MoveVersion.
+	OnRelayMove func(m *e2e.RelayMove, signed []byte)
+	// AwayHold and GuestWindow are the timers of the room without its owner
+	// (docs/02 2.15.5 and 2.15.6); tests shorten them.
+	AwayHold, GuestWindow time.Duration
 	// OnCaps is called on the receive goroutine whenever the server sends
 	// its screen-sharing Caps (after every roster and when the user's
 	// permission changes). It must not block.
@@ -229,6 +257,8 @@ type target struct {
 	hostID e2e.PublicIdentity
 	room   e2e.RoomID
 	direct bool
+	// relay: the room lives on a private relay.
+	relay bool
 }
 
 // Status is a consistent snapshot of the session.
@@ -248,6 +278,9 @@ type Status struct {
 	// UpJitterMs is the interarrival jitter of this client's voice at the
 	// server (0 if unknown).
 	UpJitterMs int
+	// RelayRoom: the room lives on a private relay. OwnerAway: the owner is not
+	// here and the members run the room themselves (docs/02 2.15).
+	RelayRoom, OwnerAway bool
 	// HostRestarting: the host said it restarts for an update and the session
 	// waits for it (up to 3 minutes) instead of giving up.
 	HostRestarting bool
@@ -341,7 +374,7 @@ func (s *Session) ConnectInvite(code string) error {
 	return s.start(target{
 		host: inv.HostKey, cands: inv.Candidates, secret: &secret, save: true,
 		hostID: e2e.PublicIdentity{X25519: inv.HostDevice, Ed25519: append(ed25519.PublicKey(nil), inv.HostSign[:]...)},
-		room:   e2e.RoomID(inv.Room),
+		room:   e2e.RoomID(inv.Room), relay: inv.Mode == invite.ModeRelay,
 	})
 }
 
@@ -363,11 +396,30 @@ func (s *Session) ConnectRoom(r Room) error {
 			hostID: e2e.PublicIdentity{X25519: r.HostKey},
 		})
 	}
+	if r.Relay {
+		s.cfg.Registry, s.cfg.Rules, s.cfg.GuestPass, s.cfg.MoveVersion = r.Registry, r.Rules, r.Pass, r.MoveVersion
+	}
+	s.cfg.MoveVersion = max(s.cfg.MoveVersion, r.MoveVersion)
 	return s.start(target{
 		host: r.HostKey, cands: r.Candidates, save: true,
 		hostID: e2e.PublicIdentity{X25519: r.HostDevice, Ed25519: append(ed25519.PublicKey(nil), r.HostSign[:]...)},
-		room:   r.RoomID,
+		room:   r.RoomID, relay: r.Relay,
 	})
+}
+
+// ConnectRelayHost connects the owner's member client to its private relay: the
+// relay's key and addresses come from the saved relay, the transport key is the
+// device's (the relay knows the owner by it). The owner's app drives the relay
+// itself with SendControl and OnControl.
+func (s *Session) ConnectRelayHost(relayKey [32]byte, cands []netip.AddrPort) error {
+	if s.cfg.Host == nil || s.cfg.Host.Epochs == nil || s.cfg.Host.KeyOf == nil {
+		return errors.New("client: ConnectRelayHost needs Config.Host")
+	}
+	if len(cands) > 0 && cands[0].Addr().IsLoopback() {
+		s.cfg.Bind4 = "127.0.0.1:0"
+	}
+	s.cfg.Host.Relay = true
+	return s.start(target{host: relayKey, cands: cands, direct: true, relay: true, room: s.cfg.Host.Room})
 }
 
 // ConnectDirect connects the hosting user's client to its own server.
@@ -469,6 +521,7 @@ func (s *Session) notifier() {
 // Status returns a snapshot.
 func (s *Session) Status() Status {
 	names, code := s.rosterNames()
+	away := s.Away()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Status{
@@ -476,6 +529,7 @@ func (s *Session) Status() Status {
 		Roster:    s.displayRosterLocked(names),
 		RTT:       time.Duration(s.rttMs.Load()) * time.Millisecond,
 		UpLossPct: int(s.upLoss.Load()) - 1, DownLossPct: s.downLoss(), UpJitterMs: int(s.upJitter.Load()), HostRestarting: s.hostRestarting() && s.state != StateConnected,
+		RelayRoom: s.tgt.relay, OwnerAway: away,
 	}
 }
 

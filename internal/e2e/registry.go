@@ -517,6 +517,15 @@ func NewRelayMoveTracker(room RoomID, owner ed25519.PublicKey) *RelayMoveTracker
 	return &RelayMoveTracker{room: room, owner: bytes.Clone(owner)}
 }
 
+// NewRelayMoveTrackerAt is NewRelayMoveTracker that already holds version: a
+// member that saved the last move it accepted refuses anything not newer after
+// a restart.
+func NewRelayMoveTrackerAt(room RoomID, owner ed25519.PublicKey, version uint32) *RelayMoveTracker {
+	t := NewRelayMoveTracker(room, owner)
+	t.version = version
+	return t
+}
+
 // Accept verifies b and returns the move if its version is strictly newer than
 // the last accepted. Version 0 is never accepted.
 func (t *RelayMoveTracker) Accept(b []byte) (*RelayMove, error) {

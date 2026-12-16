@@ -92,6 +92,10 @@ type member struct {
 	fireRekey    bool
 	keyedIn      []uint8
 
+	// Relay rooms (docs/02 2.15): see away.go.
+	relay bool
+	rl    relayState
+
 	// Host authority.
 	joins    map[uint8]*joinEntry
 	fwd      []uint8 // user IDs the forwarder admitted, from its last roster
@@ -154,6 +158,9 @@ type peer struct {
 	boot    *pairLink
 	hsLimit bucket
 	seen    time.Time
+
+	// Relay rooms: what this member knows about the peer without the owner.
+	ap awayPeer
 }
 
 // watchOut is a share this member watches: it asks the sharer for the key until
@@ -209,6 +216,7 @@ func newMember(s *Session, x proto.Keypair, sign ed25519.PrivateKey, room e2e.Ro
 		watching: map[uint8]*watchOut{}, stops: map[uint8]*stopOut{}, watchers: map[uint8]*watcherIn{},
 		kick: make(chan struct{}, 1),
 	}
+	m.initRelay(s, isHost)
 	if len(host.Ed25519) == 0 {
 		m.learn = true // room saved by protocol v1: see learnHostLocked
 	} else {
@@ -282,13 +290,28 @@ func (m *member) onLinkUp(uid uint8) {
 	m.mu.Lock()
 	m.link = true
 	m.selfUID.Store(int32(uid))
-	m.updateInRosterLocked()
 	if !m.isHost {
 		if p := m.peers[m.hostUID]; p != nil && m.hostUID != 0 {
 			p.restart = true
 			p.join.reset()
 		}
 	}
+	if m.awayMember() {
+		// A new link is a new user ID space: the forwarder tells us who the owner
+		// is again, and until a list of the owner arrives nobody is trusted.
+		m.hostUID = 0
+		m.rl.admitted = false
+		m.rl.mode, m.rl.modeAt = modePending, time.Now()
+		m.rl.sendSet, m.rl.rekeyReq = nil, false
+		delete(m.peers, uid)
+		for _, p := range m.peers {
+			p.ap.heard = false
+			p.ap.intro.reset()
+			p.ap.docHave.reset()
+			p.ap.passOut.reset()
+		}
+	}
+	m.updateInRosterLocked()
 	for _, p := range m.peers {
 		p.key.reset()
 		p.roster.reset()
@@ -310,6 +333,12 @@ func (m *member) onLinkDown() {
 
 // onStatus records the host's user ID from the forwarder's Status.
 func (m *member) onStatus(hostUID uint8) {
+	if m.awayMember() {
+		m.mu.Lock()
+		m.relayStatusLocked(hostUID, time.Now())
+		m.mu.Unlock()
+		return
+	}
 	if hostUID == 0 {
 		return
 	}
@@ -362,6 +391,9 @@ func (m *member) updateInRosterLocked() {
 			in = true
 		}
 	}
+	if !in && m.awayMember() && m.rl.mode == modeAway && m.rl.admitted && m.selfUID.Load() > 0 {
+		in = true // without the owner, the forwarder's admission is what there is to go by
+	}
 	m.inRoster.Store(in)
 }
 
@@ -391,12 +423,37 @@ func (m *member) acceptRoster(signed []byte) bool {
 // key that could read what is sent from now on, or before.
 func (m *member) applyRosterLocked(r *e2e.Roster) {
 	old := m.roster
+	now := time.Now()
+	prevMode := m.rl.mode
+	if m.awayMember() && prevMode != modeHosted {
+		// The owner's list takes over only if it names this device.
+		if mb := memberByUID(r, uint8(m.selfUID.Load())); mb == nil || !mb.Identity.Equal(m.self) || m.selfUID.Load() <= 0 {
+			return
+		}
+	}
 	m.roster = r
+	if m.awayMember() && prevMode != modeHosted {
+		// Away (or waiting) to hosted. Whoever the owner's list does not hold is
+		// not in the room any more: their keys and channels go.
+		for uid, p := range m.peers {
+			if mb := memberByUID(r, uid); uid != m.hostUID && (mb == nil || !mb.Identity.Equal(p.ap.vid) && p.ap.verified) {
+				m.dropAwayPeerLocked(uid, p, now)
+			}
+		}
+		m.setModeLocked(modeHosted, now)
+		if r := &m.rl; r.next != nil {
+			r.next.wipe()
+			r.next = nil
+		}
+	}
 	// Members who left, or whose user ID now belongs to another device.
 	if old != nil {
 		for _, o := range old.Members {
 			n := memberByUID(r, o.UserID)
 			if n == nil || !n.Identity.Equal(o.Identity) {
+				if p := m.peers[o.UserID]; p != nil && p.ap.pass != nil && n == nil {
+					m.rl.gone[p.ap.pass.ID] = now
+				}
 				m.kr.RemoveSender(o.UserID)
 				if n == nil || n.Identity.X25519 != o.Identity.X25519 {
 					delete(m.peers, o.UserID) // another device: its channel is of no use
@@ -417,11 +474,13 @@ func (m *member) applyRosterLocked(r *e2e.Roster) {
 		// sealer's counters are new too. The old one is wiped: nothing is sent
 		// with it from now on, and receivers keep its key for a grace period.
 		if k, err := e2e.NewSenderKey(e2e.ClassRoom, r.Epoch, 0); err == nil {
-			if old := m.room_.Swap(newSealState(k)); old != nil {
-				old.wipe()
+			// Coming back from an away room the new key is announced first and
+			// seals after the hold, so nobody has a gap (docs/02 2.15.5).
+			hold := time.Duration(0)
+			if m.awayMember() && prevMode == modeAway {
+				hold = m.rl.hold
 			}
-			_ = m.kr.Add(uint8(m.selfUID.Load()), k) // so our own MusicInfo opens
-			m.fireRekey = true
+			m.installRoomLocked(k, hold, now)
 		}
 	} else {
 		if old := m.room_.Swap(nil); old != nil {
@@ -475,11 +534,11 @@ func (m *member) applyRosterLocked(r *e2e.Roster) {
 		}
 		switch {
 		case pk.key.Class == e2e.ClassRoom && pk.key.Epoch == r.Epoch:
-			if m.kr.Add(k.uid, pk.key) == nil {
+			if m.krAdd(k.uid, pk.key) == nil {
 				delete(m.pend, k)
 			}
-		case pk.key.Class == e2e.ClassShare && pk.key.Epoch <= r.Epoch:
-			if w := m.watching[k.uid]; w != nil && m.kr.Add(k.uid, pk.key) == nil {
+		case pk.key.Class == e2e.ClassShare && (pk.key.Epoch <= r.Epoch || e2e.IsAwayEpoch(pk.key.Epoch)):
+			if w := m.watching[k.uid]; w != nil && m.krAdd(k.uid, pk.key) == nil {
 				delete(m.pend, k)
 				if !w.keyed {
 					w.keyed = true
@@ -505,7 +564,13 @@ func memberByUID(r *e2e.Roster, uid uint8) *e2e.Member {
 // goes to the current watchers only (their p.share is reset).
 func (m *member) rotateShareLocked(epoch uint32, now time.Time) {
 	m.shareKID++
-	k, err := e2e.NewSenderKey(e2e.ClassShare, epoch, m.shareKID)
+	keyID := m.shareKID
+	if m.relay {
+		// Share keys of a relay room are named from the member's own counter in
+		// both modes (docs/02 2.15.5), so one rule orders them.
+		epoch, keyID = m.nextAwayEpochLocked(), 0
+	}
+	k, err := e2e.NewSenderKey(e2e.ClassShare, epoch, keyID)
 	if err != nil {
 		return
 	}
@@ -525,10 +590,10 @@ func (m *member) rotateShareLocked(epoch uint32, now time.Time) {
 func (m *member) startShare() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.share_.Load() != nil || m.roster == nil || !m.inRoster.Load() {
+	if m.share_.Load() != nil || !m.inRoster.Load() || (m.roster == nil && !m.awayMember()) {
 		return
 	}
-	m.rotateShareLocked(m.roster.Epoch, time.Now())
+	m.rotateShareLocked(m.rosterEpochLocked(), time.Now())
 	m.wake()
 }
 
@@ -630,8 +695,8 @@ func (m *member) housekeepLocked(now time.Time) {
 			delete(m.stops, uid)
 		}
 	}
-	if m.rotateWant && m.share_.Load() != nil && m.roster != nil && now.Sub(m.lastRot) >= rotateGap {
-		m.rotateShareLocked(m.roster.Epoch, now)
+	if m.rotateWant && m.share_.Load() != nil && (m.roster != nil || m.awayMember()) && m.inRoster.Load() && now.Sub(m.lastRot) >= rotateGap {
+		m.rotateShareLocked(m.rosterEpochLocked(), now)
 		m.fireKeyframe = true
 	}
 }
@@ -641,7 +706,14 @@ func (m *member) flush() {
 	m.mu.Lock()
 	kf, keyed, rk := m.fireKeyframe, m.keyedIn, m.fireRekey
 	m.fireKeyframe, m.keyedIn, m.fireRekey = false, nil, false
+	docs, reg, rules, pass, passNew, mv, mvSigned := m.takeRelayEventsLocked()
 	m.mu.Unlock()
+	if docs || passNew {
+		m.s.saveRelayDocs(reg, rules, pass, docs, passNew)
+	}
+	if mv != nil {
+		m.s.relayMoved(mv, mvSigned)
+	}
 	if rk {
 		if f := m.s.cfg.OnRoomRekey; f != nil {
 			f()
@@ -663,6 +735,12 @@ func (m *member) flush() {
 func (m *member) names() map[uint8]string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.awayMember() && m.rl.mode != modeHosted {
+		if m.rl.mode == modeAway && m.rl.admitted {
+			return m.awayNamesLocked()
+		}
+		return nil // waiting for the owner's list, or not admitted: nobody is shown
+	}
 	if m.roster == nil {
 		return nil
 	}
@@ -671,6 +749,14 @@ func (m *member) names() map[uint8]string {
 		out[mb.UserID] = mb.Name
 	}
 	return out
+}
+
+// rosterEpochLocked is the epoch of the held member list (0: none).
+func (m *member) rosterEpochLocked() uint32 {
+	if m.roster == nil {
+		return 0
+	}
+	return m.roster.Epoch
 }
 
 // rosterEpoch is the epoch of the accepted member list (0: none).
@@ -728,6 +814,12 @@ func (m *member) pump(now time.Time) {
 		if m.isHost {
 			m.reconcileLocked(now)
 		}
+		if m.isHost {
+			m.pollHostDocsLocked()
+		}
+		if m.relay {
+			m.relayPumpLocked(now)
+		}
 		for _, p := range m.peers {
 			m.pumpPeerLocked(p, now)
 		}
@@ -749,16 +841,32 @@ func (m *member) initiatesLocked(p *peer) (kind e2e.PairKind, remote [32]byte, o
 	if p.uid == m.hostUID && m.hostUID != 0 {
 		return e2e.PairIK, m.host.X25519, true
 	}
-	if p.id.X25519 == ([32]byte{}) {
+	key := p.id.X25519
+	if m.awayMember() {
+		if m.rl.mode == modePending {
+			return 0, remote, false // only the owner's channel, until its list is here
+		}
+		if m.rl.mode == modeAway {
+			key = p.peerKey()
+		}
+	}
+	if key == ([32]byte{}) {
 		return 0, remote, false
 	}
-	if bytes.Compare(m.self.X25519[:], p.id.X25519[:]) < 0 {
-		return e2e.PairKK, p.id.X25519, true
+	if bytes.Compare(m.self.X25519[:], key[:]) < 0 {
+		return e2e.PairKK, key, true
 	}
 	return 0, remote, false
 }
 
 func (m *member) pumpPeerLocked(p *peer, now time.Time) {
+	if m.awayMember() && m.rl.mode == modeAway && p.uid != m.hostUID && !p.ap.heard && p.ap.intro.due(now) {
+		// Tell the peer which transport key to expect (docs/02 2.15.3).
+		op := append([]byte{kindIntro}, m.self.X25519[:]...)
+		if m.sendOpaque(p.uid, op, now) {
+			p.ap.intro.sent(now)
+		}
+	}
 	kind, remote, init := m.initiatesLocked(p)
 	if init && (p.ch == nil || p.restart) {
 		if p.init == nil {
@@ -788,7 +896,7 @@ func (m *member) pumpPeerLocked(p *peer, now time.Time) {
 	if p.ch == nil || !p.ch.ch.Done() {
 		// A responder with nothing to answer asks an initiator that may have
 		// a channel from before to start over.
-		if !init && !m.isHost && p.id.X25519 != ([32]byte{}) && p.hello.due(now) &&
+		if !init && !m.isHost && p.peerKey() != ([32]byte{}) && p.hello.due(now) &&
 			m.sendOpaque(p.uid, []byte{kindHello}, now) {
 			p.hello.sent(now)
 		}
@@ -808,11 +916,22 @@ func (m *member) pumpPeerLocked(p *peer, now time.Time) {
 			p.join.sent(now)
 		}
 	}
+	if m.awayMember() && m.rl.mode != modeHosted {
+		if p.uid == m.hostUID {
+			m.pumpDocsLocked(p, false, now)
+		} else {
+			m.pumpAwayPeerLocked(p, now)
+		}
+		return
+	}
 	mb := (*e2e.Member)(nil)
 	if m.roster != nil {
 		mb = memberByUID(m.roster, p.uid)
 	}
 	if mb == nil || !mb.Identity.Equal(p.id) {
+		if m.isHost {
+			m.pumpHostExtrasLocked(p, false, now) // a person allowed once gets its pass before the list holds it
+		}
 		return
 	}
 	if m.isHost && m.signed != nil && p.roster.due(now) {
@@ -820,9 +939,29 @@ func (m *member) pumpPeerLocked(p *peer, now time.Time) {
 			p.roster.sent(now)
 		}
 	}
-	if rs := m.room_.Load(); rs != nil && p.key.due(now) {
+	if rs := m.keyForPeersLocked(); rs != nil && p.key.due(now) {
 		if msg, err := e2e.MarshalSenderKey(uint8(m.selfUID.Load()), rs.key); err == nil && m.sendPlainLocked(p, msg, now) {
 			p.key.sent(now)
+		}
+	}
+	if m.isHost {
+		m.pumpHostExtrasLocked(p, true, now)
+	}
+	m.pumpDocsLocked(p, true, now)
+	m.pumpWatchLocked(p, now)
+}
+
+// pumpAwayPeerLocked is pumpPeerLocked for a peer of a room without its owner.
+func (m *member) pumpAwayPeerLocked(p *peer, now time.Time) {
+	m.pumpDocsLocked(p, p.ap.verified, now)
+	if !p.ap.verified {
+		return
+	}
+	if inSendSet(m.rl.sendSet, p.uid) && p.key.due(now) {
+		if rs := m.keyForPeersLocked(); rs != nil {
+			if msg, err := e2e.MarshalSenderKey(uint8(m.selfUID.Load()), rs.key); err == nil && m.sendPlainLocked(p, msg, now) {
+				p.key.sent(now)
+			}
 		}
 	}
 	m.pumpWatchLocked(p, now)
@@ -830,6 +969,9 @@ func (m *member) pumpPeerLocked(p *peer, now time.Time) {
 
 // expireLocked forgets users who never made it into the list.
 func (m *member) expireLocked(now time.Time) {
+	if m.awayMember() && m.rl.mode != modeHosted {
+		return // away peers follow the forwarder's roster (awayPumpLocked)
+	}
 	for uid, p := range m.peers {
 		if m.roster != nil && memberByUID(m.roster, uid) != nil {
 			continue
@@ -869,6 +1011,11 @@ func (m *member) onPairLocked(from uint8, op []byte, now time.Time) (changed boo
 		return false
 	}
 	switch op[0] {
+	case kindIntro:
+		if len(op) == 1+32 {
+			m.onIntroLocked(from, [32]byte(op[1:]), now)
+		}
+		return false
 	case kindHS1:
 		return m.onHS1Locked(from, op[1:], now)
 	case kindHS2:
@@ -888,6 +1035,7 @@ func (m *member) onPairLocked(from uint8, op []byte, now time.Time) (changed boo
 			}
 		}
 		p.ch, p.init, p.restart, p.acked = p.init, nil, false, false
+		p.ap.heard = true // it answered, so it knows our key
 		p.seen = now
 		p.join.reset()
 		p.key.reset()
@@ -926,6 +1074,23 @@ func (m *member) onHS1Locked(from uint8, msg []byte, now time.Time) bool {
 	default:
 		if from == m.hostUID {
 			return false // the host never initiates
+		}
+		if m.awayMember() && m.rl.mode != modeHosted {
+			// Without the owner's list the peer's key is what it announced (an
+			// Intro): a hint, proven by the handshake or the handshake fails.
+			if m.rl.mode != modeAway {
+				return false
+			}
+			ap := m.peerLocked(from, true)
+			if ap == nil {
+				return false
+			}
+			k := ap.peerKey()
+			if k == ([32]byte{}) || bytes.Compare(k[:], m.self.X25519[:]) >= 0 {
+				return false
+			}
+			kind, remote = e2e.PairKK, &k
+			break
 		}
 		var mb *e2e.Member
 		if m.roster != nil {
@@ -992,7 +1157,7 @@ func (m *member) onHS1Locked(from uint8, msg []byte, now time.Time) bool {
 		m.sendOpaque(from, l.hs2, now)
 		return false
 	}
-	if mb := memberByUID(m.rosterOrEmpty(), from); mb != nil && mb.Identity.X25519 != rs {
+	if mb := memberByUID(m.rosterOrEmpty(), from); mb != nil && mb.Identity.X25519 != rs && !(m.awayMember() && m.rl.mode != modeHosted) {
 		return false // this user ID is another device in the list
 	}
 	l := newPairLink(ch, kind, false)
@@ -1006,6 +1171,7 @@ func (m *member) onHS1Locked(from uint8, msg []byte, now time.Time) bool {
 	} else {
 		p.next = l // used once a message opens on it
 	}
+	p.ap.heard = true
 	p.seen = now
 	m.sendOpaque(from, l.hs2, now)
 	return false
@@ -1045,9 +1211,17 @@ func (m *member) onDataLocked(p *peer, b []byte, now time.Time) bool {
 	if via == p.boot {
 		return m.onBootLocked(p, plain, now)
 	}
+	p.ap.heard = true
 	if via == p.next {
 		// The message opened on the new channel: the peer completed it.
 		p.ch, p.next = via, nil
+		if m.awayMember() && m.rl.mode == modeAway && p.uid != m.hostUID {
+			// Another handshake over a live channel: the peer lost its state, so
+			// every key it made is gone with it (docs/02 2.15.3).
+			m.forgetPeerKeysLocked(p.uid)
+			p.ap.docHave.reset()
+			p.ap.passOut.reset()
+		}
 		if m.isHost && m.roster != nil && memberByUID(m.roster, p.uid) != nil {
 			m.bump = true
 		}
@@ -1099,6 +1273,10 @@ func (m *member) onPlainLocked(p *peer, pt []byte, now time.Time) bool {
 		}
 		m.applyRosterLocked(r)
 		return true
+	case e2e.MsgDocHave, e2e.MsgDocRegistry, e2e.MsgDocRules, e2e.MsgGuestPass, e2e.MsgPassEnd:
+		return m.onDocLocked(p, typ, pt, now)
+	case e2e.MsgRelayMove:
+		return m.onMoveLocked(p, pt)
 	case e2e.MsgHostHello:
 		if m.isHost || !m.learn || p.uid != m.hostUID || p.ch == nil {
 			return false
@@ -1160,6 +1338,9 @@ func (m *member) onPlainLocked(p *peer, pt []byte, now time.Time) bool {
 // peerIsMemberLocked reports whether p's established channel is the one of the
 // device the member list holds under p's user ID.
 func (m *member) peerIsMemberLocked(p *peer) bool {
+	if m.awayMember() && m.rl.mode != modeHosted {
+		return m.rl.mode == modeAway && p.ap.verified && p.ch != nil
+	}
 	if m.roster == nil || p.ch == nil {
 		return false
 	}
@@ -1201,6 +1382,9 @@ func (m *member) learnHostLocked(p *peer, id e2e.PublicIdentity, room e2e.RoomID
 // be in the member list and the channel must be the one of that member's
 // device. A key for an epoch whose list has not arrived yet waits for it.
 func (m *member) acceptKeyLocked(p *peer, k e2e.SenderKey) bool {
+	if m.awayMember() && m.rl.mode != modeHosted {
+		return m.acceptAwayKeyLocked(p, k)
+	}
 	if m.roster == nil {
 		return false
 	}
@@ -1208,6 +1392,9 @@ func (m *member) acceptKeyLocked(p *peer, k e2e.SenderKey) bool {
 	rs, ok := p.ch.ch.RemoteStatic()
 	if mb == nil || !ok || mb.Identity.X25519 != rs {
 		return false
+	}
+	if k.Class == e2e.ClassRoom && e2e.IsAwayEpoch(k.Epoch) {
+		return false // an away key means nothing while the owner's list is in force
 	}
 	switch {
 	case k.Class == e2e.ClassRoom && k.Epoch > m.roster.Epoch:
@@ -1221,11 +1408,11 @@ func (m *member) acceptKeyLocked(p *peer, k e2e.SenderKey) bool {
 		if w == nil {
 			return false
 		}
-		if k.Epoch > m.roster.Epoch {
+		if k.Epoch > m.roster.Epoch && !e2e.IsAwayEpoch(k.Epoch) {
 			m.pend[pendKey{p.uid, k.Class}] = pendingKey{k}
 			return false
 		}
-		if m.kr.Add(p.uid, k) != nil {
+		if m.krAdd(p.uid, k) != nil {
 			return false
 		}
 		if !w.keyed {
@@ -1234,7 +1421,29 @@ func (m *member) acceptKeyLocked(p *peer, k e2e.SenderKey) bool {
 		}
 		return false
 	}
-	return m.kr.Add(p.uid, k) == nil
+	return m.krAdd(p.uid, k) == nil
+}
+
+// acceptAwayKeyLocked takes a key in a room without its owner: only from a
+// verified peer, on its own channel, and only a key named in the away space.
+func (m *member) acceptAwayKeyLocked(p *peer, k e2e.SenderKey) bool {
+	if m.rl.mode != modeAway || !p.ap.verified || p.ch == nil || !e2e.IsAwayEpoch(k.Epoch) || k.KeyID != 0 {
+		return false
+	}
+	switch k.Class {
+	case e2e.ClassRoom:
+		return m.krAdd(p.uid, k) == nil
+	case e2e.ClassShare:
+		w := m.watching[p.uid]
+		if w == nil || m.krAdd(p.uid, k) != nil {
+			return false
+		}
+		if !w.keyed {
+			w.keyed = true
+			m.keyedIn = append(m.keyedIn, p.uid)
+		}
+	}
+	return false
 }
 
 // ---- host authority ---------------------------------------------------------
@@ -1242,7 +1451,7 @@ func (m *member) acceptKeyLocked(p *peer, k e2e.SenderKey) bool {
 // onForwarderRoster tells the host's authority which users the forwarder
 // admitted.
 func (m *member) onForwarderRoster(uids []uint8) {
-	if !m.isHost {
+	if !m.isHost && !m.awayMember() {
 		return
 	}
 	m.mu.Lock()
@@ -1301,10 +1510,22 @@ func (m *member) reconcileLocked(now time.Time) {
 		if !ok || key != j.id.X25519 {
 			continue
 		}
-		if m.hostCf.Vet != nil && !m.hostCf.Vet(j.id, j.name) {
-			continue
+		name := j.name
+		if gn := m.hostCf.GuestName; gn != nil {
+			if n, ok := gn(j.id); ok {
+				name = n // the name the owner approved is the name it signed into the pass
+			}
 		}
-		cands = append(cands, cand{uid, j.id, j.name})
+		if m.hostCf.Vet != nil && !m.hostCf.Vet(j.id, j.name) {
+			// A person allowed once, back after the owner's app restarted: the pass
+			// the owner signed for them, shown on their channel, is the proof.
+			gp := m.rl.guestPass[uid]
+			if gp == nil || !gp.Guest.Equal(j.id) {
+				continue
+			}
+			name = gp.Name
+		}
+		cands = append(cands, cand{uid, j.id, name})
 	}
 	sort.Slice(cands, func(a, b int) bool { return cands[a].uid < cands[b].uid })
 	hostEntry := func() {
