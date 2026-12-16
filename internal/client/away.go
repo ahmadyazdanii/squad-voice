@@ -39,6 +39,8 @@ const (
 	// rosterWait is how long a member that runs the room itself waits, after the
 	// owner's list arrived, for the list to name everybody it knows to be here.
 	rosterWait = 2 * time.Second
+	// maxHold bounds the time the old key keeps sealing while new keys wait.
+	maxHold = time.Second
 	// awayDebounce merges changes of the send set that are close together.
 	awayDebounce = 100 * time.Millisecond
 	// guestWindow is how long a guest may be gone from the forwarder's roster
@@ -81,8 +83,9 @@ type relayState struct {
 
 	// Own keys in away mode.
 	counter  uint32
-	next     *sealState // announced, not sealing yet
-	switchAt time.Time
+	next      *sealState // announced, not sealing yet
+	nextFirst time.Time  // when the first waiting key was announced
+	switchAt  time.Time
 	sendSet  []sendEnt
 	rekeyAt  time.Time
 	rekeyReq bool
@@ -203,6 +206,25 @@ func (m *member) setModeLocked(to relayMode, now time.Time) {
 		// who they are from the documents now, so that the room shown does not
 		// lose anybody in between (a viewer of a share would close).
 		m.reverifyLocked(now)
+		// Somebody the owner's last list held who is not verified now (its switch
+		// is off, no pass of it is here) may read only until this moment: the new
+		// key seals at once. A person who is verified, or a guest whose pass is
+		// here, costs no gap.
+		if m.roster != nil {
+			for _, mb := range m.roster.Members {
+				if mb.Identity.Equal(m.self) || mb.Identity.Equal(m.host) {
+					continue
+				}
+				p := m.peers[mb.UserID]
+				if p != nil && p.ap.verified && p.ap.vid.Equal(mb.Identity) {
+					continue
+				}
+				if _, have := p.channelKeyOrZero(); !have && m.registryAllowsLocked(mb.Identity.X25519) {
+					continue // its channel is still being set up and the registry will verify it
+				}
+				r.rekeyNow = true
+			}
+		}
 	case modeHosted:
 		_ = from
 		r.sendSet, r.rekeyReq = nil, false
@@ -348,8 +370,17 @@ func (m *member) installRoomLocked(k e2e.SenderKey, hold time.Duration, now time
 	}
 	if r.next != nil {
 		r.next.wipe() // announced, never used to seal
+	} else {
+		r.nextFirst = now
 	}
-	r.next, r.switchAt = ns, now.Add(hold)
+	// A key that replaces a waiting one does not restart the hold: from the first
+	// announcement on, the old key seals for one second at most, however often
+	// the people in the room change.
+	r.switchAt = now.Add(hold)
+	if limit := r.nextFirst.Add(maxHold); r.switchAt.After(limit) {
+		r.switchAt = limit
+	}
+	r.next = ns
 }
 
 func (m *member) swapRoomLocked(ns *sealState) {
@@ -474,7 +505,10 @@ func (m *member) awayRekeyLocked(cur []sendEnt, now time.Time) {
 	r.rekeyReq, r.rekeyNow = false, false
 	r.sendSet = cur
 	if len(cur) == 0 {
-		return // nobody to give a key to; the next newcomer makes one
+		// Nobody to give the key to, and nobody to announce it to: the key that
+		// seals now may be one that a person who is gone (or no longer verified)
+		// still holds, so it is replaced at once.
+		immediate = true
 	}
 	k, err := e2e.NewSenderKey(e2e.ClassRoom, m.nextAwayEpochLocked(), 0)
 	if err != nil {
@@ -529,6 +563,28 @@ func (p *peer) channelKey() ([32]byte, bool) {
 		return [32]byte{}, false
 	}
 	return p.ch.ch.RemoteStatic()
+}
+
+// channelKeyOrZero is channelKey that accepts a nil peer.
+func (p *peer) channelKeyOrZero() ([32]byte, bool) {
+	if p == nil {
+		return [32]byte{}, false
+	}
+	return p.channelKey()
+}
+
+// registryAllowsLocked reports whether the newest registry holds the key with
+// the switch "can join without the owner" on.
+func (m *member) registryAllowsLocked(k [32]byte) bool {
+	if m.rl.regTr == nil {
+		return false
+	}
+	reg := m.rl.regTr.Current()
+	if reg == nil {
+		return false
+	}
+	e, ok := reg.Find(k)
+	return ok && e.Flags&e2e.RegistryCanJoinWithoutOwner != 0
 }
 
 // verifyLocked decides who the peer is from the owner's documents (2.15.2).
