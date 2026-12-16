@@ -214,12 +214,6 @@ func TestWrapDropsControlOnAnotherHost(t *testing.T) {
 	if cs[0].Router != netip.MustParseAddr("127.0.0.1") {
 		t.Fatalf("router %v", cs[0].Router)
 	}
-	if _, _, err := tryUPnP(context.Background(), MapConfig{}.norm(), cs[0], 7788); err == nil {
-		// Local is the zero address (the fake reports none), so the add is refused
-		// by the router fake or goes through; either way the call must have used
-		// the guarded client, which the next lines check.
-		_ = err
-	}
 	ctlURL.Store("http://127.0.0.2:" + strings.Split(igd.srv.URL, ":")[2] + "/ctl")
 	if cs := load(); len(cs) != 0 {
 		t.Fatalf("a control URL on another IP was kept: %d", len(cs))
