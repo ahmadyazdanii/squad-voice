@@ -375,6 +375,19 @@ func (s *Session) ConnectInvite(code string) error {
 		return err
 	}
 	secret := inv.Secret
+	// A person who has this room saved (and joins it again with an invite) starts
+	// with what it held: the owner's newest documents, its pass and the newest move
+	// it accepted. Starting with nothing would let an older registry in again, and
+	// the documents saved afterwards would be older than the ones that were there.
+	if s.cfg.Rooms != nil {
+		if r, ok := s.cfg.Rooms.Get(inv.HostKey); ok && r.Pinned() && r.Relay == (inv.Mode == invite.ModeRelay) &&
+			r.HostSign == inv.HostSign && r.HostDevice == inv.HostDevice && r.RoomID == e2e.RoomID(inv.Room) {
+			if r.Relay {
+				s.cfg.Registry, s.cfg.Rules, s.cfg.GuestPass = r.Registry, r.Rules, r.Pass
+			}
+			s.cfg.MoveVersion = max(s.cfg.MoveVersion, r.MoveVersion)
+		}
+	}
 	return s.start(target{
 		host: inv.HostKey, cands: inv.Candidates, secret: &secret, save: true,
 		hostID: e2e.PublicIdentity{X25519: inv.HostDevice, Ed25519: append(ed25519.PublicKey(nil), inv.HostSign[:]...)},

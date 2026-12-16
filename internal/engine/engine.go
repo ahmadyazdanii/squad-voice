@@ -873,10 +873,8 @@ func (e *Engine) saveLabelLocked(roster []proto.RosterEntry) {
 	for _, u := range roster {
 		if u.Flags&proto.FlagHost != 0 && u.Name != "" {
 			e.labelSaved = true
-			if r, ok := e.rooms.Get(e.hostKey); ok {
-				r.Label = u.Name + "'s room"
-				_ = e.rooms.Upsert(r)
-			}
+			name := u.Name + "'s room"
+			_ = e.rooms.Update(e.hostKey, func(r *client.Room) { r.Label = name })
 			return
 		}
 	}

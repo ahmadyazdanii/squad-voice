@@ -1210,17 +1210,15 @@ func (s *Session) saveRelayDocs(reg, rules, pass []byte, docs, passNew bool) {
 	if !saved {
 		return // saveRoom writes them with the room when the session is first admitted
 	}
-	r, ok := s.cfg.Rooms.Get(s.tgt.host)
-	if !ok {
-		return
-	}
-	if docs {
-		r.Registry, r.Rules = reg, rules
-	}
-	if passNew {
-		r.Pass = pass
-	}
-	if err := s.cfg.Rooms.Upsert(r); err != nil {
+	err := s.cfg.Rooms.Update(s.tgt.host, func(r *Room) {
+		if docs {
+			r.Registry, r.Rules = reg, rules
+		}
+		if passNew {
+			r.Pass = pass
+		}
+	})
+	if err != nil {
 		s.log.Warn("saving the room documents failed", "err", err)
 	}
 }
