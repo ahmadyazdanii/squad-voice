@@ -2,7 +2,6 @@ package client
 
 import (
 	"bytes"
-	"errors"
 	"net"
 	"net/netip"
 	"sync"
@@ -136,20 +135,17 @@ func (l *link) isCandidate(a netip.AddrPort) bool {
 }
 
 func (l *link) readLoop(sk *sock) {
-	buf := make([]byte, 1500)
-	fails := 0
+	buf := make([]byte, udpsock.ReadBufSize) // an oversized datagram is an ordinary drop, never a read error
+	var re udpsock.ReadErrors
 	for {
 		n, from, err := sk.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
-			if l.s.ctx.Err() != nil || isClosed(err) {
+			if l.s.ctx.Err() != nil || re.Handle(err) {
 				return
-			}
-			if fails++; fails > 8 {
-				time.Sleep(5 * time.Millisecond)
 			}
 			continue
 		}
-		fails = 0
+		re.OK()
 		l.s.cfg.Meter.Received(from.Addr(), n)
 		if n == 0 || n > proto.MaxDatagram {
 			continue
@@ -158,8 +154,6 @@ func (l *link) readLoop(sk *sock) {
 		l.handle(sk, from, buf[:n])
 	}
 }
-
-func isClosed(err error) bool { return errors.Is(err, net.ErrClosed) }
 
 func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 	ps := l.ps.Load()

@@ -2,13 +2,13 @@ package server
 
 import (
 	"encoding/binary"
-	"errors"
 	"net"
 	"net/netip"
 	"time"
 
 	"squadvoice/internal/proto"
 	"squadvoice/internal/relaywire"
+	"squadvoice/internal/udpsock"
 )
 
 // reader owns one socket's receive loop and the scratch buffers used to
@@ -21,22 +21,17 @@ type reader struct {
 }
 
 func (r *reader) loop() {
-	buf := make([]byte, 1500)
-	fails := 0
+	buf := make([]byte, udpsock.ReadBufSize) // an oversized datagram is an ordinary drop, never a read error
+	var re udpsock.ReadErrors
 	for {
 		n, from, err := r.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
-			if r.s.stopped.Load() || errors.Is(err, net.ErrClosed) {
+			if r.s.stopped.Load() || re.Handle(err) {
 				return
-			}
-			// Transient (ICMP-induced reset, oversize datagram): keep reading,
-			// but do not spin if the error persists.
-			if fails++; fails > 8 {
-				time.Sleep(5 * time.Millisecond)
 			}
 			continue
 		}
-		fails = 0
+		re.OK()
 		r.s.meter.Received(from.Addr(), n)
 		r.handle(buf[:n], from)
 	}

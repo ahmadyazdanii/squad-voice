@@ -13,6 +13,7 @@ import (
 	"squadvoice/internal/e2e"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/relaywire"
+	"squadvoice/internal/udpsock"
 )
 
 var lastTS atomic.Uint64
@@ -94,7 +95,7 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 		return nil, err
 	}
 	deadline := time.Now().Add(cfg.HandshakeTimeout)
-	buf := make([]byte, 2048)
+	buf := make([]byte, udpsock.ReadBufSize)
 	var ps *proto.Session
 	var uid uint8
 	var from netip.AddrPort
@@ -306,13 +307,18 @@ func (c *Conn) pingLoop() {
 }
 
 func (c *Conn) readLoop() {
-	buf := make([]byte, 2048)
+	buf := make([]byte, udpsock.ReadBufSize) // an oversized datagram is an ordinary drop
+	var re udpsock.ReadErrors
 	for {
 		n, _, err := c.sock.ReadFromUDPAddrPort(buf)
 		if err != nil {
-			c.end(nil)
-			return
+			if re.Handle(err) {
+				c.end(nil)
+				return
+			}
+			continue
 		}
+		re.OK()
 		pl, _, err := c.ps.Open(nil, buf[:n])
 		if err != nil || len(pl) == 0 {
 			continue
@@ -372,4 +378,11 @@ func (c *Conn) Close() {
 func (c *Conn) Abandon() {
 	c.end(nil)
 	c.wg.Wait()
+}
+
+// TestLocalAddr is the loopback address of the session's socket: what a test
+// needs to play a stranger who found the port.
+func (c *Conn) TestLocalAddr() netip.AddrPort {
+	a := c.sock.LocalAddr().(*net.UDPAddr).AddrPort()
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), a.Port())
 }
