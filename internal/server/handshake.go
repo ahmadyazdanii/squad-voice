@@ -48,14 +48,19 @@ func (s *Server) isHostKey(key [32]byte) bool {
 
 // processInit runs on the handshake goroutine. Every failure is silent.
 func (s *Server) processInit(job *initJob) {
-	// Byte-identical retransmit: replay the cached Response without any
-	// curve work.
+	// Byte-identical retransmit (mac2 aside): replay the cached Response
+	// without any curve work.
 	s.mu.RLock()
 	ik := initKeyOf(&job.d)
 	old := s.byInit[ik]
 	s.mu.RUnlock()
 	if old != nil {
-		s.writeTo(job, old.resp)
+		// Only while the session is unconfirmed: the sender has the Response by the
+		// time it sends Data, and an Init seen on the wire (by anyone) must not get
+		// the Response of a live session sent again to whoever replays it.
+		if !old.confirmed.Load() {
+			s.writeTo(job, old.resp)
+		}
 		return
 	}
 
