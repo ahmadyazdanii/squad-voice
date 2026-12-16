@@ -66,6 +66,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false # a release never reads or writes a build cache another run could have poisoned
 
       - name: Vet
         run: go vet ./...
@@ -81,35 +82,6 @@ jobs:
         env:
           VERSION: ${{ steps.tag.outputs.version }}
         run: ./build.ps1 -Version $env:VERSION
-
-      - name: Build the signing tool
-        # Built in its own step, without the secret, so no compiler or linker
-        # process ever sees the key.
-        if: ${{ steps.tag.outputs.prerelease != 'true' }}
-        shell: pwsh
-        run: go build -trimpath -o "$env:RUNNER_TEMP/signrelease.exe" ./tools/signrelease
-
-      - name: Sign the update manifest
-        # Stable releases only (the in-app updater ignores prereleases). The
-        # signing key exists only in this step's environment and is never
-        # printed. The release fails if the secret is missing.
-        if: ${{ steps.tag.outputs.prerelease != 'true' }}
-        shell: pwsh
-        env:
-          SQUADVOICE_UPDATE_KEY: ${{ secrets.SQUADVOICE_UPDATE_KEY }}
-          VERSION: ${{ steps.tag.outputs.version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrEmpty($env:SQUADVOICE_UPDATE_KEY)) {
-            Write-Error 'The repository secret SQUADVOICE_UPDATE_KEY is not set; refusing to publish an unsigned release.'
-            exit 1
-          }
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          & "$env:RUNNER_TEMP/signrelease.exe" -exe bin/SquadVoice.exe -version $env:VERSION -out dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($f in 'update.json', 'update.json.sig') {
-            if (-not (Test-Path "dist/$f")) { Write-Error "dist/$f was not written"; exit 1 }
-          }
 
       - name: Build the relay (Linux)
         # The private relay is released for Linux only, built here with the same
@@ -136,12 +108,82 @@ jobs:
           Copy-Item bin/SquadVoice.exe, LICENSE.md, NOTICE, THIRD_PARTY_LICENSES.txt -Destination dist
           $zip = "dist/SquadVoice-$($env:TAG)-windows-amd64.zip"
           Compress-Archive -DestinationPath $zip -Path bin/SquadVoice.exe, README.md, LICENSE.md, NOTICE, THIRD_PARTY_LICENSES.txt
+
+      - name: Upload build output
+        # Not the release yet: the sign job adds the manifest and the checksums.
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build
+          path: dist/
+          if-no-files-found: error
+
+  sign:
+    name: Sign and checksum
+    # A job of its own, on a fresh runner: the update signing key is in this
+    # job's signing step and nowhere else. The job that compiles the release
+    # never sees it, and this one compiles only the small signing tool, from the
+    # tagged commit, with no build cache to poison.
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build the signing tool
+        # Built in its own step, without the secret, so no compiler or linker
+        # process ever sees the key.
+        if: ${{ needs.build.outputs.prerelease != 'true' }}
+        shell: pwsh
+        run: go build -trimpath -o "$env:RUNNER_TEMP/signrelease.exe" ./tools/signrelease
+
+      - name: Download the build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: dist
+
+      - name: Sign the update manifest
+        # Stable releases only (the in-app updater ignores prereleases). The
+        # signing key exists only in this step's environment and is never
+        # printed. The release fails if the secret is missing.
+        if: ${{ needs.build.outputs.prerelease != 'true' }}
+        shell: pwsh
+        env:
+          SQUADVOICE_UPDATE_KEY: ${{ secrets.SQUADVOICE_UPDATE_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrEmpty($env:SQUADVOICE_UPDATE_KEY)) {
+            Write-Error 'The repository secret SQUADVOICE_UPDATE_KEY is not set; refusing to publish an unsigned release.'
+            exit 1
+          }
+          & "$env:RUNNER_TEMP/signrelease.exe" -exe dist/SquadVoice.exe -version $env:VERSION -out dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($f in 'update.json', 'update.json.sig') {
+            if (-not (Test-Path "dist/$f")) { Write-Error "dist/$f was not written"; exit 1 }
+          }
+
+      - name: Write the checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
           $lines = Get-ChildItem dist -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name |
             ForEach-Object { '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
           [System.IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", (($lines -join "`n") + "`n"))
           Get-Content dist/SHA256SUMS.txt
 
-      - name: Upload build output
+      - name: Upload the release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -152,7 +194,7 @@ jobs:
     name: Build provenance
     # Attestations need a public repository (or a plan that supports them).
     if: ${{ !github.event.repository.private }}
-    needs: build
+    needs: sign
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -173,7 +215,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: build
+    needs: [build, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -280,7 +322,7 @@ jobs:
     name: Publish the relay image
     # Stable releases only. Needs write access to packages, and nothing else does.
     if: ${{ needs.build.outputs.prerelease != 'true' }}
-    needs: build
+    needs: [build, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -306,8 +348,11 @@ jobs:
           docker run --rm -v relay-smoke:/var/lib/squadvoice-relay "${IMAGE}:${VERSION}" status | grep -q 'initialised: yes'
 
       - name: Push the image
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
         run: |
           set -euo pipefail
-          printf '%s' "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
           docker push "${IMAGE}:${VERSION}"
           docker push "${IMAGE}:latest"
