@@ -296,7 +296,7 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 			l.Close()
 			c.Listen4, c.DisableIPv6 = addr.String(), true
 			c.Candidates = []netip.AddrPort{addr}
-			c.NAT = server.NATConfig{DisableUPnP: true, DisableSTUN: true}
+			c.NAT = server.NATConfig{DisableSTUN: true}
 			c.Timings = server.Timings{
 				UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: 1500 * time.Millisecond,
 				WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,

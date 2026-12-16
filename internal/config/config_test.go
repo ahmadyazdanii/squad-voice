@@ -268,3 +268,35 @@ func TestNoiseModeMigration(t *testing.T) {
 		t.Error("unknown mode not replaced")
 	}
 }
+
+func TestPortMappingAndRandomPortSettings(t *testing.T) {
+	st := Open("")
+	g := st.Get()
+	if g.PortMapping != "" || g.RandomPort || g.HostOn != "" || g.Port != DefaultPort {
+		t.Fatalf("defaults %+v", g)
+	}
+	st.Update(func(s *Settings) { s.PortMapping, s.HostOn = "maybe", string(make([]byte, 100)) })
+	if g := st.Get(); g.PortMapping != "" || g.HostOn != "" {
+		t.Fatalf("invalid values kept: %q %q", g.PortMapping, g.HostOn)
+	}
+	st.Update(func(s *Settings) { s.PortMapping, s.HostOn = PortMappingOn, HostOnPC })
+	if g := st.Get(); g.PortMapping != "on" || g.HostOn != "pc" {
+		t.Fatal(g)
+	}
+	for i := 0; i < 50; i++ {
+		st.SetRandomPort(false)
+		st.SetRandomPort(true)
+		if p := st.Get().Port; p < RandomPortMin || p > RandomPortMax {
+			t.Fatal(p)
+		}
+	}
+	p := st.Get().Port
+	st.SetRandomPort(true)
+	if st.Get().Port != p {
+		t.Fatal("a random port that is already chosen must stay")
+	}
+	st.Update(func(s *Settings) { s.Port = 7788 }) // changed by hand
+	if st.Get().RandomPort {
+		t.Fatal("random flag kept with a hand-set port")
+	}
+}

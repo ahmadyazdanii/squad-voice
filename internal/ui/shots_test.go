@@ -236,7 +236,7 @@ func hostView() *engine.HostView {
 			{ID: [8]byte{2}, Expires: time.Now().Add(23 * time.Hour), Uses: 5, UsesLeft: 3, Reserved: true},
 		},
 		Members: []server.MemberInfo{{Key: key, Name: "Reza", Fingerprint: "11AA-22BB", Online: true}, {Key: [32]byte{3}, Name: "علی رضایی", Fingerprint: "33CC-44DD"}},
-		Network: server.NetworkStatus{UPnP: server.UPnPFailed, UPnPError: "no gateway",
+		Network: server.NetworkStatus{PortMap: server.PortMapFailed, PortMapError: "The router did not answer.",
 			STUNAddr: netip.MustParseAddrPort("203.0.113.5:7788"), Listen: []netip.AddrPort{netip.MustParseAddrPort("0.0.0.0:7788")}},
 	}
 }

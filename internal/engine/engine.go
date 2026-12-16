@@ -497,7 +497,7 @@ func (e *Engine) host(resume *server.ResumeState, carry *hostCarry) error {
 		Identity: ident.X25519, HostSign: ident.SignPublic(), HostDevice: ident.X25519.Public, Room: e.rstate.Room(),
 		HostClientKey: hostKey.Public, Members: e.mem,
 		Listen4:  fmt.Sprintf("0.0.0.0:%d", st.Port),
-		NAT:      server.NATConfig{ManualAddr: st.PublicAddr},
+		NAT:      server.NATConfig{ManualAddr: st.PublicAddr, PortMapping: permOf(st.PortMapping), Map: e.mapConfig()},
 		OnChange: e.onServerChange, Logger: e.log, Meter: m,
 		SharePolicy: policyOf(st.SharePolicy), ShareUploadLimitKbps: st.ShareUploadLimitKbps,
 		MusicPolicy: policyOf(st.MusicPolicy),

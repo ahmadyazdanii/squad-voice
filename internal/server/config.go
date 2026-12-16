@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"squadvoice/internal/members"
+	"squadvoice/internal/nat"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/udpsock"
 )
@@ -75,9 +76,15 @@ func (t *Timings) fill() {
 // NATConfig controls address discovery. It is ignored when Config.Candidates
 // is set.
 type NATConfig struct {
-	DisableUPnP bool
-	DisableSTUN bool
-	STUNServers []string // host:port; defaults are used when empty
+	// PortMapping is the user's permission to ask the router to open the port
+	// (PCP, NAT-PMP, UPnP). Unless it is PermOn nothing is sent to the router.
+	// Map holds the paths and fakes for it; RetryAfterLost is the wait between
+	// searches after a mapping was lost (default 2 minutes).
+	PortMapping    PortMapPerm
+	Map            nat.MapConfig
+	RetryAfterLost time.Duration
+	DisableSTUN    bool
+	STUNServers    []string // host:port; defaults are used when empty
 	// ManualAddr is an optional manually configured public address (ip:port).
 	ManualAddr string
 }

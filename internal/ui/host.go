@@ -130,20 +130,27 @@ func (a *App) networkView(gtx C, n server.NetworkStatus, s config.Settings) D {
 	if len(n.Listen) > 0 {
 		port = int(n.Listen[0].Port())
 	}
-	switch n.UPnP {
-	case server.UPnPMapped:
-		msg, col = "UPnP worked: your router forwards UDP port "+strconvI(port)+" to this PC.", colGood
-	case server.UPnPFailed:
-		msg, col = "UPnP failed. Forward UDP port "+strconvI(port)+" to this PC on your router, or play over a VPN such as Tailscale or Radmin.", colWarn
-	case server.UPnPSearching:
-		msg, col = "Looking for your router (UPnP)…", colSub
+	switch n.PortMap {
+	case server.PortMapMapped:
+		msg, col = "Your router opened UDP port "+strconvI(int(n.PortMapAddr.Port()))+" for this PC ("+string(n.PortMapMethod)+").", colGood
+		if n.PortMapWarn {
+			msg, col = "The router has not confirmed the open port lately. Trying again.", colWarn
+		}
+	case server.PortMapFailed:
+		msg, col = "Could not open a port: "+n.PortMapError+" Forward UDP port "+strconvI(port)+" to this PC on your router, host on a private relay, or use a VPN such as Tailscale.", colWarn
+	case server.PortMapSearching:
+		msg, col = "Asking your router to open UDP port "+strconvI(port)+"…", colSub
+	case server.PortMapLost:
+		msg, col = "The router forgot the open port. Looking for it again.", colWarn
+	case server.PortMapNotAsked:
+		msg, col = "SquadVoice has not asked your router to open a port. Friends outside your network need UDP port "+strconvI(port)+" forwarded.", colWarn
 	default:
-		msg, col = "UPnP is off. Friends outside your network need UDP port "+strconvI(port)+" forwarded.", colWarn
+		msg, col = "Opening a port on the router is off. Friends outside your network need UDP port "+strconvI(port)+" forwarded.", colWarn
 	}
 	pub := "unknown yet"
 	switch {
-	case n.UPnPAddr.IsValid():
-		pub = n.UPnPAddr.String()
+	case n.PortMapAddr.IsValid():
+		pub = n.PortMapAddr.String()
 	case n.STUNAddr.IsValid():
 		pub = n.STUNAddr.String()
 	case s.PublicAddr != "":
@@ -158,16 +165,20 @@ func (a *App) networkView(gtx C, n server.NetworkStatus, s config.Settings) D {
 			)
 		}),
 		layout.Rigid(func(gtx C) D {
-			if !n.VPNSuspected() {
+			var warn string
+			switch n.Problem() {
+			case server.NATVPN:
+				warn = "Your internet traffic seems to go through a VPN. Turn it off while hosting, or exclude SquadVoice from it, or friends may not be able to connect. A private relay does not have this problem."
+			case server.NATCGNAT:
+				warn = "Your internet provider or a second router shares one address between several homes (CGNAT), so friends cannot reach this PC directly. Host on a private relay, or use an overlay VPN such as Tailscale."
+			default:
 				return D{}
 			}
 			return layout.Inset{Top: 10}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{}.Layout(gtx,
 					layout.Rigid(func(gtx C) D { return layout.Inset{Top: 5}.Layout(gtx, func(gtx C) D { return dot(gtx, 9, colWarn) }) }),
 					layout.Rigid(spx(10).Layout),
-					layout.Flexed(1, func(gtx C) D {
-						return a.label(gtx, "Your internet traffic seems to go through a VPN. Turn it off while hosting, or exclude SquadVoice from it, or friends may not be able to connect.", 13.5, colText)
-					}),
+					layout.Flexed(1, func(gtx C) D { return a.label(gtx, warn, 13.5, colText) }),
 				)
 			})
 		}),
