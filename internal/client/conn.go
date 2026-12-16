@@ -337,10 +337,15 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 	case proto.MsgHostRestarting:
 		// The host restarts for an update and brings the room back: keep
 		// reconnecting for that long instead of giving up.
-		if sec, err := proto.ParseHostRestarting(pl); err == nil {
-			s.restartUntil.Store(time.Now().Add(time.Duration(sec) * time.Second).UnixNano())
-			s.notify()
-		}
+		s.noteHostRestarting(pl)
+	}
+}
+
+// noteHostRestarting records a HostRestarting announcement.
+func (s *Session) noteHostRestarting(pl []byte) {
+	if sec, err := proto.ParseHostRestarting(pl); err == nil {
+		s.restartUntil.Store(time.Now().Add(time.Duration(sec) * time.Second).UnixNano())
+		s.notify()
 	}
 }
 
@@ -454,6 +459,11 @@ func (s *Session) maybeConnected() {
 	}
 	s.mu.Lock()
 	ready := s.fwdAdmitted && m.inRoster.Load() && s.state != StateEnded
+	// wasUp: already connected. Every roster the host sends lands here, so a
+	// session that is up must not touch restartUntil: a roster that arrives
+	// after HostRestarting would erase the announcement, and the guest would
+	// give up on a host that is only updating.
+	wasUp := s.state == StateConnected
 	first := false
 	if ready && !s.admittedOne {
 		s.admittedOne, first = true, true
@@ -462,7 +472,9 @@ func (s *Session) maybeConnected() {
 	if !ready {
 		return
 	}
-	s.restartUntil.Store(0)
+	if !wasUp {
+		s.restartUntil.Store(0)
+	}
 	s.setState(StateConnected, ReasonNone)
 	if first {
 		s.saveRoom()

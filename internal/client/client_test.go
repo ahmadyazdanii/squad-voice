@@ -113,3 +113,37 @@ func TestLinkStatsStored(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 }
+
+// A roster (or any other sign that the session is connected) that arrives
+// after HostRestarting must not erase the announcement: the host then goes
+// silent, the guest reconnects, and it has to keep waiting for the update.
+func TestHostRestartingSurvivesLaterRoster(t *testing.T) {
+	s := New(Config{})
+	m := &member{}
+	m.inRoster.Store(true)
+	s.mp.Store(m)
+	l := &link{s: s}
+	s.mu.Lock()
+	s.fwdAdmitted = true
+	s.mu.Unlock()
+	s.setState(StateConnected, ReasonNone)
+
+	s.noteHostRestarting(proto.AppendHostRestarting(nil, 60))
+	l.admitted() // a roster that was already on its way
+	s.maybeConnected()
+	s.setState(StateReconnecting, ReasonNone) // the host went silent
+	if !s.Status().HostRestarting {
+		t.Fatal("the host update announcement was lost")
+	}
+
+	// A real reconnect clears it.
+	s.setState(StateConnecting, ReasonNone)
+	l.admitted()
+	if st := s.Status(); st.State != StateConnected || st.HostRestarting {
+		t.Fatalf("%+v", st)
+	}
+	s.setState(StateReconnecting, ReasonNone)
+	if s.Status().HostRestarting {
+		t.Fatal("stale announcement after a reconnect")
+	}
+}
