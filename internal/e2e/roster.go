@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"sync"
-	"unicode/utf8"
 
 	"squadvoice/internal/proto"
 )
@@ -84,9 +83,11 @@ func (r *Roster) validate() error {
 	return nil
 }
 
-// validName accepts exactly the names proto.SanitizeName would leave alone.
+// validName accepts the names proto.SanitizeName leaves alone, and those the
+// laxer cleaning of earlier versions left alone (see proto.IsCanonicalName): a
+// list signed by an older host must stay readable. Names are cleaned on use.
 func validName(s string) bool {
-	return s != "" && len(s) <= MaxNameBytes && utf8.ValidString(s) && proto.SanitizeName(s) == s
+	return proto.IsCanonicalName(s)
 }
 
 // marshalBody returns the canonical encoding (without signature):

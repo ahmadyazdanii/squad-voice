@@ -132,6 +132,7 @@ func newPMRig(t *testing.T) *pmRig {
 		Timing: nat.Timing{
 			Lease:      time.Second,
 			RenewAfter: func(time.Duration) time.Duration { return 30 * time.Millisecond },
+			MinRenew:   time.Millisecond,
 			Retries:    []time.Duration{20 * time.Millisecond},
 			UDPFirst:   20 * time.Millisecond, UDPTries: 2,
 			DiscoverTimeout: 300 * time.Millisecond, OpTimeout: 300 * time.Millisecond,
@@ -229,8 +230,12 @@ func TestPortMappingSwitchOnAndOffWhileRunning(t *testing.T) {
 			t.Fatal("the mapped address is still offered")
 		}
 	}
-	// The record goes right after the router confirmed the delete.
-	waitFor(t, "record forgotten", func() bool { _, err := os.Stat(r.cfg.StorePath); return err != nil })
+	// The record goes right after the router confirmed the delete. (The silent
+	// gateway's PCP record stays on purpose: its request may have arrived.)
+	waitFor(t, "record forgotten", func() bool {
+		data, _ := os.ReadFile(r.cfg.StorePath)
+		return !strings.Contains(string(data), "UPnP")
+	})
 	// Back on: maps again.
 	srv.SetPortMapping(PermOn)
 	waitStatus(t, srv, "mapped again", func(n NetworkStatus) bool { return n.PortMap == PortMapMapped })

@@ -1169,3 +1169,18 @@ func TestRelayKickAfterARestartEndsThePassTheGuestShows(t *testing.T) {
 		t.Fatal("the pass the guest showed was not ended")
 	}
 }
+
+func TestUniqueNameInFoldsLookalikes(t *testing.T) {
+	taken := map[string]bool{proto.NameKey("علی"): true, proto.NameKey("Alex"): true, proto.NameKey("user3"): true}
+	for in, want := range map[string]string{
+		"علي":        "علي (2)",
+		"Аlех":       "Аlех (2)", // Cyrillic А, е, х
+		"ALEX":       "ALEX (2)",
+		"user\u0663": "user\u0663 (2)",
+		"Bob":        "Bob",
+	} {
+		if got := uniqueNameIn(in, taken); got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}

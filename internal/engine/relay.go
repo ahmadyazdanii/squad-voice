@@ -749,7 +749,7 @@ func (rh *relayHost) pending() []server.PendingInfo {
 	joins := rh.sess.Joins()
 	names := map[string]int{}
 	for _, u := range rh.sess.Status().Roster {
-		names[strings.ToLower(u.Name)]++
+		names[proto.NameKey(u.Name)]++
 	}
 	var out []server.PendingInfo
 	for _, w := range snap.Waiting {
@@ -757,13 +757,13 @@ func (rh *relayHost) pending() []server.PendingInfo {
 			if j.Identity.X25519 == w.Key {
 				out = append(out, server.PendingInfo{ID: w.ID, Name: j.Name, Key: w.Key, Fingerprint: proto.Fingerprint(w.Key),
 					SafetyCode: j.SafetyCode, Since: time.Now().Add(-time.Duration(w.AgeSec) * time.Second)})
-				names[strings.ToLower(j.Name)]++
+				names[proto.NameKey(j.Name)]++
 				break
 			}
 		}
 	}
 	for i := range out {
-		out[i].DuplicateName = names[strings.ToLower(out[i].Name)] > 1
+		out[i].DuplicateName = names[proto.NameKey(out[i].Name)] > 1
 	}
 	return out
 }
@@ -773,20 +773,18 @@ func (rh *relayHost) pending() []server.PendingInfo {
 func (rh *relayHost) takenNames() map[string]bool {
 	taken := map[string]bool{}
 	for _, u := range rh.sess.Status().Roster {
-		taken[lowerASCII(u.Name)] = true
+		taken[proto.NameKey(u.Name)] = true
 	}
 	for _, m := range rh.mem.List() {
-		taken[lowerASCII(m.Name)] = true
+		taken[proto.NameKey(m.Name)] = true
 	}
 	rh.mu.Lock()
 	for _, g := range rh.guests {
-		taken[lowerASCII(g.name)] = true
+		taken[proto.NameKey(g.name)] = true
 	}
 	rh.mu.Unlock()
 	return taken
 }
-
-func lowerASCII(s string) string { return strings.ToLower(s) }
 
 func (rh *relayHost) allow(id uint32, remember bool) error {
 	var pi *server.PendingInfo
@@ -873,13 +871,14 @@ func relayErr(err error) error {
 }
 
 func uniqueNameIn(base string, taken map[string]bool) string {
-	if !taken[strings.ToLower(base)] {
+	base = proto.SanitizeName(base) // a name from an older version may be laxer than ours
+	if !taken[proto.NameKey(base)] {
 		return base
 	}
 	for n := 2; ; n++ {
 		suffix := fmt.Sprintf(" (%d)", n)
 		cand := proto.TruncateName(base, proto.MaxNameBytes-len(suffix)) + suffix
-		if !taken[strings.ToLower(cand)] {
+		if !taken[proto.NameKey(cand)] {
 			return cand
 		}
 	}

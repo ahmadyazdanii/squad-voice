@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"strings"
 
 	"squadvoice/internal/audio"
 	"squadvoice/internal/client"
@@ -1266,7 +1265,7 @@ func (e *Engine) pendingViews(sess *client.Session, srv *server.Server) []server
 	pend := srv.Pending()
 	names := map[string]int{}
 	for _, u := range sess.Status().Roster {
-		names[strings.ToLower(u.Name)]++
+		names[proto.NameKey(u.Name)]++
 	}
 	out := make([]server.PendingInfo, 0, len(pend))
 	for _, p := range pend {
@@ -1274,13 +1273,13 @@ func (e *Engine) pendingViews(sess *client.Session, srv *server.Server) []server
 			if j.Identity.X25519 == p.Key {
 				p.Name, p.SafetyCode = j.Name, j.SafetyCode
 				out = append(out, p)
-				names[strings.ToLower(j.Name)]++
+				names[proto.NameKey(j.Name)]++
 				break
 			}
 		}
 	}
 	for i := range out {
-		out[i].DuplicateName = names[strings.ToLower(out[i].Name)] > 1
+		out[i].DuplicateName = names[proto.NameKey(out[i].Name)] > 1
 	}
 	return out
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"squadvoice/internal/e2e"
+	"squadvoice/internal/proto"
 )
 
 // The room without its owner (docs/02, section 2.15).
@@ -1064,8 +1065,8 @@ func (m *member) awayNamesLocked() map[uint8]string {
 		if m.rl.myPassInfo != nil {
 			name = m.rl.myPassInfo.Name
 		}
-		out[self] = name
-		taken[lower(name)] = true
+		out[self] = proto.SanitizeName(name)
+		taken[nameKey(name)] = true
 	}
 	uids := make([]int, 0, len(m.peers))
 	for uid, p := range m.peers {
@@ -1076,7 +1077,7 @@ func (m *member) awayNamesLocked() map[uint8]string {
 	sort.Ints(uids)
 	for _, u := range uids {
 		n := uniqueName(m.peers[uint8(u)].ap.vname, taken)
-		taken[lower(n)] = true
+		taken[nameKey(n)] = true
 		out[uint8(u)] = n
 	}
 	return out

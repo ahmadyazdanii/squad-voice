@@ -771,7 +771,7 @@ func (m *member) names() map[uint8]string {
 	}
 	out := make(map[uint8]string, len(m.roster.Members))
 	for _, mb := range m.roster.Members {
-		out[mb.UserID] = mb.Name
+		out[mb.UserID] = proto.SanitizeName(mb.Name)
 	}
 	return out
 }
@@ -1290,7 +1290,7 @@ func (m *member) onPlainLocked(p *peer, pt []byte, now time.Time) bool {
 			return false
 		}
 		p.id = jr.Identity
-		m.joins[p.uid] = &joinEntry{id: jr.Identity, name: jr.Name, at: now}
+		m.joins[p.uid] = &joinEntry{id: jr.Identity, name: proto.SanitizeName(jr.Name), at: now}
 		m.dirty = true
 		m.wake()
 	case e2e.MsgRosterUpdate:
@@ -1524,7 +1524,7 @@ func (m *member) reconcileLocked(now time.Time) {
 		if !kept {
 			name = uniqueName(asked, taken)
 		}
-		taken[lower(name)] = true
+		taken[nameKey(name)] = true
 		want = append(want, e2e.Member{UserID: uid, Identity: id, Name: name, Flags: flags})
 	}
 	// Kept members first, so a newcomer cannot take a name from them.
@@ -1623,26 +1623,22 @@ func sameMembers(a, b []e2e.Member) bool {
 	return true
 }
 
-func lower(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			b[i] = c + 32
-		}
-	}
-	return string(b)
-}
+// nameKey is the key under which names are compared for uniqueness: names that
+// look the same (case, Persian and Arabic letter variants, digits, look-alike
+// letters, invisible characters) are the same name.
+func nameKey(s string) string { return proto.NameKey(s) }
 
 // uniqueName returns base, or base with " (2)", " (3)"... if the name is taken
 // (compared case-insensitively), like the rule that has always applied.
 func uniqueName(base string, taken map[string]bool) string {
-	if !taken[lower(base)] {
+	base = proto.SanitizeName(base) // a name signed by an older version may be laxer than ours
+	if !taken[nameKey(base)] {
 		return base
 	}
 	for n := 2; ; n++ {
 		suffix := " (" + strconv.Itoa(n) + ")"
 		cand := proto.TruncateName(base, proto.MaxNameBytes-len(suffix)) + suffix
-		if !taken[lower(cand)] {
+		if !taken[nameKey(cand)] {
 			return cand
 		}
 	}
