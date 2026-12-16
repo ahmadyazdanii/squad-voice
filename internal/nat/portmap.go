@@ -37,6 +37,12 @@ type Timing struct {
 	// DiscoverTimeout bounds the UPnP search; OpTimeout one UPnP request.
 	DiscoverTimeout time.Duration
 	OpTimeout       time.Duration
+	// MinRenew is the shortest wait before a renewal, however short the lease a
+	// router grants: a hostile or broken one must not make us hammer it
+	// (default 30 s).
+	MinRenew time.Duration
+	// MapTimeout bounds the whole of MapUDP (default 20 s).
+	MapTimeout time.Duration
 }
 
 func (t Timing) norm() Timing {
@@ -60,6 +66,12 @@ func (t Timing) norm() Timing {
 	}
 	if t.OpTimeout <= 0 {
 		t.OpTimeout = opTimeout
+	}
+	if t.MinRenew <= 0 {
+		t.MinRenew = 30 * time.Second
+	}
+	if t.MapTimeout <= 0 {
+		t.MapTimeout = 20 * time.Second
 	}
 	return t
 }
@@ -197,6 +209,11 @@ func newMapping(cfg MapConfig, a active, lease time.Duration) *Mapping {
 	return m
 }
 
+// renewIn is the wait before renewing a lease of length l.
+func (t Timing) renewIn(l time.Duration) time.Duration {
+	return max(t.RenewAfter(l), t.MinRenew)
+}
+
 func sleepCtx(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -214,8 +231,10 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 func (m *Mapping) renewLoop(ctx context.Context, lease time.Duration) {
 	defer close(m.done)
 	tm := m.cfg.Timing
+	// A router may grant more than we asked for; we plan with what we asked.
+	lease = min(lease, tm.Lease)
 	expiry := time.Now().Add(lease)
-	next := tm.RenewAfter(lease)
+	next := tm.renewIn(lease)
 	attempt := 0
 	for {
 		if !sleepCtx(ctx, next) {
@@ -229,8 +248,9 @@ func (m *Mapping) renewLoop(ctx context.Context, lease time.Duration) {
 			return
 		}
 		if err == nil {
+			l = min(l, tm.Lease)
 			expiry = time.Now().Add(l)
-			next = tm.RenewAfter(l)
+			next = tm.renewIn(l)
 			attempt = 0
 			// The record follows the port, and its age counts from now.
 			if after := m.a.entry(); !after.same(before) {
@@ -291,6 +311,9 @@ func (m *Mapping) Close() {
 // background goroutine.
 func MapUDP(ctx context.Context, internalPort uint16, cfg MapConfig) (*Mapping, error) {
 	cfg = cfg.norm()
+	parent := ctx
+	ctx, mcancel := context.WithTimeout(ctx, cfg.Timing.MapTimeout)
+	defer mcancel()
 	type found struct{ cs []IGDClient }
 	upnp := make(chan found, 1)
 	dctx, dcancel := context.WithTimeout(ctx, cfg.Timing.DiscoverTimeout)
@@ -298,7 +321,9 @@ func MapUDP(ctx context.Context, internalPort uint16, cfg MapConfig) (*Mapping, 
 	go func() { upnp <- found{cfg.UPnPSearch(dctx)} }()
 
 	var lastErr error
+	var gwAddr netip.Addr
 	if gw, err := cfg.Gateway(); err == nil && gw.Addr.IsValid() {
+		gwAddr = gw.Addr.Unmap()
 		a, lease, err := tryPCP(ctx, cfg, gw, internalPort)
 		if errors.Is(err, errPCPUnsupp) || errors.Is(err, ErrNoAnswer) {
 			a, lease, err = tryNATPMP(ctx, cfg, gw, internalPort)
@@ -309,10 +334,15 @@ func MapUDP(ctx context.Context, internalPort uint16, cfg MapConfig) (*Mapping, 
 		}
 		lastErr = err
 	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	if parent.Err() != nil {
+		return nil, parent.Err()
 	}
-	r := <-upnp
+	var r found
+	select {
+	case r = <-upnp:
+	case <-ctx.Done():
+		return nil, mapDeadline(parent, lastErr)
+	}
 	if len(r.cs) == 0 {
 		if lastErr != nil && !errors.Is(lastErr, ErrNoAnswer) {
 			return nil, lastErr
@@ -320,20 +350,53 @@ func MapUDP(ctx context.Context, internalPort uint16, cfg MapConfig) (*Mapping, 
 		return nil, ErrNoGateway
 	}
 	var upErr error
-	for _, c := range r.cs {
-		if !c.Local.IsValid() {
-			continue
-		}
+	for _, c := range candidates(r.cs, gwAddr) {
 		a, lease, err := tryUPnP(ctx, cfg, c, internalPort)
 		if err == nil {
 			return newMapping(cfg, a, lease), nil
 		}
 		upErr = err
+		if ctx.Err() != nil {
+			return nil, mapDeadline(parent, upErr)
+		}
 	}
 	if upErr == nil {
 		upErr = ErrNoGateway
 	}
 	return nil, upErr
+}
+
+// maxUPnPCandidates is how many gateways MapUDP tries: a LAN has a few routers
+// at most, and every try costs time.
+const maxUPnPCandidates = 4
+
+// candidates keeps the usable gateways, those on the default gateway's address
+// first, at most maxUPnPCandidates of them.
+func candidates(cs []IGDClient, gw netip.Addr) []IGDClient {
+	var first, rest []IGDClient
+	for _, c := range cs {
+		if !c.Local.IsValid() {
+			continue
+		}
+		if gw.IsValid() && c.Router == gw {
+			first = append(first, c)
+		} else {
+			rest = append(rest, c)
+		}
+	}
+	return append(first, rest...)[:min(len(first)+len(rest), maxUPnPCandidates)]
+}
+
+// mapDeadline picks the error when MapUDP ran out of time: the caller's own
+// cancellation as it is, otherwise what went wrong last.
+func mapDeadline(parent context.Context, last error) error {
+	if parent.Err() != nil {
+		return parent.Err()
+	}
+	if last != nil {
+		return last
+	}
+	return ErrNoGateway
 }
 
 // CleanStale removes mappings an earlier run left behind (its record is in
@@ -372,7 +435,10 @@ func CleanStale(ctx context.Context, cfg MapConfig) {
 			} else {
 				err = removeStalePMP(ctx, cfg, gw, e)
 			}
-			if err == nil || errors.Is(err, ErrNoAnswer) { // silent: nothing to delete there
+			// Silence does not prove nothing is open (the request may have arrived
+			// and only the answer been lost), so the record is kept for as long as
+			// a lease can last; after that the mapping is gone in any case.
+			if err == nil || (errors.Is(err, ErrNoAnswer) && time.Since(time.Unix(e.At, 0)) > cfg.Timing.Lease) {
 				cfg.store().Remove(e)
 			}
 		case MethodUPnP:

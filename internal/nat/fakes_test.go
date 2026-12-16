@@ -386,6 +386,7 @@ func fastTiming() Timing {
 		UDPTries:        3,
 		DiscoverTimeout: 500 * time.Millisecond,
 		OpTimeout:       time.Second,
+		MinRenew:        time.Millisecond,
 	}
 }
 

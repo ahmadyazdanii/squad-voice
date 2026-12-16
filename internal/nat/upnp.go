@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/huin/goupnp"
@@ -29,7 +30,9 @@ type IGD interface {
 type IGDClient struct {
 	IGD
 	Local netip.Addr
-	Key   string // control URL and service type, for deduplication
+	// Router is the address the device description came from; zero when unknown.
+	Router netip.Addr
+	Key    string // control URL and service type, for deduplication
 }
 
 // Timeouts for UPnP; kept short so a missing or slow router never delays
@@ -69,12 +72,19 @@ func wrap[T interface {
 	var out []IGDClient
 	for _, c := range cs {
 		sc := c.GetServiceClient()
+		// A device that points its control URL at another host is not a router
+		// we talk to: drop it.
+		if checkClientHosts(sc) != nil {
+			continue
+		}
+		sc.SOAPClient.HTTPClient = *newUPnPHTTPClient()
 		key := ""
-		if sc.Location != nil && sc.Service != nil {
+		if sc.Service != nil {
 			key = sc.Location.String() + "|" + sc.Service.ServiceType
 		}
 		a, _ := netip.AddrFromSlice(c.LocalAddr())
-		out = append(out, IGDClient{IGD: c, Local: a.Unmap(), Key: key})
+		r, _ := hostAddr(sc.Location.Hostname())
+		out = append(out, IGDClient{IGD: c, Local: a.Unmap(), Router: r, Key: key})
 	}
 	return out
 }
@@ -167,19 +177,26 @@ const (
 
 // whoOwns asks the router who holds an external port.
 func whoOwns(ctx context.Context, tm Timing, c IGD, ext, internal uint16, client string) owner {
+	o, _ := whoOwnsDesc(ctx, tm, c, ext, internal, client)
+	return o
+}
+
+// whoOwnsDesc is whoOwns that also returns the description the router shows
+// for the entry.
+func whoOwnsDesc(ctx context.Context, tm Timing, c IGD, ext, internal uint16, client string) (owner, string) {
 	octx, cancel := context.WithTimeout(ctx, tm.OpTimeout)
 	defer cancel()
-	ip, ic, _, _, _, err := c.GetSpecificPortMappingEntryCtx(octx, "", ext, "UDP")
+	ip, ic, _, desc, _, err := c.GetSpecificPortMappingEntryCtx(octx, "", ext, "UDP")
 	if err != nil {
 		if upnpCode(err) == upnpNoSuchEntry {
-			return ownerFree
+			return ownerFree, ""
 		}
-		return ownerUnknown
+		return ownerUnknown, ""
 	}
 	if ic == client && ip == internal {
-		return ownerOurs
+		return ownerOurs, desc
 	}
-	return ownerOther
+	return ownerOther, desc
 }
 
 // addMapping adds (or refreshes) a mapping. A permanent lease is tried only
@@ -254,11 +271,20 @@ func externalAddr(ctx context.Context, tm Timing, c IGD) (netip.Addr, error) {
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("external address: %w", err)
 	}
-	ip, err := netip.ParseAddr(s)
-	if err != nil || ip.IsUnspecified() {
-		return netip.Addr{}, errors.New("gateway reported no external address")
+	ip, err := netip.ParseAddr(strings.TrimSpace(s))
+	if err != nil || !plausibleExternal(ip) {
+		return netip.Addr{}, errors.New("gateway reported no usable external address")
 	}
 	return ip.Unmap(), nil
+}
+
+// plausibleExternal reports whether a router's claimed internet-side address
+// can be a unicast host address. Private and 100.64/10 addresses pass: a router
+// behind another NAT is real, and the CGNAT message needs to see them.
+func plausibleExternal(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsValid() && ip.Zone() == "" && !ip.IsUnspecified() && !ip.IsLoopback() &&
+		!ip.IsMulticast() && !ip.IsLinkLocalUnicast() && ip != netip.AddrFrom4([4]byte{255, 255, 255, 255})
 }
 
 // tryUPnP maps internalPort on one gateway. It never overwrites a mapping of
@@ -313,9 +339,14 @@ func tryUPnP(ctx context.Context, cfg MapConfig, c IGDClient, internalPort uint1
 // cleanStaleUPnP removes a mapping of an earlier run if the router says it
 // still points to this PC. It returns whether the record can be dropped.
 func cleanStaleUPnP(ctx context.Context, cfg MapConfig, c IGDClient, e Entry) bool {
-	switch whoOwns(ctx, cfg.Timing, c, e.ExternalPort, e.InternalPort, e.InternalAddr) {
+	o, desc := whoOwnsDesc(ctx, cfg.Timing, c, e.ExternalPort, e.InternalPort, e.InternalAddr)
+	switch o {
 	case ownerOurs:
-		if !cfg.ours(e) {
+		// A permanent entry never ends by itself, so one that still carries our
+		// description and our old address is removed even if the address has
+		// moved to another device since: leaving it would keep that device open
+		// for good. Anything else of an address that is not ours is left alone.
+		if !cfg.ours(e) && !(e.Permanent && desc == cfg.Description) {
 			return true // the address now belongs to another device
 		}
 		octx, cancel := context.WithTimeout(ctx, cfg.Timing.OpTimeout)

@@ -132,7 +132,7 @@ func (p *pmpMapping) renew(ctx context.Context) (time.Duration, error) {
 	p.ext, p.desc.ExternalPort = a.External, a.External
 	// The provider may have given the router another address since.
 	if raw, err := pmpExchange(ctx, p.gw, p.tm, buildPMPAddr(), 0, pmpOpAddr); err == nil {
-		if ip, _, err := parsePMPAddr(raw); err == nil && !ip.IsUnspecified() {
+		if ip, _, err := parsePMPAddr(raw); err == nil && plausibleExternal(ip) {
 			p.extIP = ip
 		}
 	}
@@ -161,13 +161,17 @@ func tryNATPMP(ctx context.Context, cfg MapConfig, gw Gateway, internal uint16) 
 	if err != nil {
 		return nil, 0, err
 	}
+	if !plausibleExternal(ip) {
+		return nil, 0, errBadExternal
+	}
 	p := &pmpMapping{gw: gw, internal: internal, extIP: ip, tm: cfg.Timing}
 	p.desc = Entry{Method: string(MethodNATPMP), Control: gw.Addr.Unmap().String(), Proto: "UDP",
 		InternalPort: internal, InternalAddr: gw.Local.Unmap().String(), ExternalPort: internal}
 	_ = cfg.store().Put(p.desc)
 	a, err := p.request(ctx, internal, uint32(p.tm.Lease/time.Second))
 	if err != nil {
-		if ctx.Err() == nil {
+		// As for PCP: silence and cancellation keep the record.
+		if ctx.Err() == nil && !errors.Is(err, ErrNoAnswer) {
 			cfg.store().Remove(p.desc)
 		}
 		return nil, 0, err
