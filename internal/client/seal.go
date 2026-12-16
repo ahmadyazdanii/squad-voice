@@ -125,12 +125,16 @@ type KeyInfo struct {
 	Fingerprint uint64
 }
 
+func keyInfo(k *e2e.SenderKey) KeyInfo {
+	h := sha256.Sum256(append([]byte("squadvoice key fingerprint"), k.Secret[:]...))
+	return KeyInfo{Epoch: k.Epoch, KeyID: k.KeyID, Fingerprint: binary.BigEndian.Uint64(h[:8])}
+}
+
 func infoOf(ss *sealState) KeyInfo {
 	if ss == nil {
 		return KeyInfo{}
 	}
-	h := sha256.Sum256(append([]byte("squadvoice key fingerprint"), ss.key.Secret[:]...))
-	return KeyInfo{Epoch: ss.key.Epoch, KeyID: ss.key.KeyID, Fingerprint: binary.BigEndian.Uint64(h[:8])}
+	return ss.info
 }
 
 // E2EStats returns the counters.

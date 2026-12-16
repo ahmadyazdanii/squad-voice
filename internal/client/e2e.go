@@ -116,10 +116,13 @@ type sealState struct {
 	s     *e2e.Sealer
 	key   e2e.SenderKey
 	epoch uint32
+	// info identifies the key for E2EStats. It is made here once, because the
+	// secret may be wiped (with no lock a reader could take) at any time later.
+	info KeyInfo
 }
 
 func newSealState(k e2e.SenderKey) *sealState {
-	return &sealState{s: e2e.NewSealer(k), key: k, epoch: k.Epoch}
+	return &sealState{s: e2e.NewSealer(k), key: k, epoch: k.Epoch, info: keyInfo(&k)}
 }
 
 func (s *sealState) wipe() {
