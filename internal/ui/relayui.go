@@ -3,6 +3,8 @@ package ui
 import (
 	"io"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/io/clipboard"
@@ -78,6 +80,25 @@ const (
 type canJoinUI struct {
 	b       widget.Bool
 	changed time.Time
+	send    latest[bool]
+}
+
+// latest hands the values of a switch to the engine off the UI goroutine, one
+// call at a time, and always the newest value: two quick clicks can never reach
+// the engine in the wrong order.
+type latest[T any] struct {
+	mu   sync.Mutex // held during a call
+	want atomic.Pointer[T]
+}
+
+// set makes v the value to hand over and returns the call that does it.
+func (l *latest[T]) set(v T, f func(T) error) func() error {
+	l.want.Store(&v)
+	return func() error {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return f(*l.want.Load())
+	}
 }
 
 type relayUI struct {
@@ -87,6 +108,7 @@ type relayUI struct {
 	canJoin  map[[32]byte]*canJoinUI
 	addBtn   widget.Clickable // "Add a relay" in Settings
 	mapOn    widget.Bool
+	mapSend  latest[string]
 	randPort widget.Bool
 	netSet   widget.Clickable // "Hosting settings" in the host panel
 	leftNote string           // shown once on the home screen after leaving a relay room

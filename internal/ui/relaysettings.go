@@ -188,7 +188,8 @@ func (a *App) syncRelaySettings(gtx C, s config.Settings, relays []engine.RelayV
 			v = config.PortMappingOn
 		}
 		a.cfg.Update(func(c *config.Settings) { c.PortMapping = v })
-		go a.be.SetPortMapping(v) // takes effect at once, also while hosting
+		// Takes effect at once, also while hosting.
+		go st.mapSend.set(v, func(v string) error { a.be.SetPortMapping(v); return nil })()
 	} else {
 		st.mapOn.Value = s.PortMapping == config.PortMappingOn
 	}

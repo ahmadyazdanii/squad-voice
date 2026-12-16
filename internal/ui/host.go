@@ -105,8 +105,7 @@ func (a *App) memberList(gtx C, h *engine.HostView) D {
 		}
 		if cj.b.Update(gtx) {
 			cj.changed = time.Now()
-			v := cj.b.Value
-			a.bg(func() error { return a.be.SetMemberCanJoinWithoutOwner(m.Key, v) })
+			a.bg(cj.send.set(cj.b.Value, func(v bool) error { return a.be.SetMemberCanJoinWithoutOwner(m.Key, v) }))
 		} else if time.Since(cj.changed) > 2*time.Second {
 			cj.b.Value = m.CanJoinWithoutOwner // follows the engine once it has had time to answer
 		}

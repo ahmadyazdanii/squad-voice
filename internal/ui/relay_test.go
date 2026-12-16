@@ -457,7 +457,13 @@ func TestMemberSwitchReachesTheBackendAndKeepsItsValue(t *testing.T) {
 	a := newShotApp(&fakeBackend{snap: sn})
 	a.room.hostOpen = true
 	reset := func() { a.inviteUI.open, a.rl.add.open, a.settings.open, a.room.hostOpen = false, false, false, true }
-	sweepClicks(a, 420, 1300, func() bool { return appFB(a).did("canjoin 3 false") }, reset)
+	// Stop at the click itself: the call to the backend comes later, from another
+	// goroutine, and one more click would switch it back.
+	sweepClicks(a, 420, 1300, func() bool {
+		cj := a.rl.canJoin[[32]byte{3}]
+		return cj != nil && !cj.changed.IsZero()
+	}, reset)
+	waitUntil(t, "the backend to be told", func() bool { return appFB(a).did("canjoin 3 false") })
 	if !appFB(a).did("canjoin 3 false") {
 		t.Fatalf("the switch never reached the backend: %v err=%q", appFB(a).logged(), a.getErr())
 	}
@@ -466,6 +472,22 @@ func TestMemberSwitchReachesTheBackendAndKeepsItsValue(t *testing.T) {
 	f.frame(a)
 	if a.rl.canJoin[[32]byte{3}].b.Value {
 		t.Fatal("the switch jumped back before the engine answered")
+	}
+}
+
+// However the calls are scheduled, the engine ends with the last choice.
+func TestSwitchCallsEndWithTheNewestValue(t *testing.T) {
+	var l latest[int]
+	var got []int
+	var calls []func() error
+	for i := 1; i <= 3; i++ {
+		calls = append(calls, l.set(i, func(v int) error { got = append(got, v); return nil }))
+	}
+	for i := len(calls) - 1; i >= 0; i-- { // the oldest click runs last
+		_ = calls[i]()
+	}
+	if got[len(got)-1] != 3 {
+		t.Fatalf("the engine ended with %d (calls %v)", got[len(got)-1], got)
 	}
 }
 
