@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -12,7 +13,6 @@ import (
 	"strconv"
 	"time"
 
-	"squadvoice/internal/atomicfile"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/server"
 )
@@ -49,6 +49,12 @@ type Running struct {
 	stop  chan struct{}
 	done  chan struct{}
 	abort bool
+
+	// the watcher's own state: it logs a problem once, not every second
+	badClaimLogged, closedLogged bool
+
+	opt     RunOptions
+	started time.Time
 }
 
 // Wait blocks until the relay has stopped.
@@ -154,7 +160,7 @@ func Start(o RunOptions) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Running{Srv: srv, Addr: srv.Addr(), st: st, log: o.Logger, stop: make(chan struct{}), done: make(chan struct{})}
+	r := &Running{Srv: srv, Addr: srv.Addr(), st: st, log: o.Logger, stop: make(chan struct{}), done: make(chan struct{}), opt: o}
 	info := srv.RelayInfo()
 	o.Logger.Info("relay started", "version", o.Version, "protocol", proto.Version, "listen", r.Addr.Port(),
 		"claimed", info.OwnerSet, "claim_pending", info.ClaimPending)
@@ -162,13 +168,14 @@ func Start(o RunOptions) (*Running, error) {
 		o.Ready(r.Addr)
 	}
 	started := time.Now()
+	r.started = started
 	go func() {
 		defer close(r.done)
 		watch := time.NewTicker(o.Watch)
 		stat := time.NewTicker(o.StatusEvery)
 		defer watch.Stop()
 		defer stat.Stop()
-		r.writeStatus(o, started, true)
+		r.writeStatus(o, started)
 		for {
 			select {
 			case <-r.stop:
@@ -183,7 +190,7 @@ func Start(o RunOptions) (*Running, error) {
 			case <-watch.C:
 				r.checkClaimFile()
 			case <-stat.C:
-				r.writeStatus(o, started, true)
+				r.writeStatus(o, started)
 			}
 		}
 	}()
@@ -191,26 +198,92 @@ func Start(o RunOptions) (*Running, error) {
 }
 
 // checkClaimFile applies a reset-owner (or a new claim code) made by the
-// operator while the relay runs.
+// operator while the relay runs, and fails closed when it can no longer tell
+// who its owner is.
 func (r *Running) checkClaimFile() {
+	info := r.Srv.RelayInfo()
 	claim, err := r.st.LoadClaim()
 	if err != nil {
-		r.log.Error("claim file unreadable; ignoring it", "err", err)
+		if info.OwnerSet {
+			// This is the file in which reset-owner says that the owner must go. If it
+			// cannot be read (it was written by root and handed to nobody, it is
+			// damaged), the relay cannot tell whether it has been told to forget its
+			// owner, and the safe answer is that it has.
+			r.failClosed("the claim file cannot be read: " + err.Error())
+			return
+		}
+		if !r.badClaimLogged {
+			r.badClaimLogged = true
+			r.log.Error("claim file unreadable; ignoring it", "err", err)
+		}
 		return
 	}
-	info := r.Srv.RelayInfo()
+	r.badClaimLogged = false
+	if info.OwnerSet {
+		stale := false
+		if claim != nil && claim.Reset {
+			if owner, ok := r.Srv.RelayOwner(); ok && StaleReset(claim, &owner) {
+				stale = true
+			}
+		}
+		switch {
+		case claim != nil && claim.Reset && stale:
+			// What is left of a reset that was applied before the current owner claimed.
+			r.log.Info("ignoring an old reset-owner record")
+			_ = r.st.SaveClaim(nil)
+			return
+		case claim != nil && claim.Reset:
+			if err := r.Srv.RelayApplyReset(claim); err != nil {
+				r.log.Error("reset-owner could not be applied", "err", err)
+				return
+			}
+			r.clearResetFlag(claim)
+			r.writeStatusNow()
+			return
+		}
+		// The owner file is the proof that this relay is claimed. Gone (and no reset
+		// says why), the owner was removed by someone: the room must not go on with
+		// an owner in memory that the directory no longer has. A reset is looked for
+		// first because reset-owner writes its claim before it removes the owner.
+		if _, err := os.Stat(r.st.path(OwnerFile)); errors.Is(err, fs.ErrNotExist) {
+			r.failClosed("the owner file is gone")
+		}
+		return
+	}
 	tag, have := r.Srv.RelayClaimTag()
 	switch {
-	case claim != nil && claim.Reset && info.OwnerSet:
-		if err := r.Srv.RelayApplyReset(claim); err != nil {
-			r.log.Error("reset-owner could not be applied", "err", err)
-		}
-	case claim != nil && !info.OwnerSet && (!have || tag != claim.ProofHash):
+	case claim != nil && (!have || tag != claim.ProofHash):
 		r.Srv.RelaySetClaim(claim)
 		r.log.Info("a new claim code is active")
-	case claim == nil && !info.OwnerSet && have:
+		if claim.Reset {
+			r.clearResetFlag(claim)
+		}
+	case claim != nil && claim.Reset:
+		r.clearResetFlag(claim) // applied already (by an earlier look, or by a restart)
+	case claim == nil && have:
 		r.Srv.RelaySetClaim(nil)
 	}
+}
+
+// clearResetFlag rewrites a claim record without its reset flag: the reset it
+// stands for has been applied, and left on disk the flag would be taken for a new
+// reset by the owner who claims next.
+func (r *Running) clearResetFlag(claim *server.ClaimRecord) {
+	applied := *claim
+	applied.Reset = false
+	if err := r.st.SaveClaim(&applied); err != nil {
+		r.log.Error("could not clear the reset flag", "err", err)
+	}
+}
+
+// failClosed closes the room and says so once.
+func (r *Running) failClosed(why string) {
+	if !r.closedLogged {
+		r.closedLogged = true
+		r.log.Error("closing the room: the relay cannot be sure who its owner is; restart it after checking the data directory", "why", why)
+	}
+	r.Srv.RelayFailClosed()
+	r.writeStatusNow()
 }
 
 // StatusJSON is the file a running relay writes for `status`. It holds counts
@@ -219,24 +292,32 @@ type StatusJSON struct {
 	Version      int    `json:"version"`
 	PID          int    `json:"pid"`
 	Updated      int64  `json:"updated"`
+	UpdatedMs    int64  `json:"updatedMs"` // the same moment to the millisecond: reset-owner compares it with its own start
 	Started      int64  `json:"started"`
 	RelayVersion string `json:"relayVersion"`
 	Protocol     int    `json:"protocol"`
 	Listen       int    `json:"port"`
 	OwnerHere    bool   `json:"ownerConnected"`
-	Members      int    `json:"members"`
-	Waiting      int    `json:"waiting"`
-	Invites      int    `json:"invites"`
-	Passes       int    `json:"guestPasses"`
+	// OwnerSet is whether the relay has an owner at all: reset-owner waits for it
+	// to turn false to know that a running relay has applied the reset.
+	OwnerSet bool `json:"ownerSet"`
+	Members  int  `json:"members"`
+	Waiting  int  `json:"waiting"`
+	Invites  int  `json:"invites"`
+	Passes   int  `json:"guestPasses"`
 }
 
-func (r *Running) writeStatus(o RunOptions, started time.Time, _ bool) {
+// writeStatusNow writes the status file at once (after something happened that a
+// waiting reset-owner wants to see). It is only called from the watcher.
+func (r *Running) writeStatusNow() { r.writeStatus(r.opt, r.started) }
+
+func (r *Running) writeStatus(o RunOptions, started time.Time) {
 	in := r.Srv.RelayInfo()
-	s := StatusJSON{Version: formatNumber, PID: os.Getpid(), Updated: time.Now().Unix(), Started: started.Unix(),
-		RelayVersion: o.Version, Protocol: proto.Version, Listen: int(r.Addr.Port()), OwnerHere: in.OwnerHere,
+	s := StatusJSON{Version: formatNumber, PID: os.Getpid(), Updated: time.Now().Unix(), UpdatedMs: time.Now().UnixMilli(), Started: started.Unix(),
+		RelayVersion: o.Version, Protocol: proto.Version, Listen: int(r.Addr.Port()), OwnerHere: in.OwnerHere, OwnerSet: in.OwnerSet,
 		Members: in.Members, Waiting: in.Waiting, Invites: in.Invites, Passes: in.Passes}
 	b, _ := json.Marshal(s)
-	if err := atomicfile.Write(r.st.path(StatusFile), append(b, '\n'), 0o600); err != nil {
+	if err := r.st.writeFile(StatusFile, append(b, '\n'), false); err != nil {
 		r.log.Warn("writing the status file failed", "err", err)
 	}
 }

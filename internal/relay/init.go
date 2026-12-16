@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -197,4 +198,53 @@ func ResetOwner(dir string, now time.Time) (*InitResult, error) {
 		return nil, err
 	}
 	return &InitResult{Address: cfg.Address, ClaimCode: code, Expires: claim.Expires}, nil
+}
+
+// ResetWait is how long reset-owner waits for a running relay to say that it
+// has forgotten its owner.
+var ResetWait = 5 * time.Second
+
+// ResetOutcome is what reset-owner learned about a running relay.
+type ResetOutcome int
+
+const (
+	// ResetNoRelay: no running relay was found (no fresh status file), so nothing
+	// holds the old owner in memory; the next start reads the directory.
+	ResetNoRelay ResetOutcome = iota
+	// ResetConfirmed: a running relay wrote a status that says it has no owner.
+	ResetConfirmed
+	// ResetUnconfirmed: a running relay is there and still says that it has an
+	// owner (or has not written a new status): the old owner may be in control
+	// until the service is restarted.
+	ResetUnconfirmed
+)
+
+// WaitForReset waits up to max for a running relay (one whose status file is
+// fresh) to write, after since, a status that says it has no owner.
+func WaitForReset(dir string, since time.Time, max time.Duration) (ResetOutcome, *StatusJSON) {
+	st, err := OpenDirReadOnly(dir)
+	if err != nil {
+		return ResetNoRelay, nil
+	}
+	if _, ok := st.readStatus(time.Now()); !ok {
+		return ResetNoRelay, nil
+	}
+	deadline := time.Now().Add(max)
+	last, _ := st.readStatus(time.Now())
+	for {
+		s, ok := st.readStatus(time.Now())
+		if ok {
+			last = s
+			if s.UpdatedMs >= since.UnixMilli() && !s.OwnerSet {
+				return ResetConfirmed, s
+			}
+		} else if _, err := os.Stat(st.path(StatusFile)); errors.Is(err, fs.ErrNotExist) {
+			// A relay that stops removes its status file: it is not running any more.
+			return ResetNoRelay, nil
+		}
+		if time.Now().After(deadline) {
+			return ResetUnconfirmed, last
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
