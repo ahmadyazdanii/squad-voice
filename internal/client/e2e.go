@@ -95,6 +95,8 @@ type member struct {
 	// Relay rooms (docs/02 2.15): see away.go.
 	relay bool
 	rl    relayState
+	// tx, if set, takes the opaque pairwise datagrams instead of the link (tests).
+	tx func(to uint8, op []byte) bool
 
 	// Host authority.
 	joins    map[uint8]*joinEntry
@@ -774,6 +776,9 @@ func (m *member) rosterEpoch() uint32 {
 func (m *member) sendOpaque(to uint8, op []byte, now time.Time) bool {
 	if !m.link || !m.out.take(now, pairOutRate, pairOutBurst) {
 		return false
+	}
+	if h := m.tx; h != nil {
+		return h(to, op) // tests only: a stand-in for the forwarder
 	}
 	l := m.s.link.Load()
 	if l == nil {

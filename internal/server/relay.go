@@ -301,6 +301,11 @@ func (r *relayState) keepsAdmissionLocked(key [32]byte) bool {
 	}
 	_, ok := r.provisional[key]
 	delete(r.provisional, key)
+	if ok && r.inRegistryLocked(key) {
+		// The registry already holds them (the owner pushes it before it decides):
+		// the registry alone admits them, so removing them from it ends their right.
+		return false
+	}
 	return ok
 }
 

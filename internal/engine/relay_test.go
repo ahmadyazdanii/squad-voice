@@ -340,3 +340,86 @@ func (w *keyWatcher) Check() int {
 }
 
 func (n *node) cfgName() string { return n.cfg.Get().Name }
+
+func TestRelayJoinWhileTheOwnerIsAway(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice := newNode(t, "Alice", nil)
+	bob := newNode(t, "Bob", nil)
+	carol := newNode(t, "Carol", nil)
+	erin := newNode(t, "Erin", nil)
+	dave := newNode(t, "Dave", nil)
+	claimAndHost(t, r, alice)
+	for _, n := range []*node{bob, carol, erin} {
+		joinRelay(t, alice, n, true)
+	}
+	// Erin was remembered and goes away; Carol's switch "can join without me" is off.
+	erin.e.Leave()
+	waitFor(t, "erin gone", func() bool { return len(alice.e.Snapshot().Users) == 3 })
+	if err := alice.e.SetMemberCanJoinWithoutOwner(carol.e.identKey(), false); err != nil {
+		t.Fatal(err)
+	}
+	var carolSwitch bool
+	for _, m := range alice.e.Snapshot().Host.Members {
+		if m.Name == "Carol" {
+			carolSwitch = m.CanJoinWithoutOwner
+		}
+	}
+	if carolSwitch {
+		t.Fatal("the switch did not show in the snapshot")
+	}
+	joinRelay(t, alice, dave, false)
+	kw := watchKeys(t, bob, dave, erin)
+
+	alice.e.Leave()
+	waitFor(t, "owner away for Bob and Dave", func() bool {
+		return bob.e.Snapshot().OwnerAway && dave.e.Snapshot().OwnerAway && len(bob.e.Snapshot().Users) == 2
+	})
+	// Carol is out: the relay disconnected her, and she cannot come back while the owner is away.
+	waitFor(t, "carol out", func() bool { return carol.e.Snapshot().Phase == PhaseIdle })
+	if err := carol.e.JoinRoom(carol.e.Rooms()[0].ID()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "carol refused", func() bool { s := carol.e.Snapshot(); return s.Phase == PhaseIdle && s.EndReason != 0 })
+	// Erin, remembered with the switch on, joins and is heard
+	if err := erin.e.JoinRoom(erin.e.Rooms()[0].ID()); err != nil {
+		t.Fatal(err)
+	}
+	erin.waitPhase(PhaseConnected)
+	waitFor(t, "erin away", func() bool { return erin.e.Snapshot().OwnerAway })
+	waitFor(t, "everybody sees Erin", func() bool {
+		for _, n := range []*node{bob, dave, erin} {
+			if len(n.e.Snapshot().Users) != 3 {
+				return false
+			}
+		}
+		return true
+	})
+	waitFor(t, "audio streams", func() bool { return erin.fac.r() != nil && erin.fac.c() != nil })
+	hears(t, bob, erin, "Bob hears Erin")
+	hears(t, dave, erin, "Dave hears Erin")
+	hears(t, erin, bob, "Erin hears Bob")
+	hears(t, erin, dave, "Erin hears Dave")
+	if u, ok := bob.userByName("Erin"); !ok || u.Self {
+		t.Fatal("Erin is not shown by name")
+	}
+	// the owner comes back: Carol can join again and everyone is hosted
+	if err := alice.e.HostOnRelay(alice.e.Relays()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	alice.waitPhase(PhaseConnected)
+	waitFor(t, "hosted again", func() bool {
+		for _, n := range []*node{bob, dave, erin} {
+			s := n.e.Snapshot()
+			if s.OwnerAway || len(s.Users) != 4-0-1+0 && len(s.Users) != 4 {
+				return false
+			}
+		}
+		return len(alice.e.Snapshot().Users) == 4
+	})
+	if err := carol.e.JoinRoom(carol.e.Rooms()[0].ID()); err != nil {
+		t.Fatal(err)
+	}
+	carol.waitPhase(PhaseConnected)
+	waitFor(t, "carol in", func() bool { return len(alice.e.Snapshot().Users) == 5 })
+	kw.Check()
+}
