@@ -1,0 +1,288 @@
+// Package relaytest is an in-process harness for tests of a private relay (and
+// of the owner side that talks to it): it starts a real relay on loopback in a
+// temporary directory, with short timers, and makes owners and devices that
+// speak the real protocol. It imports "testing" and is meant for tests only.
+package relaytest
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"io"
+	"log/slog"
+	"net/netip"
+	"testing"
+	"time"
+
+	"squadvoice/internal/e2e"
+	"squadvoice/internal/proto"
+	"squadvoice/internal/relay"
+	"squadvoice/internal/relayctl"
+	"squadvoice/internal/relaywire"
+	"squadvoice/internal/server"
+)
+
+// Options configure a harness relay.
+type Options struct {
+	// Dir is the data directory (default: a temporary one). Passing the directory
+	// of an earlier relay starts it again with the same state.
+	Dir        string
+	MaxMembers int
+	MaxMbps    float64
+	// Tap sees what the forwarder sees (server.Config.Tap).
+	Tap func(toServer bool, uid uint8, payload []byte)
+	// ReconnectWindow is the guest window (default 1.5 s).
+	ReconnectWindow time.Duration
+	// Listen is the address to bind (default 127.0.0.1:0).
+	Listen string
+}
+
+// Timings are the short timers harness relays use.
+func Timings(window time.Duration) server.Timings {
+	if window <= 0 {
+		window = 1500 * time.Millisecond
+	}
+	return server.Timings{
+		UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: 1500 * time.Millisecond,
+		WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,
+		StatusInterval: 100 * time.Millisecond, Tick: 20 * time.Millisecond,
+		LinkStatsInterval: 100 * time.Millisecond, ReconnectWindow: window,
+	}
+}
+
+// Relay is a running harness relay.
+type Relay struct {
+	T         testing.TB
+	Dir       string
+	Opts      Options
+	Run       *relay.Running
+	Addr      relaywire.Address // the address to dial: the relay key and the bound loopback address
+	ClaimCode string            // the claim code made by init (empty when restarted)
+}
+
+// New initialises a relay in a temporary directory and starts it.
+func New(t testing.TB, o Options) *Relay {
+	t.Helper()
+	r := &Relay{T: t, Opts: o, Dir: o.Dir}
+	if r.Dir == "" {
+		r.Dir = t.TempDir()
+		res, err := relay.Init(relay.InitOptions{Dir: r.Dir, Public: "127.0.0.1:7788"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.ClaimCode = res.ClaimCode
+	}
+	r.start()
+	t.Cleanup(func() { r.Stop() })
+	return r
+}
+
+func (r *Relay) start() {
+	r.T.Helper()
+	listen := r.Opts.Listen
+	if listen == "" {
+		listen = "127.0.0.1:0"
+	}
+	tm := Timings(r.Opts.ReconnectWindow)
+	run, err := relay.Start(relay.RunOptions{Dir: r.Dir, Listen: listen, MaxMembers: r.Opts.MaxMembers, MaxMbps: r.Opts.MaxMbps,
+		Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Timings: tm, Watch: 50 * time.Millisecond, StatusEvery: 100 * time.Millisecond, Tap: r.Opts.Tap})
+	if err != nil {
+		r.T.Fatal(err)
+	}
+	r.Run = run
+	st, err := relay.OpenDir(r.Dir)
+	if err != nil {
+		r.T.Fatal(err)
+	}
+	k, err := st.LoadKey()
+	if err != nil {
+		r.T.Fatal(err)
+	}
+	r.Addr = relaywire.Address{Key: k.Public, Candidates: []netip.AddrPort{run.Addr}}
+}
+
+// Stop stops the relay (every session gets a Bye).
+func (r *Relay) Stop() {
+	if r.Run != nil {
+		r.Run.Stop()
+		r.Run = nil
+	}
+}
+
+// Kill stops the relay without a goodbye, as a crash would (state saved so far
+// stays on disk).
+func (r *Relay) Kill() {
+	if r.Run != nil {
+		r.Run.Abort()
+		r.Run = nil
+	}
+}
+
+// Restart stops the relay and starts it again on the same directory (and a new
+// port: Addr is updated).
+func (r *Relay) Restart() {
+	r.T.Helper()
+	r.Stop()
+	r.start()
+}
+
+// Srv returns the relay's forwarder, for assertions.
+func (r *Relay) Srv() *server.Server { return r.Run.Srv }
+
+// Device is a person's device: its transport key and signing key.
+type Device struct {
+	Key  proto.Keypair
+	Sign ed25519.PrivateKey
+	ID   e2e.PublicIdentity
+}
+
+// NewDevice makes a device with fresh keys.
+func NewDevice(t testing.TB) *Device {
+	t.Helper()
+	k, err := proto.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Device{Key: k, Sign: priv, ID: e2e.PublicIdentity{X25519: k.Public, Ed25519: pub}}
+}
+
+// Owner is the device that owns a relay, with its room.
+type Owner struct {
+	*Device
+	Room e2e.RoomID
+}
+
+// NewOwner makes an owner device with a random room ID.
+func NewOwner(t testing.TB) *Owner {
+	t.Helper()
+	o := &Owner{Device: NewDevice(t)}
+	if _, err := rand.Read(o.Room[:]); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+func (r *Relay) cfg(d *Device) relayctl.DialConfig {
+	a := r.Addr
+	return relayctl.DialConfig{Relay: &a, Key: d.Key, HandshakeTimeout: 900 * time.Millisecond, PingEvery: 100 * time.Millisecond}
+}
+
+// Claim claims the relay with the code of init and returns the owner's session.
+func (r *Relay) Claim(o *Owner) *relayctl.Conn {
+	r.T.Helper()
+	return r.ClaimWith(o, r.ClaimCode)
+}
+
+// ClaimWith claims with an explicit code.
+func (r *Relay) ClaimWith(o *Owner, code string) *relayctl.Conn {
+	r.T.Helper()
+	c, err := relayctl.Claim(context.Background(), r.cfg(o.Device), code, o.Sign, o.Room)
+	if err != nil {
+		r.T.Fatalf("claim: %v", err)
+	}
+	r.T.Cleanup(c.Abandon)
+	return c
+}
+
+// TryClaim is ClaimWith that returns the error.
+func (r *Relay) TryClaim(o *Owner, code string) (*relayctl.Conn, error) {
+	c, err := relayctl.Claim(context.Background(), r.cfg(o.Device), code, o.Sign, o.Room)
+	if err == nil {
+		r.T.Cleanup(c.Abandon)
+	}
+	return c, err
+}
+
+// DialOwner connects the owner (member mode, owner key).
+func (r *Relay) DialOwner(o *Owner) *relayctl.Conn {
+	r.T.Helper()
+	c, err := relayctl.Dial(context.Background(), r.cfg(o.Device))
+	if err != nil {
+		r.T.Fatalf("dial owner: %v", err)
+	}
+	r.T.Cleanup(c.Abandon)
+	return c
+}
+
+// TryDial connects a device in member mode and returns the error.
+func (r *Relay) TryDial(d *Device) (*relayctl.Conn, error) {
+	c, err := relayctl.Dial(context.Background(), r.cfg(d))
+	if err == nil {
+		r.T.Cleanup(c.Abandon)
+	}
+	return c, err
+}
+
+// DialInvite connects a device with an invite.
+func (r *Relay) DialInvite(d *Device, inv *relayctl.Invite) (*relayctl.Conn, error) {
+	c, err := relayctl.DialInvite(context.Background(), r.cfg(d), inv.Secret, inv.ID)
+	if err == nil {
+		r.T.Cleanup(c.Abandon)
+	}
+	return c, err
+}
+
+// Registry signs a registry of the owner's room.
+func (o *Owner) Registry(t testing.TB, version uint32, entries ...e2e.RegistryEntry) []byte {
+	t.Helper()
+	// Entries must be ascending by X25519 key.
+	sorted := append([]e2e.RegistryEntry(nil), entries...)
+	for i := 1; i < len(sorted); i++ {
+		for j := i; j > 0 && string(sorted[j].Identity.X25519[:]) < string(sorted[j-1].Identity.X25519[:]); j-- {
+			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
+		}
+	}
+	reg := &e2e.Registry{Room: o.Room, Version: version, Owner: o.ID, Entries: sorted}
+	b, err := reg.Sign(o.Sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Entry makes a registry entry for a device.
+func Entry(d *Device, name string, canJoinWithoutOwner bool) e2e.RegistryEntry {
+	var f uint16
+	if canJoinWithoutOwner {
+		f = e2e.RegistryCanJoinWithoutOwner
+	}
+	return e2e.RegistryEntry{Identity: d.ID, Name: name, Flags: f}
+}
+
+// Rules signs rules of the owner's room.
+func (o *Owner) Rules(t testing.TB, version uint32, share, music e2e.Policy, limitKbps uint32, locked bool) []byte {
+	t.Helper()
+	r := &e2e.Rules{Room: o.Room, Version: version, Owner: o.ID, Share: share, Music: music, VideoLimitKbps: limitKbps, Locked: locked}
+	b, err := r.Sign(o.Sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Pass signs a guest pass for a device.
+func (o *Owner) Pass(t testing.TB, guest *Device) ([]byte, e2e.PassID) {
+	t.Helper()
+	b, id, err := relayctl.NewGuestPass(o.Sign, o.Room, guest.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, id
+}
+
+// Eventually polls until f is true.
+func Eventually(t testing.TB, d time.Duration, what string, f func() bool) {
+	t.Helper()
+	dl := time.Now().Add(d)
+	for time.Now().Before(dl) {
+		if f() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %s", what)
+}
