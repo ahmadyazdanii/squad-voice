@@ -482,6 +482,9 @@ type MemberInfo struct {
 	Name        string
 	Added       time.Time
 	Online      bool
+	// CanJoinWithoutOwner: the member may join a relay room while the owner is
+	// away (the registry flag; on by default).
+	CanJoinWithoutOwner bool
 }
 
 // Members lists remembered devices.
@@ -492,7 +495,7 @@ func (s *Server) Members() []MemberInfo {
 	out := make([]MemberInfo, 0, len(list))
 	for _, m := range list {
 		_, on := s.byKey[m.Key]
-		out = append(out, MemberInfo{Key: m.Key, Fingerprint: proto.Fingerprint(m.Key), Name: m.Name, Added: m.Added, Online: on})
+		out = append(out, MemberInfo{Key: m.Key, Fingerprint: proto.Fingerprint(m.Key), Name: m.Name, Added: m.Added, Online: on, CanJoinWithoutOwner: !m.NeedsOwner})
 	}
 	return out
 }

@@ -34,6 +34,8 @@ type hostPayload struct {
 	// Carry is the room's identity and documents (see hostCarry); a file
 	// without it (written before) resumes with what the data directory holds.
 	Carry *hostCarry `json:"carry,omitempty"`
+	// RelayID is the saved relay the room was hosted on (empty: hosted on this PC).
+	RelayID string `json:"relay,omitempty"`
 }
 
 // PrepareRestart writes the encrypted, short-lived resume file for the new
@@ -59,13 +61,13 @@ func (e *Engine) writeResume(token string) (RestartKind, error) {
 		return RestartNone, errors.New("engine: no data directory")
 	}
 	e.mu.Lock()
-	sess, srv, hostKey := e.sess, e.srv, e.hostKey
+	sess, srv, rh, hostKey := e.sess, e.srv, e.rh, e.hostKey
 	e.mu.Unlock()
 	if sess == nil {
 		return RestartNone, nil
 	}
 	room := func() (client.Room, bool) { return e.rooms.Get(hostKey) }
-	if srv == nil {
+	if srv == nil && rh == nil {
 		if _, ok := room(); !ok {
 			return RestartNone, nil // not admitted yet: nothing to rejoin
 		}
@@ -73,6 +75,13 @@ func (e *Engine) writeResume(token string) (RestartKind, error) {
 	self, err := e.selfState().Encode()
 	if err != nil {
 		return RestartNone, err
+	}
+	if rh != nil {
+		p := hostPayload{Self: self, Carry: e.exportRelayCarry(rh), RelayID: rh.rel.ID()}
+		if err := resume.Save(e.opt.DataDir, resume.KindHost, token, resume.HostTTL, p); err != nil {
+			return RestartNone, err
+		}
+		return RestartHost, nil
 	}
 	if srv != nil {
 		rs := srv.ExportResume()
@@ -139,7 +148,13 @@ func (e *Engine) ResumeAfterUpdate(token string) (RestartKind, error) {
 		self, serr := resume.Decode(p.Self)
 		e.applySelfMute(self, serr)
 		e.setResuming("Updating… restoring the room")
-		if err := e.host(&p.ResumeState, p.Carry); err != nil {
+		var herr error
+		if p.RelayID != "" {
+			herr = e.hostRelay(p.RelayID, p.Carry)
+		} else {
+			herr = e.host(&p.ResumeState, p.Carry)
+		}
+		if err := herr; err != nil {
 			e.setResuming("")
 			return RestartNone, err
 		}
