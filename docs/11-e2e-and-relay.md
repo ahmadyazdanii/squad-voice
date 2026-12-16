@@ -171,7 +171,7 @@ NACK caches, retransmits, pacing, keyframe request throttling, rate limits, serv
 
 ## 11.10 What changes for users
 
-- **Host on this PC** (local mode): works as today, now end to end. The app explains the risks before the first time: guests see your IP address; a port is opened on your router (with your permission, and only if UPnP is on); it does not work behind CGNAT or a full-tunnel VPN (detected and shown).
+- **Host on this PC** (local mode): works as today, now end to end. The app explains the risks before the first time: guests see your IP address; a port is opened on your router (only with your permission; the app asks the first time); it does not work behind CGNAT or a full-tunnel VPN (detected and shown).
 - **Host on a relay**: pick a saved relay. Invites carry the relay's address. Members connect to the relay; nobody's home port is opened.
 - **Safety codes** now come from the device keys: first 5 bytes of SHA-256(`"squadvoice sas2"` || host Ed25519 key || member Ed25519 key || member X25519 key), shown on both sides as today. They work the same in both modes, and a relay cannot change them.
 - **Everyone must update.** v1 and v2 apps cannot share a room. The in-app updater makes this one click. Remembered members move over by themselves (section 11.7.2); people allowed once need a new invite.
@@ -219,7 +219,7 @@ Phase 2 is done: protocol v2 in local mode, content end to end, `SQ2` invites, w
 - **Pairwise datagrams** are limited to 100 a second (burst 100) per session, not the 50 of the first plan, because a join sends a handful of handshakes and keys to every member.
 - **v1 saved rooms.** The member opens a bootstrap channel (Noise IK with an empty room ID, since a v1 room has no room ID), the host answers a `HelloRequest` with a `HostHello` (its Ed25519 key, the binding to its device key, the room ID), the member checks the binding against the pinned device key, pins both, and the room is saved with them. Nothing else is accepted on a bootstrap channel.
 - **Registry and rules** are kept by the host (`hostdocs`): the registry holds remembered members that have a known signing key (the newest 64), a name (`Member` if empty) and the flag "can join without the owner" (on by default, stored inverted in `members.json`); the rules mirror the share and music policies, the video limit and the lock. Versions come from counters in `room.json` that are stored ahead of use, so a crash or a lost file cannot repeat a version; the signed documents are in `registry.sig` and `rules.sig` and travel in the resume file. Guest passes are not made yet.
-- **No UI for the per-member "can join without the owner" switch** yet (it matters only with a relay).
+- **No UI for the per-member "can join without the owner" switch** yet (it matters only with a relay). The switch came with phase 5 (11.16).
 
 
 ## 11.14 Implemented in phase 3 (the private relay)
@@ -254,3 +254,28 @@ Phase 4 is done: the Windows app claims a relay, hosts its room on it, joins rel
 - **One room ID per owner.** `ClaimRelay` registers the room ID of the owner's room (the same one the local room uses), so moving a room to a relay needs no new ID, and an owner has one room. A relay claimed for another ID (the room file was replaced) must be claimed again.
 - **Names while the owner is away** are the registry's (or the pass's); while the owner is present they are the names in the owner's member list, as before. A name two people share gets a number in each member's view.
 - **Per-person volume** (`config.UserKey`) is stored per host key; a room that moved to a relay has a new key, so those settings start again.
+
+## 11.16 Implemented in phase 5 (the screens, and a safer way to open the port)
+
+Phase 5 is done: no protocol change. The user guide is [05-user-guide.md](05-user-guide.md) (5.2), the security checklist 7.11, the app side of claiming 12.4.
+
+**Part A, the router port (`internal/nat`, `internal/server`, config).**
+
+- Setting `portMapping` (`""` not asked, `on`, `off`); nothing is sent to the router unless it is `on`, while hosting it can be changed without touching the room (`Server.SetPortMapping`), and an update restart never waits for a question. `NATConfig.DisableUPnP` is gone: the default of a server is not to touch the router, and tests that want it pass fakes (`nat.MapConfig.Gateway`, `UPnPSearch`).
+- UPnP: the permanent lease only after error 725, the owner of an external port is asked first (never overwritten, next port), the description is `SquadVoice`, leftovers are recorded in `portmap.json` and removed later, failed renewals retry (1, 2, 5 minutes) and a lost mapping starts the search again.
+- PCP (RFC 6887) and NAT-PMP (RFC 6886) clients for the default gateway (UDP 5351, no new dependency; the gateway comes from `GetAdaptersAddresses` through `golang.org/x/sys`, only on Windows). PCP first, NAT-PMP after UNSUPP_VERSION or silence, then UPnP; the UPnP search runs concurrently, but exactly one mapping is made.
+- `NetworkStatus` has `PortMap` (off, not asked, searching, mapped by PCP, NAT-PMP or UPnP, failed with a reason, lost), `PortMapMethod`, `PortMapWarn`, and `Problem()` (CGNAT, VPN).
+- **Random port** (`randomPort`, `Store.SetRandomPort`): one port from 20000 to 59999 chosen once and stored as the port; off goes back to 7788.
+- Nothing new is sent to any outside service.
+
+**Part B, the screens (`internal/ui`).** Host asks where the room should live; the choice is remembered (`hostOn`: `""`, `pc`, or a relay ID); the port question; Add a relay; Settings → Hosting (relays, moving a room, the router port, a random port); the host panel (a Relay card or the Network card, the switch Can join without me); the owner-away line, "hosting on <relay>", and the once-only note when the owner leaves a relay room. Claiming, hosting and the other backend calls run off the UI goroutine with a visible busy state. The engine keeps a saved room's label, its place in the list and the per-person volumes when a room moves to a relay (`config.Store.MoveHostPrefs`).
+
+Deviations from the design and the phase text:
+
+- **CGNAT and VPN.** The design said "differs from the STUN address" means CGNAT. A full-tunnel VPN makes the two differ as well, and the older VPN check was exactly that comparison. The result: a private or shared (100.64.0.0/10) router address is CGNAT whatever STUN says (a VPN does not change what the router reports), and a public router address that differs from STUN keeps the VPN message (which also names a second router). Without a mapped address (no permission, or failed) nothing can be said.
+- **PCP is tried before UPnP, and a silent gateway costs about two seconds** before NAT-PMP and UPnP are used (three tries each, 250 ms doubling).
+- **UPnP leftover cleanup does not delete what it cannot verify.** A router that cannot answer "who holds this port" gets no blind delete of a leftover; the record is dropped and the mapping ends with its lease (a permanent one stays, until the user removes it on the router).
+- **The owner-away line** reads "This room is open without its owner" (the member side does not know the room's name while the owner is away).
+- **The claim code leaves the field at once** when **Claim** is pressed, also if the claim fails, so a retry means pasting it again. The relay address and the code fields show dots.
+- **Rooms saved before a move keep their place** because `LastJoined` is no longer changed by the move.
+- **Settings → Hosting order.** The room rules (while hosting) come first, then the router port, the network, the relays and the move, so that the host panel's **Room settings** row still lands on them.

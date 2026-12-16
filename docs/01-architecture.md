@@ -30,7 +30,7 @@ Kick, server-mute, room lock, and member management are direct in-process method
 | `internal/members` | Remembered members (`members.json`) and approval state |
 | `internal/server` | Blind forwarder: waiting room, admission, limits, routing by clear headers, caches and repairs of sealed packets |
 | `internal/client` | Client session: connect, reconnect, ping, roster, status, rooms |
-| `internal/nat` | STUN, UPnP, local address discovery |
+| `internal/nat` | STUN, port mapping (PCP, NAT-PMP, UPnP) with the record of what was mapped, local address discovery |
 | `internal/jitter` | Adaptive jitter buffer |
 | `internal/sched` | Process priority and Windows power throttling while in a room |
 | `internal/qos` | Windows qWAVE voice traffic marking (best effort) |

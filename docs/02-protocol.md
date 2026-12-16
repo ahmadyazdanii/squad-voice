@@ -656,7 +656,7 @@ Derived sizes: an IPv4 candidate is 7 bytes and an IPv6 candidate is 19 bytes. T
 Maximum 8 candidates, in this set:
 
 1. STUN public address
-2. UPnP external address
+2. Port mapping external address (PCP, NAT-PMP or UPnP)
 3. Manually configured public address
 4. LAN IPv4 address
 5. VPN adapter addresses (Radmin, Hamachi, Tailscale, ZeroTier)
