@@ -140,6 +140,7 @@ func (a *App) closeSettings() {
 	st.page = pageHome
 	st.hlKey, st.scrollKey = "", ""
 	st.search.SetText("")
+	a.setErr("")
 	a.cancelCapture()
 	a.setMicTest(false)
 	go func() { _ = a.cfg.Flush() }()
@@ -258,6 +259,9 @@ func (a *App) layoutSettings(gtx C, snap engine.Snapshot, s config.Settings) D {
 	}
 	if e := a.cfg.SaveError(); e != "" {
 		banner(func(gtx C) D { return a.banner(gtx, icError, colBad, "Settings could not be saved. "+e) })
+	}
+	if e := a.getErr(); e != "" && st.page == pageHosting {
+		banner(func(gtx C) D { return a.banner(gtx, icError, colBad, e) })
 	}
 	if devErr != "" && (st.page == pageMic || st.page == pageSpeakers) {
 		banner(func(gtx C) D { return a.banner(gtx, icWarning, colWarn, devErr) })
@@ -529,6 +533,9 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 				apply(func(c *config.Settings) { c.PublicAddr = v })
 			}
 		}
+	}
+	if st.page == pageHosting {
+		a.syncRelaySettings(gtx, s, a.be.Relays())
 	}
 }
 

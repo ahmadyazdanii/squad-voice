@@ -176,6 +176,9 @@ type Settings struct {
 	// is closed. TrayHintShown records that the one-time balloon was shown.
 	KeepInTray    bool `json:"keepInTray"`
 	TrayHintShown bool `json:"trayHintShown"`
+	// RelayLeaveHintShown records that the one-time note "the room stays open
+	// for remembered friends" was shown when the owner left a relay room.
+	RelayLeaveHintShown bool `json:"relayLeaveHintShown"`
 
 	// AutoUpdate lets the app check GitHub for a new version by itself (every
 	// few hours). Nothing is ever installed without the user choosing it.

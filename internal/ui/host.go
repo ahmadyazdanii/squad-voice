@@ -98,24 +98,54 @@ func (a *App) memberList(gtx C, h *engine.HostView) D {
 		if btn.Clicked(gtx) {
 			a.report(a.be.RemoveMember(m.Key))
 		}
+		cj := a.rl.canJoin[m.Key]
+		if cj == nil {
+			cj = new(canJoinUI)
+			a.rl.canJoin[m.Key] = cj
+		}
+		if cj.b.Update(gtx) {
+			cj.changed = time.Now()
+			v := cj.b.Value
+			a.bg(func() error { return a.be.SetMemberCanJoinWithoutOwner(m.Key, v) })
+		} else if time.Since(cj.changed) > 2*time.Second {
+			cj.b.Value = m.CanJoinWithoutOwner // follows the engine once it has had time to answer
+		}
 		kids = append(kids, layout.Rigid(func(gtx C) D {
-			return layout.Inset{Bottom: 6}.Layout(gtx, func(gtx C) D {
-				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			return layout.Inset{Bottom: 12}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx C) D {
-						col := colDim
-						if m.Online {
-							col = colGood
-						}
-						return dot(gtx, 9, col)
-					}),
-					layout.Rigid(spx(10).Layout),
-					layout.Flexed(1, func(gtx C) D {
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(func(gtx C) D { return a.label(gtx, ltr(m.Name), 14, colText, bold, oneLine) }),
-							layout.Rigid(func(gtx C) D { return a.label(gtx, "Fingerprint "+m.Fingerprint, 11.5, colDim, oneLine) }),
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(func(gtx C) D {
+								col := colDim
+								if m.Online {
+									col = colGood
+								}
+								return dot(gtx, 9, col)
+							}),
+							layout.Rigid(spx(10).Layout),
+							layout.Flexed(1, func(gtx C) D {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx C) D { return a.label(gtx, ltr(m.Name), 14, colText, bold, oneLine) }),
+									layout.Rigid(func(gtx C) D { return a.label(gtx, "Fingerprint "+m.Fingerprint, 11.5, colDim, oneLine) }),
+								)
+							}),
+							layout.Rigid(func(gtx C) D { return a.button(gtx, btn, "Remove", btnGhost, 34) }),
 						)
 					}),
-					layout.Rigid(func(gtx C) D { return a.button(gtx, btn, "Remove", btnGhost, 34) }),
+					layout.Rigid(sp(4).Layout),
+					layout.Rigid(func(gtx C) D {
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(spx(19).Layout),
+							layout.Flexed(1, func(gtx C) D {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx C) D { return a.label(gtx, "Can join without me", 13, colText) }),
+									layout.Rigid(func(gtx C) D { return a.sub(gtx, "Counts only on a relay, while you are away.") }),
+								)
+							}),
+							layout.Rigid(spx(10).Layout),
+							layout.Rigid(func(gtx C) D { return a.toggle(gtx, &cj.b) }),
+						)
+					}),
 				)
 			})
 		}))
@@ -124,29 +154,11 @@ func (a *App) memberList(gtx C, h *engine.HostView) D {
 }
 
 func (a *App) networkView(gtx C, n server.NetworkStatus, s config.Settings) D {
-	var msg string
-	var col colorNRGBA
 	port := s.Port
 	if len(n.Listen) > 0 {
 		port = int(n.Listen[0].Port())
 	}
-	switch n.PortMap {
-	case server.PortMapMapped:
-		msg, col = "Your router opened UDP port "+strconvI(int(n.PortMapAddr.Port()))+" for this PC ("+string(n.PortMapMethod)+").", colGood
-		if n.PortMapWarn {
-			msg, col = "The router has not confirmed the open port lately. Trying again.", colWarn
-		}
-	case server.PortMapFailed:
-		msg, col = "Could not open a port: "+n.PortMapError+" Forward UDP port "+strconvI(port)+" to this PC on your router, host on a private relay, or use a VPN such as Tailscale.", colWarn
-	case server.PortMapSearching:
-		msg, col = "Asking your router to open UDP port "+strconvI(port)+"…", colSub
-	case server.PortMapLost:
-		msg, col = "The router forgot the open port. Looking for it again.", colWarn
-	case server.PortMapNotAsked:
-		msg, col = "SquadVoice has not asked your router to open a port. Friends outside your network need UDP port "+strconvI(port)+" forwarded.", colWarn
-	default:
-		msg, col = "Opening a port on the router is off. Friends outside your network need UDP port "+strconvI(port)+" forwarded.", colWarn
-	}
+	msg, col := portStatusLine(n, port, s)
 	pub := "unknown yet"
 	switch {
 	case n.PortMapAddr.IsValid():
@@ -163,6 +175,13 @@ func (a *App) networkView(gtx C, n server.NetworkStatus, s config.Settings) D {
 				layout.Rigid(spx(10).Layout),
 				layout.Flexed(1, func(gtx C) D { return a.label(gtx, msg, 13.5, colText) }),
 			)
+		}),
+		layout.Rigid(func(gtx C) D {
+			switch n.PortMap {
+			case server.PortMapMapped, server.PortMapSearching:
+				return D{}
+			}
+			return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D { return a.button(gtx, &a.rl.netSet, "Hosting settings", btnGhost, 34) })
 		}),
 		layout.Rigid(func(gtx C) D {
 			var warn string

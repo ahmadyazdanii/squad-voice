@@ -35,7 +35,10 @@ func roomStatus(snap engine.Snapshot) (string, colorNRGBA) {
 		return "Reconnecting…", colWarn
 	}
 	s := strconvI(len(snap.Users)) + " here"
-	if snap.Hosting {
+	switch {
+	case snap.Hosting && snap.Host != nil && snap.Host.Relay != nil && snap.Host.Relay.Label != "":
+		s += " · hosting on " + ltr(snap.Host.Relay.Label)
+	case snap.Hosting:
 		s += " · hosting"
 	}
 	return s, colSub

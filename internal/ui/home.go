@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"io"
 	"strings"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"gioui.org/io/clipboard"
 	"gioui.org/io/transfer"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget"
 
@@ -102,8 +104,16 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 	if h.settings.Clicked(gtx) {
 		a.openSettings()
 	}
+	where, whereLabel := hostChoice(s, a.be.Relays())
 	if h.host.Clicked(gtx) && !a.isBusy() {
-		a.run(a.be.Host, nil)
+		if where == "" {
+			a.rl.flow.page = flowChoose // the first time: ask where
+		} else {
+			a.startHost(where)
+		}
+	}
+	if a.rl.flow.change.Clicked(gtx) {
+		a.rl.flow.page = flowChoose
 	}
 	if h.joinBtn.Clicked(gtx) {
 		a.doJoin()
@@ -113,6 +123,7 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 	}
 	if h.dismiss.Clicked(gtx) {
 		a.be.DismissEnded()
+		a.rl.leftNote = ""
 	}
 
 	busy := a.isBusy()
@@ -158,8 +169,21 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 			})
 		},
 		func(gtx C) D {
-			return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D {
-				return a.sub(gtx, "Start a room and send invites to your friends.")
+			if where == "" {
+				return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D {
+					return a.sub(gtx, "Start a room and send invites to your friends.")
+				})
+			}
+			// The choice is remembered: Host starts it at once.
+			txt := "On this PC"
+			if where != config.HostOnPC {
+				txt = "On the relay " + ltr(whereLabel)
+			}
+			return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, func(gtx C) D { return a.label(gtx, txt, 12.5, colSub, oneLine) }),
+					layout.Rigid(func(gtx C) D { return a.button(gtx, &a.rl.flow.change, "Change", btnGhost, 34) }),
+				)
 			})
 		},
 		func(gtx C) D {
@@ -206,7 +230,22 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 							layout.Flexed(1, func(gtx C) D {
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-									layout.Rigid(func(gtx C) D { return a.label(gtx, ltr(r.Label), 14.5, colText, bold, oneLine) }),
+									layout.Rigid(func(gtx C) D {
+										name := func(gtx C) D { return a.label(gtx, ltr(r.Label), 14.5, colText, bold, oneLine) }
+										if !r.Relay {
+											return name(gtx)
+										}
+										// A small sign right behind the name: this room lives on a relay.
+										chip := func(gtx C) D {
+											return layout.Inset{Left: 6}.Layout(gtx, func(gtx C) D { return a.chip(gtx, "Relay", colAccent, mix(colPanel, colAccent, 0.18)) })
+										}
+										mg := gtx
+										mg.Constraints.Min = image.Point{} // measure its natural width
+										m := op.Record(gtx.Ops)
+										w := chip(mg).Size.X
+										m.Stop()
+										return textThen(gtx, name, chip, w)
+									}),
 									layout.Rigid(func(gtx C) D { return a.sub(gtx, "Last joined "+ago(r.LastJoined)) }),
 								)
 							}),
@@ -250,11 +289,20 @@ func (a *App) pollPaste(gtx C) {
 // notices are the messages shown at the top of the home screen.
 func (a *App) notices(snap engine.Snapshot) []notice {
 	var out []notice
+	note := a.rl.leftNote
 	if snap.EndText != "" {
-		out = append(out, notice{ic: icInfo, col: colWarn, msg: snap.EndText, dismiss: true})
+		msg := snap.EndText
+		if note != "" {
+			msg += " " + note // one dismissable notice, not two
+		}
+		out = append(out, notice{ic: icInfo, col: colWarn, msg: msg, dismiss: true})
+		note = ""
 	}
 	if e := a.getErr(); e != "" {
 		out = append(out, notice{ic: icError, col: colBad, msg: e})
+	}
+	if note != "" {
+		out = append(out, notice{ic: icInfo, col: colAccent, msg: note, dismiss: true})
 	}
 	if snap.AudioError != "" {
 		out = append(out, notice{ic: icWarning, col: colBad, msg: snap.AudioError})

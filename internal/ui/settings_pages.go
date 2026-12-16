@@ -39,7 +39,7 @@ func (a *App) pageItems(p settingsPage, d pageCtx) []pageItem {
 	case pageShortcuts:
 		return a.shortcutsPage(d.s, d.capturing)
 	case pageHosting:
-		return a.hostingPage(d.snap)
+		return a.hostingPage(d.snap, d.s)
 	case pageData:
 		return a.dataPage(d.snap)
 	}
@@ -254,10 +254,14 @@ func (a *App) shortcutsPage(s config.Settings, capturing int) []pageItem {
 
 // hostingPage is Hosting: the network settings and, while you host, the rules
 // of the room.
-func (a *App) hostingPage(snap engine.Snapshot) []pageItem {
+func (a *App) hostingPage(snap engine.Snapshot, s config.Settings) []pageItem {
 	st := &a.settings
+	relays := a.be.Relays()
 	network := a.groupNote("Network", "Port and address apply the next time you host a room.", nil,
 		setRow{keys: []string{"host.port"}, w: a.valueRow("UDP port", func(gtx C) D {
+			if s.RandomPort {
+				return a.label(gtx, strconvI(s.Port)+" (random)", 14, colSub, oneLine)
+			}
 			gtx.Constraints.Max.X = gtx.Dp(96)
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
 			return a.field(gtx, &st.port, "7788")
@@ -277,11 +281,13 @@ func (a *App) hostingPage(snap engine.Snapshot) []pageItem {
 			)
 		}},
 	)
-	items := []pageItem{network}
+	// The room rules come first while you host (the host panel's "Room
+	// settings" opens this page for them); the places to host are below.
+	tail := []pageItem{a.portGroup(snap, s), network, a.relaysGroup(relays), a.moveGroup(relays)}
 
 	h := snap.Host
 	if h == nil {
-		return append(items, a.group("Room rules", setRow{keys: nil, w: func(gtx C) D {
+		return append(tail, a.group("Room rules", setRow{keys: nil, w: func(gtx C) D {
 			return a.sub(gtx, "Room rules appear here while you host a room.")
 		}}))
 	}
@@ -306,11 +312,11 @@ func (a *App) hostingPage(snap engine.Snapshot) []pageItem {
 			lsel = i
 		}
 	}
-	return append(items, a.group("Room rules",
+	return append([]pageItem{a.group("Room rules",
 		setRow{keys: []string{"host.share"}, w: a.segRow("Who can share screen", "", pb[:], pl[:], psel)},
 		setRow{keys: []string{"host.music"}, w: a.segRow("Who can play music", "You can stop anyone's music from the music strip.", mb[:], pl[:], msel)},
 		setRow{keys: []string{"host.limit"}, w: a.segRow("Video upload limit (Mbit/s)", "The most your PC uploads for screen sharing. Auto follows your connection.", lb, ll, lsel)},
-	))
+	)}, tail...)
 }
 
 // dataPage is Data usage: the table of the session.

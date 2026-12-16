@@ -47,6 +47,10 @@ var settingsIndex = []settingEntry{
 	{"key.share", "Share screen shortcut", []string{"hotkey", "key", "keyboard", "screen share"}, pageShortcuts},
 	{"key.admin", "Run as administrator", []string{"admin", "elevated", "shortcut", "hotkey", "not working"}, pageShortcuts},
 
+	{"host.relays", "Private relays", []string{"relay", "server", "claim", "add a relay", "remove", "rename", "forget", "address", "code", "reset-owner"}, pageHosting},
+	{"host.move", "Move my room to a relay", []string{"relay", "announce", "friends", "members", "new place", "stop moving"}, pageHosting},
+	{"host.map", "Open a port on the router", []string{"upnp", "pcp", "nat-pmp", "port mapping", "router", "forward", "permission", "nat", "cgnat", "network"}, pageHosting},
+	{"host.random", "Use a random port", []string{"port", "random", "20000", "59999", "network", "firewall"}, pageHosting},
 	{"host.port", "UDP port", []string{"network", "firewall", "7788", "listen", "host"}, pageHosting},
 	{"host.addr", "Public address", []string{"ip", "port forward", "forwarded", "router", "nat", "network", "host"}, pageHosting},
 	{"host.share", "Who can share screen", []string{"policy", "room rules", "host", "permission", "everyone", "only me", "nobody"}, pageHosting},

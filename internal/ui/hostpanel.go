@@ -70,7 +70,7 @@ func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
 	if r.waiting.Clicked(gtx) {
 		r.hostOpen = false
 	}
-	if r.roomSet.Clicked(gtx) {
+	if r.roomSet.Clicked(gtx) || a.rl.netSet.Clicked(gtx) {
 		a.openSettingsAt(pageHosting)
 	}
 
@@ -121,7 +121,11 @@ func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
 		)
 	}))
 	items = append(items, a.section("Remembered devices", func(gtx C) D { return a.memberList(gtx, h) }))
-	items = append(items, a.section("Network", func(gtx C) D { return a.networkView(gtx, h.Network, s) }))
+	if h.Mode == engine.HostRelay {
+		items = append(items, a.section("Relay", func(gtx C) D { return a.relayCard(gtx, h.Relay) }))
+	} else {
+		items = append(items, a.section("Network", func(gtx C) D { return a.networkView(gtx, h.Network, s) }))
+	}
 	return items
 }
 
