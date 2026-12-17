@@ -116,7 +116,7 @@ Items to verify before a release:
 
 - **Metadata is visible to the forwarder, which is the host's own app.** It sees IP addresses, when someone talks, shares or plays music, packet sizes and timing, who is in the room. It cannot read content. Hiding this would need padding and cover traffic and is not planned.
 - **The host can read what any member can**: voice and music (they go to the whole room), and a share it watches. It can no longer read a share it does not watch, or anything from before it joined or after it left.
-- **Members can forge each other's media.** Room content uses shared symmetric sender keys (like SFrame): every member who can read a sender's packets could also make packets that look like that sender's, to the members who hold the key. The forwarder and outsiders cannot forge. Per-packet signatures (64 bytes a packet) are not planned.
+- **Members can forge each other's media.** Room content uses shared symmetric sender keys (like SFrame): every member who can read a sender's packets could also make packets that look like that sender's, to the members who hold the key. A receiver opens a packet with the key of the sender that the forwarder puts in the header, so an honest forwarder stops this: a member's forged packet is opened with that member's own key and fails. Forging therefore needs the forwarder's help: in local mode the host, who runs the forwarder and is a member; in relay mode the relay operator together with a member. The forwarder alone and outsiders cannot forge: they hold no key. Per-packet signatures (64 bytes a packet) are not planned.
 - **Trust in the host for identities.** Members trust the host's signed list for who is who. The safety code is how a host and a newcomer check each other once. A malicious host could add a member, but that member is then visible in the list to everyone.
 - **What a member already received stays readable to it** after it is removed or leaves. A watcher who leaves keeps the frames it got.
 - **A short overlap.** For up to 5 s the previous epoch's keys still open packets in flight; a removed member never gets a new key.
@@ -307,4 +307,4 @@ What stays accepted (the known limits, with their sections):
 - **Flooding a link** is not prevented (7.6).
 - **Metadata** is visible to the forwarder and to a relay operator (7.6, 11.3).
 - **A member cut off from the owner** can stay on an old list (2.15.7, 7.6).
-- **Members can forge each other's media** (7.6).
+- **Members can forge each other's media with the forwarder's help** (7.6).

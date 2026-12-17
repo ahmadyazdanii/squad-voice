@@ -170,7 +170,7 @@ Known limits:
 
 - **Metadata is visible.** The forwarder or relay operator can see who is in the room, who talks, shares or plays music, and when, with IP addresses, packet sizes and timing. Content stays hidden.
 - **Participants see the host's IP address** when you host on your PC, because it is included in the invite. A private relay does not expose it.
-- **Members can forge each other's media.** Room keys are shared between members, so a member could make packets that look like another member's.
+- **A member could forge another member's media, but only with the forwarder's help.** Room keys are shared between members, but each packet is opened with the key of the sender the forwarder names. So forging needs the forwarder: in a room on a PC that is the host; on a relay, the relay operator together with a member. Outsiders cannot forge.
 - **No independent external security review** has been made.
 - **Use headphones.** Echo cancellation is not included.
 

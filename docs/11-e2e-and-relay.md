@@ -181,7 +181,7 @@ NACK caches, retransmits, pacing, keyframe request throttling, rate limits, serv
 ## 11.11 Known limits
 
 - **Metadata:** the forwarder (and so the relay operator) sees IP addresses, timing and sizes, so who talks when, and when shares and music run. Hiding this needs padding and cover traffic, out of scope.
-- **Members can forge each other's media.** Room content uses shared symmetric sender keys (as SFrame and Discord's DAVE do). Every member who can read a sender's packets could also make packets that look like that sender's. Per-packet signatures would cost 64 bytes per voice packet; not planned. The forwarder and outsiders cannot forge.
+- **Members can forge each other's media.** Room content uses shared symmetric sender keys (as SFrame and Discord's DAVE do). Every member who can read a sender's packets could also make packets that look like that sender's; since a receiver picks the key by the sender the forwarder names, this needs the forwarder's help (the host in local mode, the relay operator with a member in relay mode). Per-packet signatures would cost 64 bytes per voice packet; not planned. The forwarder alone and outsiders cannot forge.
 - **Availability:** a relay or host can drop traffic; encryption cannot prevent that.
 - **Trust in the host for identities:** members trust the host's signed list for who is who (verified once by safety code). A malicious host could add a member, but that member is visible in the list to everyone.
 - **What a member already received** stays readable to that member after removal.
