@@ -106,6 +106,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item bin/SquadVoice.exe, LICENSE.md, NOTICE, THIRD_PARTY_LICENSES.txt -Destination dist
+          # The relay installer (a shell script) goes into SHA256SUMS.txt and the attestation too.
+          Copy-Item scripts/install-relay.sh -Destination dist/install-relay.sh
           $zip = "dist/SquadVoice-$($env:TAG)-windows-amd64.zip"
           Compress-Archive -DestinationPath $zip -Path bin/SquadVoice.exe, README.md, LICENSE.md, NOTICE, THIRD_PARTY_LICENSES.txt
 
@@ -291,6 +293,7 @@ jobs:
             "dist/SquadVoice.exe"
             "dist/SquadVoice-${TAG}-windows-amd64.zip"
             "dist/squadvoice-relay-linux-amd64"
+            "dist/install-relay.sh"
             "dist/SHA256SUMS.txt"
             "dist/THIRD_PARTY_LICENSES.txt"
             "dist/LICENSE.md"

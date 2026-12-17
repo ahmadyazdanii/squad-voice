@@ -143,17 +143,19 @@ The executable is not code-signed, so Windows SmartScreen may warn you on first 
 
 ## 🔒 Security
 
-- Noise `IKpsk2` handshake (`Noise_IKpsk2_25519_AESGCM_SHA256`) with mutual authentication and forward secrecy.
-- AES-256-GCM for all voice traffic.
-- Single-use, expiring invites.
-- The host approves each newcomer, and both sides compare a safety code.
+- **End-to-end encryption.** Voice, music, screen share and track data are sealed between members with AES-256-GCM. The host's forwarder, or a private relay, forwards sealed packets and holds no content key, so a relay cannot listen. The host, as a member, hears what every member hears, but cannot read a share it does not watch.
+- Each hop to the forwarder uses the Noise `IKpsk2` handshake (`Noise_IKpsk2_25519_AESGCM_SHA256`) with mutual authentication and forward secrecy.
+- Each device has its own identity key, and the host signs the member list.
+- Single-use, expiring invites. The host approves each newcomer, and both sides compare a safety code.
+- **Private relay (optional).** The room can live on a Linux server you run. Members do not see your home IP address, and remembered members can meet there while you are away.
 - No accounts and no telemetry. STUN servers are used only to learn your public IP address.
 
 Known limits:
 
-- **The host can access all audio and shared screens.** Encryption is hop-by-hop, not end-to-end, because the host relays the voice and any screen share.
-- **Participants see the host's IP address**, which is included in the invite.
-- **Metadata is visible.** Encryption hides content, not who talks and when.
+- **Metadata is visible.** The forwarder or relay operator can see who is in the room, who talks, shares or plays music, and when, with IP addresses, packet sizes and timing. Content stays hidden.
+- **Participants see the host's IP address** when you host on your PC, because it is included in the invite. A private relay does not expose it.
+- **Members can forge each other's media.** Room keys are shared between members, so a member could make packets that look like another member's.
+- **No independent external security review** has been made.
 - **Use headphones.** Echo cancellation is not included.
 
 For the full threat model and design, see [docs/07-security.md](docs/07-security.md).

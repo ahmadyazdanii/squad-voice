@@ -92,6 +92,57 @@ jobs:
           grep -q "initialised: yes" status.txt
           grep -q "owner: not set" status.txt
 
+      - name: Lint the relay installer
+        run: shellcheck scripts/install-relay.sh
+
+      - name: Build the relay for the installer test
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: go build -trimpath -ldflags "-X main.version=0.0.0-ci" -o ./relay-bin ./cmd/squadvoice-relay
+
+      - name: Test the installer (install, status, update, reset-owner, uninstall)
+        run: |
+          set -euo pipefail
+          # Fresh install with a local binary: no download, no firewall change.
+          sudo bash scripts/install-relay.sh --yes --binary ./relay-bin --public 203.0.113.5 --no-firewall | tee install.txt
+          systemctl is-active squadvoice-relay
+          grep -q 'SQR1-' install.txt
+          # A rerun on an installed relay without a terminal only shows the status.
+          sudo bash scripts/install-relay.sh --status | tee status.txt
+          grep -q 'initialised: yes' status.txt
+          # Update keeps the data.
+          sudo bash scripts/install-relay.sh --update --yes --binary ./relay-bin
+          systemctl is-active squadvoice-relay
+          sudo bash scripts/install-relay.sh --status | tee status.txt
+          grep -q 'initialised: yes' status.txt
+          # A new claim code.
+          sudo bash scripts/install-relay.sh --reset-owner --yes | tee reset.txt
+          grep -q 'SQR1-\|Claim code' reset.txt
+          # Uninstall keeps the data ...
+          sudo bash scripts/install-relay.sh --uninstall --yes
+          test ! -e /etc/systemd/system/squadvoice-relay.service
+          test ! -e /usr/local/bin/squadvoice-relay
+          sudo test -d /var/lib/squadvoice-relay
+          # ... and --purge removes it.
+          sudo bash scripts/install-relay.sh --uninstall --yes --purge
+          test ! -e /var/lib/squadvoice-relay
+
+      - name: Test the installer with Docker (install, status, uninstall)
+        # Runs after the systemd test has purged its data, so the two do not
+        # share a UDP port or a data directory. Uses the image built above.
+        run: |
+          set -euo pipefail
+          sudo bash scripts/install-relay.sh --method docker --image squadvoice-relay:ci --yes --public 203.0.113.5 --no-firewall | tee install-docker.txt
+          test "$(docker inspect -f '{{.State.Running}}' squadvoice-relay)" = true
+          grep -q 'SQR1-' install-docker.txt
+          sudo bash scripts/install-relay.sh --status | tee status-docker.txt
+          grep -q 'initialised: yes' status-docker.txt
+          sudo bash scripts/install-relay.sh --uninstall --yes --purge
+          if docker container inspect squadvoice-relay >/dev/null 2>&1; then echo "container still exists"; exit 1; fi
+          if docker volume inspect squadvoice-relay >/dev/null 2>&1; then echo "volume still exists"; exit 1; fi
+
   vuln:
     runs-on: windows-latest
     timeout-minutes: 15
