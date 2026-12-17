@@ -39,8 +39,9 @@ func benchOpen(b *testing.B, stream StreamType, class Class, size int) {
 	}
 }
 
-// Seal means encrypt and sign; Open means verify, decrypt and record.
+// Seal means encrypt and sign; Open means verify, decrypt and record. A voice
+// packet seals 100 bytes; a video fragment seals 11 inner bytes and 1064 of data.
 func BenchmarkSealVoice100(b *testing.B)  { benchSeal(b, StreamVoice, ClassRoom, 100) }
 func BenchmarkOpenVoice100(b *testing.B)  { benchOpen(b, StreamVoice, ClassRoom, 100) }
-func BenchmarkSealVideo1064(b *testing.B) { benchSeal(b, StreamShareVideo, ClassShare, 1064) }
-func BenchmarkOpenVideo1064(b *testing.B) { benchOpen(b, StreamShareVideo, ClassShare, 1064) }
+func BenchmarkSealVideo1075(b *testing.B) { benchSeal(b, StreamShareVideo, ClassShare, 1075) }
+func BenchmarkOpenVideo1075(b *testing.B) { benchOpen(b, StreamShareVideo, ClassShare, 1075) }
