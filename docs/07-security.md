@@ -4,11 +4,12 @@ This document describes the security design of SquadVoice (protocol version 2): 
 
 ## 7.1 Threat model
 
-Everything a member sends (voice, share video and sound, music and its track data, names) is **sealed end to end**. The "forwarder" is the part of the host's app that receives packets and passes them on; it holds no content key.
+Everything a member sends (voice, share video and sound, music and its track data, names) is **sealed end to end**. The "forwarder" is the server part of the host's app (local mode) or the private relay program (relay mode); it receives packets and passes them on, and it holds no content key.
 
 | Party | Can | Cannot |
 |-------|-----|--------|
-| **Host's forwarder** (the host's server part) | See IP addresses, timing, sizes, who is in the room, who talks, shares or plays music when. Drop, delay or reorder packets. Admit or refuse transport sessions. | Read any content, name, track data or room state. Add a member or swap a member's key (the signed list decides). Impersonate the host. Turn a changed header into other content: it only makes the packet fail. |
+| **Host's forwarder** (the host's server part, or the private relay in relay mode) | See IP addresses, timing, sizes, who is in the room, who talks, shares or plays music when. Drop, delay or reorder packets. Admit or refuse transport sessions. | Read any content, name, track data or room state. Add a member or swap a member's key (the signed list decides). Impersonate the host. Turn a changed header into other content: it only makes the packet fail. |
+| **Relay operator** (relay mode) | Everything the forwarder row lists, plus see connection times, member count and pseudonymous keys. Names only where the owner signed them into the registry or a guest pass (7.10). | Read any content, name, track data or room state. Become the owner (needs the owner's Ed25519 key). Forge a signed document. |
 | **Host (as a person)** | Everything a member can, plus admit and remove members, sign the member list. | Read a share it is not watching. Read anything sent before it joined, or after it left. |
 | **Member** | Read what is sent to the whole room (voice, music), and the shares it watches. | Read a share it does not watch. Read anything before it joined or after it was removed. |
 | **Removed member** | Keep what it already received. | Read anything sent after the removal, even if packets are still forwarded to it. |
@@ -196,7 +197,9 @@ The music player runs inside the same encrypted session as voice and share sound
 - **Copyright.** The music is whatever the player's app plays. SquadVoice does not store or record it; the host relays it and keeps only the last 2.5 s in memory for repairs. Players are responsible for what they play and for the terms of the service they play it from.
 
 
-## 7.9 Updates
+## 7.9 Updates and the private relay
+
+### Updates
 
 The design is in [10-updates.md](10-updates.md). The checklist:
 
@@ -221,7 +224,7 @@ Threat notes:
 | Someone with write access to the program folder on the PC | Can replace the program directly; the updater adds no new risk. |
 | Someone without your Windows account | Cannot read the resume file (DPAPI) and so cannot learn invites or rejoin a room with it. |
 
-## 7.9 Private relay (`squadvoice-relay`)
+### Private relay (`squadvoice-relay`)
 
 The relay is documented in [12-relay.md](12-relay.md); its threat model is 11.3. Hardening checklist:
 

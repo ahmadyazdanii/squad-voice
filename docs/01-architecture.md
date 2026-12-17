@@ -12,7 +12,7 @@ SquadVoice uses a star topology with the host as a relay (SFU):
 
 ## 1.2 Hosting user
 
-The hosting user's client connects to its own server over `127.0.0.1` UDP. There is no special network path. For its Noise session with the server the client authenticates with a fresh random X25519 keypair generated in-process for each run; the server knows this key as the "host key", registered in-process at startup, and it is never written to disk. The client's *end-to-end* identity is the device identity (X25519 and Ed25519 from `identity.bin`), the same one that invites and saved rooms pin: the host's member client is the room authority that signs the member list. The server part of the app is just a forwarder and holds no content key.
+In local mode the hosting user's client connects to its own server over `127.0.0.1` UDP. There is no special network path. In relay mode the forwarder is a private relay program (`squadvoice-relay`, see [12-relay.md](12-relay.md)) instead of the host's own app; the room lives on the relay, the owner is a member client with owner rights, and the room stays open while the owner is away (see [11-e2e-and-relay.md](11-e2e-and-relay.md)). For its Noise session with the server the client authenticates with a fresh random X25519 keypair generated in-process for each run; the server knows this key as the "host key", registered in-process at startup, and it is never written to disk. The client's *end-to-end* identity is the device identity (X25519 and Ed25519 from `identity.bin`), the same one that invites and saved rooms pin: the host's member client is the room authority that signs the member list. The server part of the app is just a forwarder and holds no content key.
 
 Kick, server-mute, room lock, and member management are direct in-process method calls on the server. They are not wire messages.
 
@@ -21,10 +21,10 @@ Kick, server-mute, room lock, and member management are direct in-process method
 | Package | Responsibility |
 |---------|----------------|
 | `cmd/squadvoice` | Main program |
-| `internal/proto` | Wire formats, Noise handshake, transport framing, replay window, safety code |
+| `internal/proto` | Wire formats, Noise handshake, transport framing, replay window, sealed-content framing |
 | `internal/invite` | Invite code encoding and decoding, invite IDs, invite lifecycle |
 | `internal/identity` | Long-term device identity (X25519 and Ed25519); DPAPI-protected storage in `identity.bin` |
-| `internal/e2e` | End-to-end crypto core: signed member list, registry and rules, pairwise Noise channels, sender and share keys, sealing, keyring |
+| `internal/e2e` | End-to-end crypto core: signed member list, registry and rules, pairwise Noise channels, sender and share keys, sealing, keyring, safety code |
 | `internal/roomstate` | The host's room ID and the counters of epochs and document versions (`room.json`) |
 | `internal/hostdocs` | The host's signed registry of remembered members and room rules |
 | `internal/members` | Remembered members (`members.json`) and approval state |
@@ -48,6 +48,17 @@ Kick, server-mute, room lock, and member management are direct in-process method
 | `internal/hotkey` | Global hotkeys |
 | `internal/config` | Settings persistence |
 | `internal/ui` | User interface |
+| `internal/tray` | Notification-area icon, menu, tooltip and balloon notifications |
+| `internal/update` | Checks GitHub for a new release, verifies it against an embedded Ed25519 key, swaps the executable |
+| `internal/resume` | Short-lived encrypted state that lets the app restart for an update without ending the call |
+| `internal/appaudio` | Sound of one application, or of the system except one application, through WASAPI process loopback (share sound) |
+| `internal/udpsock` | Opens UDP sockets with the options SquadVoice needs |
+| `internal/atomicfile` | Writes files so that a crash never leaves a torn file |
+| `internal/relay` | Program logic of `squadvoice-relay`: state directory, command line, run loop around the server's relay mode |
+| `internal/relaywire` | Relay address (SQR1), claim code and owner control messages shared by the relay and its owner; parsers treat input as hostile |
+| `internal/relayctl` | Owner's side of a private relay: control messages, claiming a relay, a small transport session |
+| `internal/relaystore` | The private relays the owner has claimed (`relays.json`); no secret is stored |
+| `cmd/squadvoice-relay` | Private relay server program, released for Linux only |
 
 Dependency rule: `internal/server` has no dependency on `internal/audio` or `internal/ui`.
 
@@ -59,7 +70,7 @@ Dependency rule: `internal/server` has no dependency on `internal/audio` or `int
 | Noise handshake | `github.com/flynn/noise` v1.1.0 |
 | Other cryptographic primitives | `golang.org/x/crypto` (current), Go standard library |
 | Identity protection | Windows DPAPI (`CryptProtectData`) |
-| WASAPI | `github.com/moutend/go-wca`, or direct COM vtable calls where the library falls short |
+| WASAPI | Direct COM vtable calls through `golang.org/x/sys/windows`. No third-party audio library (go-wca is not used) |
 | UI | `gioui.org` (native window, one process, redraws only on change) |
 | UPnP | `github.com/huin/goupnp` |
 
@@ -78,10 +89,10 @@ Measured on an i7-13620H:
 ## 1.6 Bandwidth
 
 - Voice stream: Opus CBR at the selected voice quality (Low 20 kbps, Medium 28 kbps by default, High 40 kbps), 50 packets/s.
-- Approximate network use per active stream while talking: 52 kbit/s (Low), 60 kbit/s (Medium), 72 kbit/s (High). Since protocol v2 every voice packet carries 23 more bytes (the end-to-end seal), which is 9.2 kbit/s more than the 43, 51 and 63 kbit/s of protocol v1.
+- Approximate network use per active stream while talking: 54 kbit/s (Low), 62 kbit/s (Medium), 74 kbit/s (High). Since protocol v2 every voice packet carries 27 more bytes (the 23-byte end-to-end seal and the 4-byte key epoch), which is 10.8 kbit/s more than the 43, 51 and 63 kbit/s of protocol v1.
 - Silent users send only pings.
-- Host upload = active speakers x (users - 1) x per-stream rate (60 kbit/s at Medium).
-- Example: 8 users, 2 speaking, Medium: 2 x 7 x 60 kbit/s = 0.84 Mbit/s.
+- Host upload = active speakers x (users - 1) x per-stream rate (62 kbit/s at Medium).
+- Example: 8 users, 2 speaking, Medium: 2 x 7 x 62 kbit/s = 0.87 Mbit/s.
 - Screen sharing video is separate from voice. The host uploads one copy of a share per viewer. See section 1.8 and [08-screen-share.md](08-screen-share.md) section 8.3.
 
 ## 1.7 Threading and buffers
@@ -124,7 +135,7 @@ VIEWER        internal/vstream  assembler (reorder, NACK, keyframe chain)
 - Video uses the existing encrypted session for the hop and is sealed end to end with the sharer's share key, which only the watchers hold. It has no separate ports or handshake.
 - Voice has its own path through the server and the client, and never waits for video.
 - Quality adapts to loss, round-trip time, and the host upload limit. Lost packets are repaired by NACK, and a keyframe is requested when a picture cannot be repaired.
-- No game or system audio is shared.
+- The sound of the shared window or app goes along only when the sharer turns on share sound (off by default, see 8.12); it is sealed with the same share key.
 
 The design, the wire messages, and the limits are in [08-screen-share.md](08-screen-share.md). The wire format is in [02-protocol.md](02-protocol.md) section 2.9.
 
@@ -142,7 +153,7 @@ internal/client  --- Noise, per hop --->  routes by a clear header  --- Noise, p
 - **Content**: voice, share video and sound, music, track data and names are sealed with AES-256-GCM. A room sender key (one per member and roster epoch) seals voice and music; the sharer's share key seals a share and goes only to its watchers. The clear routing header is the additional data of the seal.
 - **Who is in the room**: the host's member client signs the member list (names, device keys). Members accept lists only from the host key pinned by the invite or saved room, and open Noise channels to each other through the forwarder (`internal/client/pair.go`) to exchange keys.
 - **The host's two roles** are separate: the server part forwards, the member client (with the device identity) is the room authority. They talk over loopback like any other client.
-- **Persisted state of the host**: `room.json` (room ID, epoch and version counters), `members.json`, `registry.sig` and `rules.sig` (signed documents). Keys are never persisted.
+- **Persisted state of the host**: `room.json` (room ID, epoch and version counters), `members.json`, `registry.sig` and `rules.sig` (signed documents), `relays.json` (private relays the owner has claimed) and `portmap.json` (port mappings and the record of what was mapped). Keys are never persisted.
 
 ## 1.10 Latency
 

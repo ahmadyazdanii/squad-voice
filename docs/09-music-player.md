@@ -29,7 +29,7 @@ Any member can play the sound of one application on their PC (Spotify, a browser
 | `internal/appaudio` | Per-process capture and session list (shared with screen share sound) |
 | `internal/codec` | `MusicEncoder` and `MusicDecoder` (shared with screen share sound) |
 | `internal/jitter` | The same buffer as voice, tuned with `NewWith` |
-| `internal/proto` | `music.go`: messages and Caps bits |
+| `internal/proto` | `music.go, sealed.go`: messages, Caps bits and sealed framing |
 | `internal/server` | `music.go` (policy, stream, MusicInfo), `music_relay.go` (relay, repairs, track data) |
 | `internal/engine` | `music.go`: start and stop, listener state, mixing, host controls, `MusicView` |
 | `internal/ui` | `music.go` (header action, picker), `musicstrip.go` (the music strip above the voice bar) |
@@ -57,6 +57,8 @@ The player polls about once a second. When the title or artist changes it reads 
 ## 9.5 Messages and relay
 
 Details and byte layouts are in section 2.9.2. In short:
+
+Since protocol v2 the audio, the application name, the title, the artist and the cover are sealed with the player's room sender key. The server routes by the clear header, caches and repairs sealed packets, and never reads them. The listener checks and sanitizes the texts.
 
 - `MusicState` (player, every second while playing, three times on stop): active flag, stream epoch, quality, application name. The server creates the stream from it and expires it after 3 s without one.
 - `MusicInfo` (server to everyone): the player, epoch, quality and application name. On every change and every 2 s while music plays, and three times when it ends. A client treats 6 s without one as the end.

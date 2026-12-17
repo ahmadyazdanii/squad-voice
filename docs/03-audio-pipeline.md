@@ -11,7 +11,7 @@
 - Opus, VoIP application
 - **Opus CBR** at the selected voice quality: Low 20 kbps, Medium 28 kbps (default), High 40 kbps. Packets are 50, 70 or 100 bytes per 20 ms frame. CBR is used so packet sizes do not reveal speech patterns (RFC 6562).
 - Complexity 10.
-- In-band FEC is adaptive. It is off while no user reports packet loss. It turns on when another user reports at least 2% received loss, and then the bitrate is 24, 32 or 40 kbps for Low, Medium or High. It turns off again after 30 s below 1% loss.
+- In-band FEC is adaptive. It is off while no user reports packet loss. It turns on when our own uplink loss, or the loss reported for any other user, reaches 2%, and then the bitrate is 24, 32 or 40 kbps for Low, Medium or High. It turns off again after 30 s below 1% loss.
 - Loss hint: the reported received loss, clamped to 6-20%.
 - Packet sizes never follow speech. A size change only reveals network conditions.
 
@@ -25,6 +25,7 @@ WASAPI capture
   -> AGC (toggle)
   -> gate (voice activation or push-to-talk)
   -> Opus encoder
+  -> seal (AES-256-GCM, room sender key)
   -> network
 ```
 
@@ -71,6 +72,7 @@ When a talkspurt ends, the last encoded frame is sent with the last-frame flag s
 
 ```
 network
+  -> open (sender key)
   -> per-user jitter buffer
   -> Opus decoder
   -> user volume (0-200%)
