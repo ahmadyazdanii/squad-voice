@@ -60,8 +60,9 @@ Rejoin for clients:
 |------|-------|
 | Transport handshake | `Noise_IKpsk2_25519_AESGCM_SHA256`, prologue `squadvoice/2`, client = initiator, host = responder |
 | Pairwise channels | Noise `IK` (member to host) and `KK` (member to member), `25519_AESGCM_SHA256`, prologue `squadvoice/2 pair` + room ID; forward secret; explicit counters and a replay window |
-| Content | AES-256-GCM; subkey = HKDF-SHA256(sender key, `"squadvoice e2e v2 content"` + stream + epoch + key ID); nonce = stream + 64-bit counter; the routing header is the additional data; 23 bytes of overhead |
+| Content | AES-256-GCM; subkey = HKDF-SHA256(sender key, `"squadvoice e2e v2 content"` + stream + epoch + key ID); nonce = stream + 64-bit counter; the routing header is the additional data; 23 bytes of overhead, then the 64-byte signature (02-protocol.md 2.11.2; 87 bytes in all) |
 | Signatures | Ed25519: member list (`"squadvoice e2e v2 roster"`), registry, rules, identity binding |
+| Signatures on content | Ed25519, 64 bytes a packet, by the sender's device key, label `"squadvoice e2e v2 sig"`, over the stream type, the routing header and the packet fields and ciphertext. Verified with the key of the channel-proven member list, registry or guest pass entry, never a key from the packet |
 | Library | `github.com/flynn/noise` v1.1.0; `golang.org/x/crypto`; the Go standard library (`crypto/hkdf`, `crypto/aes`, `crypto/ed25519`) |
 | Properties | transport: mutual authentication, forward secrecy, encrypted client identity; content: confidentiality and integrity per sender key, replay protection, no cross-stream nonce reuse |
 
@@ -90,16 +91,17 @@ Items to verify before a release:
 - [ ] Invites are single-use by default and expire; expired and revoked invites are rejected
 - [ ] The UI copies the invite text and never displays it (it contains the host IP address)
 - [ ] Identity private key is stored only in DPAPI-protected form
-- [ ] The server sets the sender user ID; clients cannot impersonate each other
-- [ ] Voice rate limit (100 packets/s per user) and size limit (400-byte Opus, 423 sealed) are enforced
+- [ ] The server sets the sender user ID; clients cannot impersonate each other, because every sealed content packet is signed by the sender's device key
+- [ ] Voice rate limit (100 packets/s per user) and size limit (400-byte Opus, 487 sealed with the signature) are enforced
 - [ ] The forwarder holds no content key: `internal/server` imports no crypto of the end-to-end layer (a test checks it), and a tap of everything it sees opens no voice, music, share or track data
 - [ ] A non-watcher (the host included) cannot open a share; a former watcher cannot open frames after the key was replaced; a removed member cannot open what is sent after; a new member cannot open what was sent before
 - [ ] A forwarder that swaps sender IDs or alters a header only makes packets fail
+- [ ] Every sealed content packet is verified against the list or registry identity of the channel peer before the replay window moves; a packet that fails the signature never uses up a counter
 - [ ] Pairwise parsers (`internal/e2e`) and the sealed-content parsers (`internal/proto/sealed.go`) are strict and covered by fuzz tests
 - [ ] Every process start, epoch and share rotation makes new random keys; no key is written to disk
 - [ ] Video limits are enforced: 1500 packets/s per sharer, 300 retransmissions/s per viewer, one keyframe request per second per stream, and at most two sharers
 - [ ] Share sound limits are enforced: 100 packets/s per sharer (burst 50), 400 Opus bytes at most, nothing relayed from a non-sharer, a paused share, or another epoch; the new parsers are covered by the fuzz test
-- [ ] Video fragment, frame, and picture size bounds are enforced (1100-byte fragments, 1024 per frame, pictures from 16 x 16 to 1920 x 1088)
+- [ ] Video fragment, frame, and picture size bounds are enforced (1064-byte fragments, 1024 per frame, pictures from 16 x 16 to 1920 x 1088)
 - [ ] Opus is CBR at the selected quality (20, 28 or 40 kbps), so packet sizes do not reveal speech level (RFC 6562); packet sizes change only when adaptive FEC switches, which reveals network conditions only
 - [ ] Voice gate hang time uses random exponential overhang per RFC 6562
 - [ ] Names are sanitized as in 02-protocol.md 2.9.5, and appear only in the signed member list
@@ -116,7 +118,7 @@ Items to verify before a release:
 
 - **Metadata is visible to the forwarder, which is the host's own app.** It sees IP addresses, when someone talks, shares or plays music, packet sizes and timing, who is in the room. It cannot read content. Hiding this would need padding and cover traffic and is not planned.
 - **The host can read what any member can**: voice and music (they go to the whole room), and a share it watches. It can no longer read a share it does not watch, or anything from before it joined or after it left.
-- **Members can forge each other's media.** Room content uses shared symmetric sender keys (like SFrame): every member who can read a sender's packets could also make packets that look like that sender's, to the members who hold the key. A receiver opens a packet with the key of the sender that the forwarder puts in the header, so an honest forwarder stops this: a member's forged packet is opened with that member's own key and fails. Forging therefore needs the forwarder's help: in local mode the host, who runs the forwarder and is a member; in relay mode the relay operator together with a member. The forwarder alone and outsiders cannot forge: they hold no key. Per-packet signatures (64 bytes a packet) are not planned.
+- **Members cannot impersonate each other.** Each sealed content packet is signed by the sender's device key, and a receiver verifies it with the key of the member the pairwise channel proved. A member holding the room key can read a sender's packets, but cannot make packets that verify as that sender. What remains is the trust in the host for identities, below.
 - **Trust in the host for identities.** Members trust the host's signed list for who is who. The safety code is how a host and a newcomer check each other once. A malicious host could add a member, but that member is then visible in the list to everyone.
 - **What a member already received stays readable to it** after it is removed or leaves. A watcher who leaves keeps the frames it got.
 - **A short overlap.** For up to 5 s the previous epoch's keys still open packets in flight; a removed member never gets a new key.
@@ -157,7 +159,7 @@ Viewing is opt-in:
 
 Decoder and parser bounds:
 
-- A fragment is at most 1100 bytes, and a frame has at most 1024 fragments.
+- A fragment is at most 1064 bytes, and a frame has at most 1024 fragments.
 - The viewer holds at most 64 frames and 4 MiB of incomplete frames.
 - Video size guard: before an access unit reaches the decoder, every sequence parameter set in it is checked. A picture larger than 1920 x 1088 or smaller than 16 x 16 (coded size included), a subset SPS, and an SPS that does not parse are refused. The access unit is counted as rejected, and the decoder is not rebuilt for it. An access unit is at most 4 MiB.
 - The forwarder never parses H.264 (it cannot: the content is sealed). It checks only the clear headers and the bounds.
@@ -307,4 +309,3 @@ What stays accepted (the known limits, with their sections):
 - **Flooding a link** is not prevented (7.6).
 - **Metadata** is visible to the forwarder and to a relay operator (7.6, 11.3).
 - **A member cut off from the owner** can stay on an old list (2.15.7, 7.6).
-- **Members can forge each other's media with the forwarder's help** (7.6).

@@ -25,7 +25,7 @@ WASAPI capture
   -> AGC (toggle)
   -> gate (voice activation or push-to-talk)
   -> Opus encoder
-  -> seal (AES-256-GCM, room sender key)
+  -> seal and sign (AES-256-GCM with the room sender key, Ed25519 with the device key)
   -> network
 ```
 
@@ -72,7 +72,7 @@ When a talkspurt ends, the last encoded frame is sent with the last-frame flag s
 
 ```
 network
-  -> open (sender key)
+  -> verify and open (sender's device key, then the room sender key)
   -> per-user jitter buffer
   -> Opus decoder
   -> user volume (0-200%)

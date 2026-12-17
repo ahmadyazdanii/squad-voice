@@ -159,7 +159,7 @@ The executable is not code-signed, so Windows SmartScreen may warn you on first 
 
 ## 🔒 Security
 
-- **End-to-end encryption.** Voice, music, screen share and track data are sealed between members with AES-256-GCM. The host's forwarder, or a private relay, forwards sealed packets and holds no content key, so a relay cannot listen. The host, as a member, hears what every member hears, but cannot read a share it does not watch.
+- **End-to-end encryption.** Voice, music, screen share and track data are sealed between members with AES-256-GCM, and every packet is signed by the device that sent it, so no member can speak, share or play music as someone else. The host's forwarder, or a private relay, forwards sealed packets and holds no content key, so a relay cannot listen. The host, as a member, hears what every member hears, but cannot read a share it does not watch.
 - Each hop to the forwarder uses the Noise `IKpsk2` handshake (`Noise_IKpsk2_25519_AESGCM_SHA256`) with mutual authentication and forward secrecy.
 - Each device has its own identity key, and the host signs the member list.
 - Single-use, expiring invites. The host approves each newcomer, and both sides compare a safety code.
@@ -170,7 +170,6 @@ Known limits:
 
 - **Metadata is visible.** The forwarder or relay operator can see who is in the room, who talks, shares or plays music, and when, with IP addresses, packet sizes and timing. Content stays hidden.
 - **Participants see the host's IP address** when you host on your PC, because it is included in the invite. A private relay does not expose it.
-- **A member could forge another member's media, but only with the forwarder's help.** Room keys are shared between members, but each packet is opened with the key of the sender the forwarder names. So forging needs the forwarder: in a room on a PC that is the host; on a relay, the relay operator together with a member. Outsiders cannot forge.
 - **No independent external security review** has been made.
 - **Use headphones.** Echo cancellation is not included.
 

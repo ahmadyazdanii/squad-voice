@@ -29,8 +29,8 @@ Non-goals: co-hosts (moderators other than the owner; not planned); more than on
 | Party | Can | Cannot |
 |---|---|---|
 | **Relay operator / compromised relay** | See members' IP addresses, connection times, member count, pseudonymous member keys, packet sizes and timing (so who is talking when, and when a share or music runs). Drop, delay or reorder packets (availability). | Read or alter any content, names, track data or room state. Add a member, swap a member's key, or impersonate the host. Read anything without being a member. |
-| **Host (room authority)** | Everything a member can, plus admit and remove members. In local mode also what a relay sees. | Read a share it is not watching. Read anything after leaving. Forge a member's media to other members' clients beyond what any member can (see 11.11). |
-| **Member** | Read what is sent to the whole room, and shares it watches. | Read a share it does not watch. Read anything before joining or after removal. |
+| **Host (room authority)** | Everything a member can, plus admit and remove members. In local mode also what a relay sees. | Read a share it is not watching. Read anything after leaving. Forge a member's media: every packet is signed by its sender's device key (11.9). |
+| **Member** | Read what is sent to the whole room, and shares it watches. | Read a share it does not watch. Read anything before joining or after removal. Make packets that verify as another member's (11.9). |
 | **Removed (kicked) member** | Keep what it already received. | Read anything sent after removal, even with the relay's help. |
 | **Stranger with the relay's IP address** | Send packets to it. | Get any reply, any session or any CPU-heavy work. |
 | **Remembered member while the owner is away** | Join the relay room, talk, share and play music as the room rules allow. | Admit anyone, use invites, kick, mute others for everyone, change rules or the registry. |
@@ -65,10 +65,10 @@ All primitives are already in use or in the Go standard library: X25519 and Nois
 | Key | Owner | Lifetime | Purpose |
 |---|---|---|---|
 | **Device X25519 key** (exists) | each device | long-term, DPAPI | Noise static key for transport and pairwise channels |
-| **Device Ed25519 key** (new) | each device | long-term, DPAPI, same file | Signs the device's own announcements; the host's one signs the member list. The host key is pinned by invites and saved rooms |
+| **Device Ed25519 key** (new) | each device | long-term, DPAPI, same file | Signs the device's own announcements and every content packet it sends (11.9); the host's one signs the member list. The host key is pinned by invites and saved rooms |
 | **Relay X25519 key** | relay | long-term, file mode 0600 | Noise static key of the relay; in the relay address |
 | **Pairwise channel** | each pair of members | per room session | Noise between device X25519 keys: `IK` from a joining member to the host (the member knows the host key from the invite; the host learns the member's), `KK` between other members (both keys known from the signed member list). Carries the join request, the member list, sender keys and other private control messages. Forward secret. Relayed by the forwarder as opaque messages |
-| **Room sender key** | each member | one epoch | Seals what this member sends to the whole room: voice, music, track data, its own state |
+| **Room sender key** | each member | one epoch | Seals what this member sends to the whole room: voice, music, track data, its own state. The packets are signed with the device Ed25519 key |
 | **Share key** | each sharer | one share epoch | Seals one screen share (video and share sound). Given only to its current watchers |
 
 The host's member client now uses the **device** keys (not a fresh random key per run, as in v1), because invites and saved rooms pin the host's Ed25519 key. The forwarder in local mode keeps its own transport key.
@@ -154,11 +154,12 @@ v1 apps cannot read `SQ2` codes and say the code is invalid. A v2 host or relay 
 
 ### Room content (voice, music, track data, member state)
 
-- Sealed with the sender's room sender key for the current epoch.
+- Sealed with the sender's room sender key for the current epoch, and signed with the sender's device Ed25519 key.
+- Signature: 64 bytes, Ed25519 over the label `"squadvoice e2e v2 sig"`, the stream type, the routing header and the key ID, counter and ciphertext (exact layout in 2.11.2). The receiver takes the verification key from the member list entry (hosted mode) or the registry entry or guest pass (away mode) whose X25519 key the pairwise channel proved, never from the packet. It checks the packet in this order: key lookup, replay window (read only), AES-GCM open, signature; only a packet that passes all of them moves the replay window. A packet from someone who holds the room key but is not the sender fails the signature.
 - Per-packet key and nonce: `key = HKDF(sender key, "squadvoice e2e v2 content" || stream || epoch || key ID)`, `nonce = stream type || 64-bit packet counter` (the counter never repeats for one key; a new epoch gives a new key).
 - **AAD = the routing header**, so the forwarder cannot change it without the receiver noticing.
 - Routing header (in the clear to the forwarder only; the transport layer hides it from the network): message type, sender user ID (set by the forwarder, checked against the key the receiver uses), epoch, key ID, stream epoch, sequence number, and the few flags the forwarder needs (end of talkspurt, retransmit, keyframe request routing).
-- Overhead per packet: **23 bytes** of seal (key ID 1, counter 6, 16-byte tag), plus the 4-byte epoch in the clear header. For voice at 50 packets/s this is about 9 kbit/s (about 11 kbit/s with the epoch), roughly 15 to 20% more than v1. Negligible for video.
+- Overhead per packet: **23 bytes** of seal (key ID 1, counter 6, 16-byte tag), a **64-byte signature**, plus the 4-byte epoch in the clear header: 91 bytes more than v1. For voice at 50 packets/s the seal and signature add about 35 kbit/s, and the whole stream is about 36 kbit/s more than v1. On the wire a talking stream takes about 79 kbit/s at Low, 87 at Medium and 99 at High (v1: 43, 51 and 63), of which the signature is 25.6 kbit/s. Negligible for video.
 
 ### Screen shares
 
@@ -181,7 +182,7 @@ NACK caches, retransmits, pacing, keyframe request throttling, rate limits, serv
 ## 11.11 Known limits
 
 - **Metadata:** the forwarder (and so the relay operator) sees IP addresses, timing and sizes, so who talks when, and when shares and music run. Hiding this needs padding and cover traffic, out of scope.
-- **Members can forge each other's media.** Room content uses shared symmetric sender keys (as SFrame and Discord's DAVE do). Every member who can read a sender's packets could also make packets that look like that sender's; since a receiver picks the key by the sender the forwarder names, this needs the forwarder's help (the host in local mode, the relay operator with a member in relay mode). Per-packet signatures would cost 64 bytes per voice packet; not planned. The forwarder alone and outsiders cannot forge.
+- **Members cannot impersonate each other.** Room content uses shared symmetric sender keys, so every member who holds a sender's key can read that sender's packets. Each packet is also signed by the sender's device key (11.9), so no member can make packets that verify as another member. The forwarder and outsiders hold no key and cannot make such packets either. The signature costs 64 bytes per packet. What remains is the trust in the host for identities, below.
 - **Availability:** a relay or host can drop traffic; encryption cannot prevent that.
 - **Trust in the host for identities:** members trust the host's signed list for who is who (verified once by safety code). A malicious host could add a member, but that member is visible in the list to everyone.
 - **What a member already received** stays readable to that member after removal.
