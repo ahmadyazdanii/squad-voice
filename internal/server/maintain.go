@@ -32,6 +32,7 @@ func (s *Server) maintain() {
 	defer t.Stop()
 	var lastStatus, lastLink time.Time
 	var rs rosterState
+	lastTick, skipped := time.Now(), false
 	for {
 		forced := false
 		select {
@@ -42,7 +43,17 @@ func (s *Server) maintain() {
 			forced = true
 		}
 		now := time.Now()
-		s.expire(now)
+		// A tick much later than Tick means this process did not run: the
+		// sessions' packets may be waiting unread in the sockets, so their
+		// silence is ours. That round expires nothing; the next one does (never
+		// two rounds in a row, so a server that is always late still expires).
+		if !skipped && now.Sub(lastTick) > 3*s.tm.Tick+100*time.Millisecond {
+			skipped = true
+		} else {
+			skipped = false
+			s.expire(now)
+		}
+		lastTick = now
 		if s.rel != nil {
 			s.relayTick(now)
 		}

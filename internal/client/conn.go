@@ -889,6 +889,7 @@ wait:
 
 	ping := time.NewTicker(tm.PingInterval)
 	defer ping.Stop()
+	lastTick, skipped := time.Now(), false
 	for {
 		select {
 		case e := <-l.ended:
@@ -897,9 +898,12 @@ wait:
 			}
 			return resEnded, e.reason, true
 		case <-ping.C:
-			if time.Now().UnixNano()-l.lastRecv.Load() > int64(tm.SilenceTimeout) {
+			now := time.Now()
+			lost, stalled := silent(now, lastTick, l.lastRecv.Load(), tm, skipped)
+			if lost {
 				return resLost, 0, true
 			}
+			lastTick, skipped = now, stalled
 			l.sendPing()
 		case <-s.pingNow:
 			l.sendPing()
@@ -936,4 +940,18 @@ func (l *link) sendMusic(pl []byte) error {
 		l.s.cfg.Meter.MusicSent(ep.addr.Addr(), len(dg))
 	}
 	return err
+}
+
+// silent reports whether the link has heard nothing for the silence timeout.
+// A tick that comes much later than the ping interval means this process did
+// not run (a game or the system held every core): the answers to its pings may
+// be waiting in the socket, unread, so that round does not count (stalled) and
+// the next one, an interval later, decides. Never two rounds in a row
+// (skipped), so a process that is always late still notices a dead link.
+// Without this a stall of a few seconds drops a link that is fine.
+func silent(now, lastTick time.Time, lastRecv int64, tm Timings, skipped bool) (lost, stalled bool) {
+	if !skipped && now.Sub(lastTick) > 3*tm.PingInterval {
+		return false, true
+	}
+	return now.UnixNano()-lastRecv > int64(tm.SilenceTimeout), false
 }

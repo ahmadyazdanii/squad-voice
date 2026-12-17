@@ -35,6 +35,9 @@ type Options struct {
 	Tap func(toServer bool, uid uint8, payload []byte)
 	// ReconnectWindow is the guest window (default 1.5 s).
 	ReconnectWindow time.Duration
+	// SilenceTimeout is how long the relay waits for a quiet session before it
+	// drops it (default 1.5 s, the Timings value).
+	SilenceTimeout time.Duration
 	// Listen is the address to bind (default 127.0.0.1:0).
 	Listen string
 }
@@ -86,6 +89,9 @@ func (r *Relay) start() {
 		listen = "127.0.0.1:0"
 	}
 	tm := Timings(r.Opts.ReconnectWindow)
+	if r.Opts.SilenceTimeout > 0 {
+		tm.SilenceTimeout = r.Opts.SilenceTimeout
+	}
 	run, err := relay.Start(relay.RunOptions{Dir: r.Dir, Listen: listen, MaxMembers: r.Opts.MaxMembers, MaxMbps: r.Opts.MaxMbps,
 		Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Timings: tm, Watch: 50 * time.Millisecond, StatusEvery: 100 * time.Millisecond, Tap: r.Opts.Tap})
 	if err != nil {

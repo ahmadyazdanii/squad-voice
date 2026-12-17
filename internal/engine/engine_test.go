@@ -15,6 +15,7 @@ import (
 	"squadvoice/internal/codec"
 	"squadvoice/internal/config"
 	"squadvoice/internal/jitter"
+	"squadvoice/internal/relay/relaytest"
 	"squadvoice/internal/server"
 )
 
@@ -258,6 +259,27 @@ func newNodeWith(t *testing.T, name string, tweak func(*config.Settings), realAu
 // newNodeAt builds a node whose data directory is dir. With persist the
 // settings are read from and saved to dir, so a second node on the same dir
 // behaves like an app restart.
+// The silence timeouts of the test nodes, their servers and harness relays.
+// They are short so that a lost peer shows quickly, but longer than a busy CI
+// runner can leave the whole test process without a CPU: at 600 ms (client)
+// and 1.5 s (server, relay) a stall made a client drop a live link and
+// reconnect, and a relay call in that moment failed with "the relay does not
+// answer" (seen on main's run of 7acaa6e; stalls of 0.6 to 4.5 s measured
+// locally under load).
+const (
+	testClientSilence = 2 * time.Second
+	testServerSilence = 4 * time.Second
+)
+
+// newRelay starts a harness relay with the silence timeout of the test servers.
+func newRelay(t *testing.T, o relaytest.Options) *relaytest.Relay {
+	t.Helper()
+	if o.SilenceTimeout == 0 {
+		o.SilenceTimeout = testServerSilence
+	}
+	return relaytest.New(t, o)
+}
+
 func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.Settings), realAudio bool, optFns ...func(*Options)) *node {
 	t.Helper()
 	n := &node{t: t, fac: &fakeFactory{}}
@@ -282,9 +304,9 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 		KeyState: func(vk uint8) bool { return vk == 5 && n.ptt.Load() },
 		ClientTimings: client.Timings{
 			HandshakeTimeout: 450 * time.Millisecond, HandshakeRetransmit: 50 * time.Millisecond,
-			PingInterval: 100 * time.Millisecond, SilenceTimeout: 600 * time.Millisecond,
+			PingInterval: 100 * time.Millisecond, SilenceTimeout: testClientSilence,
 			BackoffStart: 30 * time.Millisecond, BackoffMax: 150 * time.Millisecond,
-			ReconnectGiveUp: 2 * time.Second,
+			ReconnectGiveUp: 6 * time.Second,
 		},
 		ClientBind4: "127.0.0.1:0",
 		ServerHook: func(c *server.Config) {
@@ -298,7 +320,7 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 			c.Candidates = []netip.AddrPort{addr}
 			c.NAT = server.NATConfig{DisableSTUN: true}
 			c.Timings = server.Timings{
-				UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: 1500 * time.Millisecond,
+				UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: testServerSilence,
 				WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,
 				StatusInterval: 100 * time.Millisecond, Tick: 20 * time.Millisecond,
 				LinkStatsInterval: 100 * time.Millisecond,

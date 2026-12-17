@@ -72,7 +72,7 @@ func joinRelay(t *testing.T, host, g *node, remember bool) {
 }
 
 func TestRelayClaimHostInviteTalk(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	host := newNode(t, "Alice", nil)
 	bob := newNode(t, "Bob", nil)
 	claimAndHost(t, r, host)
@@ -123,7 +123,7 @@ func hears(t *testing.T, listener, speaker *node, what string) {
 }
 
 func TestRelayOwnerLeavesAndTheRoomGoesOn(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice, bob, carol, dave := awayRoom(t, r)
 	alice.e.Leave()
 	for _, n := range []*node{bob, carol, dave} {
@@ -206,7 +206,7 @@ func gapAround(t *testing.T, listener, speaker *node, settle time.Duration, tran
 }
 
 func TestRelayTransitionsHaveNoAudibleGap(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice, bob, carol, dave := awayRoom(t, r)
 	kw := watchKeys(t, alice, bob, carol, dave)
 	rel := alice.e.Relays()[0].ID
@@ -352,7 +352,7 @@ func (w *keyWatcher) Check() int {
 func (n *node) cfgName() string { return n.cfg.Get().Name }
 
 func TestRelayJoinWhileTheOwnerIsAway(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice := newNode(t, "Alice", nil)
 	bob := newNode(t, "Bob", nil)
 	carol := newNode(t, "Carol", nil)
@@ -459,7 +459,7 @@ func rejoinRoom(t *testing.T, n *node, id string) {
 
 func TestRelayKickOfARememberedMemberSurvivesARelayRestart(t *testing.T) {
 	listen := relaytest.FreeAddr(t)
-	r := relaytest.New(t, relaytest.Options{Listen: listen})
+	r := newRelay(t, relaytest.Options{Listen: listen})
 	alice, bob, carol, _ := awayRoom(t, r)
 	bobUID := alice.uid("Bob")
 	bobKey := bob.e.identKey()
@@ -518,7 +518,7 @@ func (n *node) rejoined(old uint64, oldCap *fakeCap, extra func(Snapshot) bool) 
 
 func TestRelayRestartEveryoneComesBack(t *testing.T) {
 	listen := relaytest.FreeAddr(t)
-	r := relaytest.New(t, relaytest.Options{Listen: listen})
+	r := newRelay(t, relaytest.Options{Listen: listen})
 	alice, bob, carol, dave := awayRoom(t, r)
 	kw := watchKeys(t, alice, bob, carol, dave)
 	hears(t, bob, alice, "Bob hears Alice")
@@ -546,7 +546,7 @@ func TestRelayRestartEveryoneComesBack(t *testing.T) {
 }
 
 func TestRelayGuestCannotComeBackAfterLeavingButSurvivesADrop(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice, bob, _, dave := awayRoom(t, r)
 	// a lost connection: back within the reconnect window
 	dave.e.cur.Load().CloseWithoutBye()
@@ -569,7 +569,7 @@ func TestRelayGuestCannotComeBackAfterLeavingButSurvivesADrop(t *testing.T) {
 }
 
 func TestRelayOwnerUpdateRestartKeepsTheRoomAndTheCall(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	dir := filepath.Join(t.TempDir(), "host")
 	alice := newNodeAt(t, "Alice", dir, true, nil, false)
 	bob := newNode(t, "Bob", nil)
@@ -619,7 +619,7 @@ func TestRelayOwnerUpdateRestartKeepsTheRoomAndTheCall(t *testing.T) {
 }
 
 func TestRelayMemberUpdateRestartRejoins(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice := newNode(t, "Alice", nil)
 	dir := filepath.Join(t.TempDir(), "bob")
 	bob := newNodeAt(t, "Bob", dir, true, nil, false)
@@ -670,7 +670,7 @@ func fullNode(t *testing.T, name string, snd *synthMusic, smtc *fakeSMTC) *node 
 // people can start watching while the owner is away.
 func TestRelayShareAndMusicSurviveTheOwnerLeavingAndReturning(t *testing.T) {
 	requireVideo(t)
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	snd := &synthMusic{}
 	smtc := &fakeSMTC{t: media.Track{AppID: "Spotify.exe", Title: "Blue Monday", Artist: "New Order", Playing: true}}
 	alice := fullNode(t, "Alice", &synthMusic{}, &fakeSMTC{})
@@ -749,7 +749,7 @@ func TestRelayShareAndMusicSurviveTheOwnerLeavingAndReturning(t *testing.T) {
 // are connected get the signed move, save it, and join the relay without a new
 // invite and without a new approval.
 func TestRelayMoveOfALocalRoom(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice := newNode(t, "Alice", nil)
 	bob := newNode(t, "Bob", nil)
 	carol := newNode(t, "Carol", nil)
@@ -849,7 +849,7 @@ func TestRelayRemovedMemberCannotOpenAnythingAfterTheRekey(t *testing.T) {
 			mu.Unlock()
 		}
 	}
-	r := relaytest.New(t, relaytest.Options{Tap: tap})
+	r := newRelay(t, relaytest.Options{Tap: tap})
 	alice, bob, carol, dave := awayRoom(t, r)
 	carolUID.Store(int32(alice.uid("Carol")))
 	settle(t, alice, bob, carol, dave) // no key changes while Bob's copy is taken
@@ -896,7 +896,7 @@ func TestRelayRemovedMemberCannotOpenAnythingAfterTheRekey(t *testing.T) {
 // A member that was offline when the owner added somebody gets the newer member
 // list from another member, with no owner, and saves it with the room.
 func TestRelayLateMemberGetsTheNewerDocumentsFromAnotherMember(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice := newNode(t, "Alice", nil)
 	bob := newNode(t, "Bob", nil)
 	carol := newNode(t, "Carol", nil)
@@ -937,7 +937,7 @@ func TestRelayLateMemberGetsTheNewerDocumentsFromAnotherMember(t *testing.T) {
 }
 
 func TestRelayClaimErrorsAndSavedRelays(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	dir := filepath.Join(t.TempDir(), "alice")
 	alice := newNodeAt(t, "Alice", dir, true, nil, false)
 	if _, err := alice.e.ClaimRelay("not an address", "AAAA-AAAA-AAAA-AAAA", ""); err != ErrBadRelayAddress {
@@ -1000,7 +1000,7 @@ func TestRelayClaimErrorsAndSavedRelays(t *testing.T) {
 }
 
 func TestRelayHostControls(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice := newNode(t, "Alice", nil)
 	bob := newNode(t, "Bob", nil)
 	carol := newNode(t, "Carol", nil)
@@ -1095,7 +1095,7 @@ func TestRelayHostControls(t *testing.T) {
 // registry it signs lists it (pushed before the kick), the relay refuses it, a
 // restart of the app keeps it, and the same person can be allowed again.
 func TestRelayEndsTheGuestPassOnKickAndOnLeave(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice, bob, _, dave := awayRoom(t, r)
 	_ = bob
 	daveKey := dave.e.identKey()
@@ -1151,7 +1151,7 @@ func TestRelayEndsTheGuestPassOnKickAndOnLeave(t *testing.T) {
 // passes that live are kept), and if the app has lost track of it anyway,
 // kicking it still ends the pass the guest shows the session.
 func TestRelayKickAfterARestartEndsThePassTheGuestShows(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice, _, _, dave := awayRoom(t, r)
 	alice.e.rh.mu.Lock()
 	gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[dave.e.identKey()].pass, alice.e.rh.room, alice.e.rh.id.Ed25519)
@@ -1203,7 +1203,7 @@ func TestRelayPassOfAnEarlierRunEndsWhenItsGuestIsGone(t *testing.T) {
 	guestGoneAfter.Store(int64(1500 * time.Millisecond))
 	t.Cleanup(func() { guestGoneAfter.Store(old) })
 
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice, bob, _, dave := awayRoom(t, r)
 	alice.e.rh.mu.Lock()
 	gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[dave.e.identKey()].pass, alice.e.rh.room, alice.e.rh.id.Ed25519)
@@ -1237,7 +1237,7 @@ func TestRelayPassOfAnEarlierRunEndsWhenItsGuestIsGone(t *testing.T) {
 // holds: the registry that removes it is pushed, then the one that ends the pass,
 // and the person is out. Without it the pass would let it back in.
 func TestRelayRemovingAPersonEndsItsGuestPassToo(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice, _, _, dave := awayRoom(t, r)
 	daveKey := dave.e.identKey()
 	alice.e.rh.mu.Lock()
@@ -1265,7 +1265,7 @@ func TestRelayRemovingAPersonEndsItsGuestPassToo(t *testing.T) {
 // A person that held a pass and is now remembered loses the pass: it is the
 // registry that admits it from then on.
 func TestRelayRememberingAPersonEndsItsOldGuestPass(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice, bob, _, _ := awayRoom(t, r)
 	bobKey := bob.e.identKey()
 	m, ok := alice.e.rh.mem.Get(bobKey)
@@ -1306,7 +1306,7 @@ func TestRelayRememberingAPersonEndsItsOldGuestPass(t *testing.T) {
 // relay (the room moved): once each, with no duplicates, and the new relay is
 // not made to hold a pass it never admitted.
 func TestRelayGuestPassesComeBackOnceAfterARestartAndOnAnotherRelay(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	dir := filepath.Join(t.TempDir(), "host")
 	alice := newNodeAt(t, "Alice", dir, true, nil, false)
 	bob := newNode(t, "Bob", nil)
@@ -1351,7 +1351,7 @@ func TestRelayGuestPassesComeBackOnceAfterARestartAndOnAnotherRelay(t *testing.T
 	// the room moves to another relay: the pass is known there too, and it is not
 	// ended just because the other relay never saw the guest (that is the usual
 	// rule, three minutes of absence)
-	r2 := relaytest.New(t, relaytest.Options{})
+	r2 := newRelay(t, relaytest.Options{})
 	v2, err := alice2.e.ClaimRelay(relayAddr(t, r2), r2.ClaimCode, "Second relay")
 	if err != nil {
 		t.Fatal(err)
@@ -1390,7 +1390,7 @@ func dirState(t *testing.T, dir string) string {
 // folder cannot be removed ("directory is not empty") or, in the app, the file is
 // written while the next run starts.
 func TestRelayCloseWaitsForAGuestPassEnding(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	r := newRelay(t, relaytest.Options{})
 	alice := newNode(t, "Alice", nil)
 	dave := newNode(t, "Dave", nil)
 	claimAndHost(t, r, alice)
