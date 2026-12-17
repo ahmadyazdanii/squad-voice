@@ -71,7 +71,8 @@ type hostOpts struct {
 	memPath string
 	listen  string
 	meter   *udpsock.Meter
-	tm      func(*Timings) // adjusts the server's test timings
+	tm      func(*Timings)        // adjusts the server's test timings
+	cliTm   func(*client.Timings) // adjusts the timings of the host's own client
 	tap     func(toServer bool, uid uint8, p []byte)
 }
 
@@ -137,8 +138,12 @@ func newHost(t testing.TB, o hostOpts) *host {
 	h.srv.netSt.Candidates = []netip.AddrPort{addr}
 	h.srv.netMu.Unlock()
 	t.Cleanup(h.srv.Stop)
+	ctm := cliTimings()
+	if o.cliTm != nil {
+		o.cliTm(&ctm)
+	}
 	h.cli = client.New(client.Config{
-		Key: h.hostKey, E2EKey: &ident, Sign: h.sign, Name: "Host", Timings: cliTimings(),
+		Key: h.hostKey, E2EKey: &ident, Sign: h.sign, Name: "Host", Timings: ctm,
 		Host: &client.HostConfig{Room: room, Epochs: h.epochs, KeyOf: h.srv.UserKey},
 	})
 	if err := h.cli.ConnectDirect(ident.Public, addr); err != nil {
