@@ -56,10 +56,14 @@ sudo bash install-relay.sh
 2. **Missing tools**: it offers to install them from your distribution's packages.
 3. **Public address**: the script detects the public IPv4 and IPv6 addresses on the interfaces and proposes them. On a server behind NAT, where no public address is on the interfaces, type the public IP or name yourself. Members connect to this address.
 4. **UDP port**: default `7788` (1024 to 65535).
-5. **Firewall**: if firewalld is running, it opens the UDP port permanently. Otherwise, if ufw is installed, it opens the UDP port for IPv4 and IPv6. If ufw is installed but off, it asks before turning ufw on, and allows SSH first so that you are not locked out. On apt systems it offers to install ufw if it is missing.
-6. **Plan**: it shows the method, address, port and paths, and asks to continue.
+5. **Plan**: it shows the method, address, port and paths, and asks to continue. The relay is not installed or configured before you confirm (only the missing tools you agreed to in step 2 come earlier).
+6. **Firewall** (during the install, after you confirmed): if firewalld is running, it opens the UDP port permanently. Otherwise, if ufw is installed, it opens the UDP port for IPv4 and IPv6. If ufw is installed but off, it asks before turning ufw on, and allows SSH first so that you are not locked out. On apt systems it offers to install ufw if it is missing.
+
+If `gh` is installed and you do not pass `--yes`, the script also offers `gh attestation verify` after the checksum.
 
 Re-using data: if the relay already has data, the script keeps it (same address and key) and does not ask for a new claim code.
+
+If a systemd relay and a Docker container both exist, the script warns that they cannot share the UDP port and asks which one to manage (with `--yes` or no terminal, `--method` is required). A fresh install with the other method already present warns the same way and asks whether to continue.
 
 **The result**
 
@@ -92,7 +96,7 @@ Without a terminal, or with `--yes`, and no action, it only prints the status.
 | `--uninstall` | removes the service or container; data is kept unless `--purge` |
 | `--purge` | with `--uninstall`: also deletes the data (relay key, owner, and so on) |
 | `--method systemd\|docker` | how to run the relay (default: ask; with `--yes`, systemd). It also picks which one to manage when both exist |
-| `--yes`, `-y` | accept the defaults and never ask. It needs `--public` if the address cannot be detected |
+| `--yes`, `-y` | accept the defaults and do not ask. Where there is no default (the public address, on a server with no public address on its interfaces) it asks, or stops without a terminal, so give `--public` |
 | `--version vX.Y.Z` | install this release instead of the latest |
 | `--binary PATH` | systemd: install this local file instead of downloading it. For offline use or CI. The checksum is **not** checked |
 | `--image REF` | docker: use this image instead of `ghcr.io/ahmadyazdanii/squadvoice-relay:<version>`. Not pulled if it exists locally |
@@ -173,7 +177,7 @@ UMask=0077
 WantedBy=multi-user.target
 ```
 
-The directives from `CapabilityBoundingSet=` on are the hardening of phase 6: they drop the capabilities, limit the socket families and system calls, and cap the memory.
+The directives from `CapabilityBoundingSet=` on are the hardening of the unit: they drop the capabilities, limit the socket families and system calls, and cap the memory.
 
 `sudo systemctl enable --now squadvoice-relay`. Stopping the service (SIGTERM) sends every session a goodbye (Bye reason 5, "relay stopped"): the apps of the room reconnect by themselves when the service is back.
 
@@ -193,7 +197,7 @@ The image is `distroless/static`, runs as user 65532 and holds only the binary. 
 
 ## 12.5 Claim
 
-In the app click **Host a room**, then **Add a relay** (or **Settings → Hosting → Add a relay**), paste the **Relay address** and the **Claim code**, optionally give it a **Name**, and click **Claim** (it can take up to 20 seconds). The address and the code fields show dots; the code leaves the field when you click **Claim** and is never saved. If the app says "The relay did not answer", the address or the code is wrong, the code expired or was used, or the relay is not reachable: the relay stays silent in all those cases. Then **Host here** on the relay's row starts the room on it. The claim code is single use and valid for **10 minutes**; the relay stores only hashes of it. The app opens a claim session, sends its signing key and a room ID, and the relay stores the device as owner. From then on the relay accepts the owner only by its device key. **Settings → Hosting → Private relays** has **Rename** and **Remove**; removing only forgets the relay in the app, and `reset-owner` is what frees it. If the code expired or was lost, `squadvoice-relay reset-owner` makes a new one.
+In the app click **Host a room**, then **Add a relay** (or **Settings → Hosting → Add a relay**), paste the **Relay address** and the **Claim code**, optionally give it a **Name**, and click **Claim** (it can take up to 20 seconds). The address and the code fields show dots; the code leaves the field when you click **Claim** and is never saved. If the app says "The relay did not answer", the address or the code is wrong, the code expired or was used, or the relay is not reachable: the relay stays silent in all those cases. Then **Host here** on the relay's row starts the room on it. The claim code is single use and valid for **10 minutes**; the relay never stores the code, only a key and a hash derived from it. The app opens a claim session, sends its signing key and a room ID, and the relay stores the device as owner. From then on the relay accepts the owner only by its device key. **Settings → Hosting → Private relays** has **Rename** and **Remove**; removing only forgets the relay in the app, and `reset-owner` is what frees it. If the code expired or was lost, `squadvoice-relay reset-owner` makes a new one.
 
 ## 12.6 Commands
 
@@ -219,7 +223,7 @@ A running relay that has an owner and cannot read its claim file closes its room
 | `relay.key` | the relay's X25519 private key |
 | `config.json` | the public addresses, the port, the `SQR1` address |
 | `owner.json` | the owner's public keys and room ID |
-| `claim.json` | a pending claim code as hashes (and a reset flag) while one is pending |
+| `claim.json` | a pending claim, as values derived from the code (a key and a hash; never the code itself), and a reset flag |
 | `registry.sig`, `rules.sig` | the newest owner-signed registry and rules |
 | `invites.json` | active invites, **secrets included** (they only open the waiting room, never content) |
 | `passes.json` | active guest passes (signed) and the IDs of ended ones |
@@ -233,7 +237,7 @@ Never content and never names (the registry holds the names the owner chose to s
 
 | Limit | Value |
 |---|---|
-| Members | 16 by default and at most; `--max-members` lowers it. While the owner is away one place stays free for the owner |
+| Members | 16 at most. `--max-members N` lowers it (2 to 16; any other value is refused). While the owner is away one place stays free for the owner |
 | Remembered members in the registry | 64 |
 | Invites | 32 active |
 | Guest passes | 64 active; the newest 1024 ended IDs are remembered |
@@ -252,7 +256,7 @@ To stderr (journal or `docker logs`): start, stop, claim, owner connected and aw
 ## 12.10 Upgrade, uninstall
 
 - **Upgrade:** run `sudo bash install-relay.sh --update` (or choose **Update** in the menu, 12.2). It downloads the new release, checks its checksum, replaces the binary or image, restarts, and puts the previous one back if the new one does not start. Data is kept. Manual upgrade (replace the binary or pull the image, then restart) works as well. The state stays; sessions reconnect. Check `--status` (or `version`/`status`) afterwards. A protocol change is announced in the release notes: a relay and the apps must speak the same protocol version (an app of another version is told to update).
-- **Uninstall:** `sudo bash install-relay.sh --uninstall` removes the service (or container) and the binary, and closes the firewall rule it opened. Data is kept unless you type `delete` when asked, or pass `--purge`. The manual equivalent is `systemctl disable --now squadvoice-relay`, removing the unit and the binary, and deleting `/var/lib/squadvoice-relay` (or the volume). Deleting the data ends the relay for good; the owner's app removes the saved relay.
+- **Uninstall:** `sudo bash install-relay.sh --uninstall` removes the service (or container) and the binary, and closes the firewall rule it opened. With Docker it also offers to remove the image (not asked with `--yes`). Data is kept unless you type `delete` when asked, or pass `--purge`: typing `delete` removes the Docker volume, or `/var/lib/squadvoice-relay` and the `squadvoice-relay` user for systemd. The manual equivalent is `systemctl disable --now squadvoice-relay`, removing the unit and the binary, and deleting `/var/lib/squadvoice-relay` (or the volume). Deleting the data ends the relay for good; the owner's app removes the saved relay.
 - **Lost or replaced owner device:** `reset-owner` (or **New claim code / new owner** in the script's menu), then claim again. Members must join again with new invites.
 
 ### 12.10.1 Versions of the app and the relay
