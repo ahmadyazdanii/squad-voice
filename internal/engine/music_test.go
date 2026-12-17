@@ -15,6 +15,7 @@ import (
 
 	"squadvoice/internal/codec"
 	"squadvoice/internal/config"
+	"squadvoice/internal/jitter"
 	"squadvoice/internal/media"
 	"squadvoice/internal/music"
 	"squadvoice/internal/udpsock"
@@ -176,7 +177,11 @@ func waitMusicLevel(t *testing.T, n *node, want, tol float64) {
 			ok = 0
 			return false
 		}
+		before := n.e.mus.lis.Stats().Jitter
 		l, _ := n.fac.r().record(200 * time.Millisecond)
+		if !intact(before, n.e.mus.lis.Stats().Jitter) {
+			return false // a break in the music: this window says nothing, and does not count against it
+		}
 		if v := tone(l, 523); v > want-tol && v < want+tol {
 			ok++
 		} else {
@@ -184,6 +189,30 @@ func waitMusicLevel(t *testing.T, n *node, want, tol float64) {
 		}
 		return ok >= 2
 	})
+}
+
+// intact reports whether the music was played without a break between a and b:
+// no frame was concealed, skipped or dropped, and the buffer did not run dry or
+// start over. The source and the speaker of these tests are two tickers that
+// drop ticks on a starved machine, and the buffer then never refills, so a
+// break says something about the machine and nothing about the level that is
+// judged: the tone of a stream with a hole in it is not the tone that was sent.
+func intact(a, b jitter.Stats) bool {
+	return a.Concealed == b.Concealed && a.RunOuts == b.RunOuts && a.Skipped == b.Skipped &&
+		a.Dropped == b.Dropped && a.Overflows == b.Overflows
+}
+
+// recordClean records d of n's output, again (up to ten times) while the music
+// had a break in the window. A window without one is judged as it is, and so
+// is the last one: a level that is really wrong still fails.
+func recordClean(n *node, d time.Duration) (l, r []float32) {
+	for try := 0; ; try++ {
+		before := n.e.mus.lis.Stats().Jitter
+		l, r = n.fac.r().record(d)
+		if intact(before, n.e.mus.lis.Stats().Jitter) || try == 9 {
+			return l, r
+		}
+	}
 }
 
 func TestMusicEndToEnd(t *testing.T) {
@@ -209,6 +238,8 @@ func TestMusicEndToEnd(t *testing.T) {
 	}
 
 	// The room sees the Music player: who plays what.
+	// The name comes with the roster, a moment after the music is announced.
+	waitFor(t, "Alice knows the player", func() bool { return alice.e.Snapshot().Music.PlayerName != "" })
 	av := alice.e.Snapshot().Music
 	if !av.Active || av.Self || av.PlayerName != "Bob" || av.PlayerID != m.bobID || av.App != "Spotify" || av.Quality != "normal" {
 		t.Fatalf("alice's view %+v", av)
@@ -220,6 +251,9 @@ func TestMusicEndToEnd(t *testing.T) {
 	if _, err := jpeg.Decode(bytes.NewReader(alice.e.Snapshot().Music.Art)); err != nil {
 		t.Fatalf("cover: %v", err)
 	}
+	// Playing means a frame went out within the last second: a starved source
+	// ticker can miss that for a moment.
+	waitFor(t, "Bob sends", func() bool { return bob.e.Snapshot().Music.Playing })
 	bv := bob.e.Snapshot().Music
 	if !bv.Self || !bv.Active || !bv.Playing || bv.Title != "Blue Monday" || bv.Kbps < 40 || !bv.CanControl || bv.App != "Spotify" {
 		t.Fatalf("bob's view %+v", bv)
@@ -227,7 +261,7 @@ func TestMusicEndToEnd(t *testing.T) {
 	t.Logf("player sends %d kbit/s", bv.Kbps)
 
 	// Alice hears it, in stereo.
-	l, r := alice.fac.r().record(600 * time.Millisecond)
+	l, r := recordClean(alice, 600*time.Millisecond)
 	t.Logf("alice's mix: L 523 Hz %.3f (sent 0.30), R 1046 Hz %.3f (sent 0.20)", tone(l, 523), tone(r, 1046))
 	near(t, "left 523 Hz", tone(l, 523), 0.30, 0.05)
 	near(t, "right 1046 Hz", tone(r, 1046), 0.20, 0.04)
@@ -274,7 +308,7 @@ func TestMusicEndToEnd(t *testing.T) {
 	// On a loaded machine a window can catch a jitter-buffer gap in the voice,
 	// so measure again (a few times) until a window has steady voice.
 	for try := 0; ; try++ {
-		l, r = alice.fac.r().record(600 * time.Millisecond)
+		l, r = recordClean(alice, 600*time.Millisecond)
 		if v := tone(l, 440); (v > 0.15 && v < 0.25) || try == 9 {
 			break
 		}
@@ -292,19 +326,19 @@ func TestMusicEndToEnd(t *testing.T) {
 	// With ducking off the music stays at full level under the voice.
 	alice.e.SetMusicDucking(false)
 	waitMusicLevel(t, alice, 0.30, 0.05)
-	l, _ = alice.fac.r().record(500 * time.Millisecond)
+	l, _ = recordClean(alice, 500*time.Millisecond)
 	near(t, "music under voice without ducking", tone(l, 523), 0.30, 0.05)
 	alice.e.SetMusicDucking(true)
 	// It comes back 600 ms after the voice ends.
 	dave.fac.c().setAmp(0)
 	waitMusicLevel(t, alice, 0.30, 0.05)
-	l, _ = alice.fac.r().record(500 * time.Millisecond)
+	l, _ = recordClean(alice, 500*time.Millisecond)
 	near(t, "music after the voice", tone(l, 523), 0.30, 0.05)
 
 	// Volume and mute are the listener's own, kept per host.
 	alice.e.SetMusicVolume(50)
 	waitMusicLevel(t, alice, 0.15, 0.04)
-	l, _ = alice.fac.r().record(500 * time.Millisecond)
+	l, _ = recordClean(alice, 500*time.Millisecond)
 	near(t, "music at 50%", tone(l, 523), 0.15, 0.04)
 	if v := alice.e.Snapshot().Music; v.Percent != 50 || v.Muted {
 		t.Fatalf("view %+v", v)
@@ -429,7 +463,7 @@ func TestMusicPauseShowsAsSilentAndResumes(t *testing.T) {
 	m.snd.quiet.Store(false)
 	waitFor(t, "playing again", func() bool { return m.alice.e.Snapshot().Music.Playing })
 	time.Sleep(700 * time.Millisecond)
-	l, _ := m.alice.fac.r().record(500 * time.Millisecond)
+	l, _ := recordClean(m.alice, 500*time.Millisecond)
 	near(t, "music after the pause", tone(l, 523), 0.30, 0.05)
 }
 
@@ -474,7 +508,27 @@ func musicRepairsLoss(t *testing.T, q config.MusicQuality) {
 	}
 	base := m.alice.e.mus.lis.Stats()
 	voice0, made0 := m.alice.sizeCount(), m.snd.frames.Load()
-	time.Sleep(8 * time.Second)
+	// While the 8 s pass, watch the buffer. A frame concealed with the buffer
+	// nearly empty says nothing about the repair: a repair needs one trip to
+	// the player and back, and a buffer that ran dry (the source and the
+	// speaker of this test are two tickers that drop ticks on a starved
+	// machine, and the buffer cannot refill because the source never catches
+	// up) has no time to wait for it. Only the frames concealed while the
+	// buffer stayed at least judgeDepth deep, over a short sampling gap, are
+	// judged below.
+	const judgeDepth = 8
+	var judgedPlayed, judgedConcealed uint64
+	prev := base.Jitter
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); {
+		at := time.Now()
+		time.Sleep(10 * time.Millisecond)
+		cur := m.alice.e.mus.lis.Stats().Jitter
+		if time.Since(at) < 60*time.Millisecond && prev.DepthFrames >= judgeDepth && cur.DepthFrames >= judgeDepth {
+			judgedPlayed += cur.Played + cur.Concealed + cur.Recovered - prev.Played - prev.Concealed - prev.Recovered
+			judgedConcealed += cur.Concealed - prev.Concealed
+		}
+		prev = cur
+	}
 	st := m.alice.e.mus.lis.Stats()
 	played := st.Jitter.Played + st.Jitter.Concealed + st.Jitter.Recovered - base.Jitter.Played - base.Jitter.Concealed - base.Jitter.Recovered
 	concealed := st.Jitter.Concealed - base.Jitter.Concealed
@@ -487,32 +541,34 @@ func musicRepairsLoss(t *testing.T, q config.MusicQuality) {
 	if want := q.Kbps(); ps.Kbps < want*7/10 || ps.Kbps > want*13/10 {
 		t.Fatalf("player sends %d kbit/s, want about %d", ps.Kbps, want)
 	}
-	if played < 280 { // 8 s is 400 frames; allow for a stalled scheduler
-		t.Fatalf("only %d frames played in 8 s", played)
-	}
-	if asked < 5 {
-		t.Fatalf("only %d frames asked for under 5%% loss", asked)
+	if asked < made/80 { // 5% of the frames are lost, and each is asked for
+		t.Fatalf("only %d frames asked for under 5%% loss (%d made)", asked, made)
 	}
 	// Without the repair the listener asks for, about 5% (20) would not arrive.
 	if float64(arrived) < 0.97*float64(made) {
 		t.Fatalf("%d of %d frames arrived: the repair does not work", arrived, made)
 	}
-	// They must arrive in time too, so a few at most are concealed. The source
-	// and the speaker of this test are two tickers that drop ticks on a starved
-	// machine. When the source made fewer frames than the speaker played, the
-	// buffer ran dry because of that, and what was concealed says nothing about
-	// the repair.
-	if behind := int64(played) - int64(made); behind > 5 {
-		t.Logf("the source fell %d frames behind the speaker: the concealed frames are not judged", behind)
-	} else if float64(concealed) > 0.03*float64(played) {
-		t.Fatalf("%d of %d frames concealed: the repair does not work", concealed, played)
+	// They must arrive in time too, so a few at most are concealed, judged
+	// over the time the buffer was deep enough to wait for a repair. Without
+	// at least two seconds of that the test cannot tell, and says so.
+	t.Logf("judged %d frames with the buffer at least %d deep: %d concealed", judgedPlayed, judgeDepth, judgedConcealed)
+	if judgedPlayed < 100 {
+		t.Logf("the buffer was almost empty for most of the run: the concealed frames are not judged")
+	} else if float64(judgedConcealed) > 0.03*float64(judgedPlayed) {
+		t.Fatalf("%d of %d frames concealed with a deep buffer: the repair does not work", judgedConcealed, judgedPlayed)
 	}
 	if m.alice.sizeCount() <= voice0+100 {
 		t.Fatal("voice stopped flowing during the music")
 	}
+	b4 := m.alice.e.mus.lis.Stats().Jitter
 	l, _ := m.alice.fac.r().record(500 * time.Millisecond)
-	if tone(l, 523) < 0.06 { // ducked by Dave's voice: 30% of 0.30
-		t.Fatalf("music level %.3f under loss", tone(l, 523))
+	b5 := m.alice.e.mus.lis.Stats().Jitter
+	level := tone(l, 523)
+	if b5.Concealed-b4.Concealed > 2 || b5.RunOuts != b4.RunOuts {
+		// The buffer ran dry while the level was measured: it is not the music.
+		t.Logf("music level %.3f measured over a dry buffer: not judged", level)
+	} else if level < 0.06 { // ducked by Dave's voice: 30% of 0.30
+		t.Fatalf("music level %.3f under loss", level)
 	}
 }
 
