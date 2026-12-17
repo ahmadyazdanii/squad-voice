@@ -49,9 +49,9 @@ const (
 	registryFormat     = 1
 	registryHeaderLen  = 1 + 8 + 4 + 32 + 32 + 1
 	registryEntryFixed = 32 + 32 + 2 + 1
-	// MaxSignedRegistry is 6991 bytes: it fits 7 chunks of 1000 and the pairwise limit.
-	MaxSignedRegistry   = registryHeaderLen + MaxRegistryEntries*(registryEntryFixed+MaxNameBytes) + 1 + MaxEndedPassesInRegistry*8 + ed25519.SignatureSize
-	registryMinSignedSz = registryHeaderLen + 1 + ed25519.SignatureSize
+	// MaxSignedRegistry is 6995 bytes: it fits 7 chunks of 1000 and the pairwise limit.
+	MaxSignedRegistry   = registryHeaderLen + MaxRegistryEntries*(registryEntryFixed+MaxNameBytes) + 4 + 1 + MaxEndedPassesInRegistry*8 + ed25519.SignatureSize
+	registryMinSignedSz = registryHeaderLen + 4 + 1 + ed25519.SignatureSize
 )
 
 // RegistryEntry is one remembered member.
@@ -70,7 +70,12 @@ type Registry struct {
 	// Ended are the IDs of guest passes the owner ended (a guest that was kicked
 	// or left), in the order they ended, oldest first, no duplicates, at most
 	// MaxEndedPassesInRegistry. Everybody who holds this registry refuses them.
-	Ended []PassID
+	// MinPass is the lowest issue number of a guest pass that is still alive: every
+	// pass with a lower number is dead for good, whatever Ended says. The owner
+	// sets it to the lowest issue number of a live pass (the next number to be
+	// issued if there is none) and keeps in Ended only passes at or above it.
+	MinPass uint32
+	Ended   []PassID
 }
 
 func (r *Registry) validate() error {
@@ -107,7 +112,7 @@ func (r *Registry) validate() error {
 //
 //	format(1)=1 | room(8) | version(4 BE) | owner X25519(32) | owner Ed25519(32) | count(1)
 //	then per entry: X25519(32) | Ed25519(32) | flags(2 BE) | nameLen(1) | name
-//	then endedCount(1) | endedCount x pass ID(8), oldest first
+//	then minPass(4 BE) | endedCount(1) | endedCount x pass ID(8), oldest first
 func (r *Registry) marshalBody() ([]byte, error) {
 	if err := r.validate(); err != nil {
 		return nil, err
@@ -127,6 +132,7 @@ func (r *Registry) marshalBody() ([]byte, error) {
 		b = append(b, byte(len(e.Name)))
 		b = append(b, e.Name...)
 	}
+	b = binary.BigEndian.AppendUint32(b, r.MinPass)
 	b = append(b, byte(len(r.Ended)))
 	for _, id := range r.Ended {
 		b = append(b, id[:]...)
@@ -183,9 +189,11 @@ func parseRegistryBody(b []byte) (*Registry, error) {
 		p = p[registryEntryFixed+n:]
 		r.Entries = append(r.Entries, e)
 	}
-	if len(p) < 1 {
+	if len(p) < 5 {
 		return nil, ErrMalformed
 	}
+	r.MinPass = binary.BigEndian.Uint32(p)
+	p = p[4:]
 	ne := int(p[0])
 	if ne > MaxEndedPassesInRegistry || len(p) != 1+8*ne {
 		return nil, ErrMalformed
@@ -571,4 +579,18 @@ func (t *RelayMoveTracker) Accept(b []byte) (*RelayMove, error) {
 	}
 	t.version = m.Version
 	return m, nil
+}
+
+// EndsPass reports whether the registry ends the guest pass: the pass is below
+// MinPass, or its ID is listed.
+func (r *Registry) EndsPass(p *GuestPass) bool {
+	if p.Issue < r.MinPass {
+		return true
+	}
+	for _, id := range r.Ended {
+		if id == p.ID {
+			return true
+		}
+	}
+	return false
 }

@@ -208,19 +208,35 @@ func (s *Server) relayFlushInvitesLocked() bool {
 // new claim code takes effect. claim is the new pending claim, already written
 // to disk by the caller.
 func (s *Server) RelayApplyReset(claim *ClaimRecord) error {
+	return s.relayForgetOwner(claim, true)
+}
+
+// RelayFailClosed closes the room of a relay that can no longer be sure who its
+// owner is (its owner file is gone, or the file in which `reset-owner` says so
+// cannot be read): every session gets a goodbye, the owner is forgotten in
+// memory, and nobody can claim or join until the program is restarted, which
+// reads the directory again. Nothing on disk is changed: what is there is
+// exactly what the operator has to look at.
+func (s *Server) RelayFailClosed() {
+	_ = s.relayForgetOwner(nil, false)
+}
+
+func (s *Server) relayForgetOwner(claim *ClaimRecord, clearStore bool) error {
 	rel := s.rel
 	if rel == nil {
 		return errInvalidCfg
 	}
 	rel.docMu.Lock()
 	defer rel.docMu.Unlock()
-	if err := rel.store.ClearOwnerState(); err != nil {
-		return err
+	if clearStore {
+		if err := rel.store.ClearOwnerState(); err != nil {
+			return err
+		}
 	}
 	s.mu.Lock()
 	rel.owner = nil
 	rel.docs = nil
-	rel.regVersion, rel.rulesVersion = 0, 0
+	rel.regVersion, rel.rulesVersion, rel.minPass = 0, 0, 0
 	rel.regSigned, rel.rulesSigned = nil, nil
 	rel.regFlags = map[[32]byte]uint16{}
 	rel.passes = map[[32]byte]*passEntry{}
@@ -253,7 +269,11 @@ func (s *Server) RelayApplyReset(claim *ClaimRecord) error {
 	s.SetMusicPolicy(MusicPolicyEveryone)
 	s.SetShareUploadLimit(0)
 	s.dropAll(all, proto.ByeHostClosed)
-	s.log.Info("owner forgotten: waiting for a new claim")
+	if clearStore {
+		s.log.Info("owner forgotten: waiting for a new claim")
+	} else {
+		s.log.Warn("the room is closed until the relay is restarted")
+	}
 	s.notify()
 	return nil
 }

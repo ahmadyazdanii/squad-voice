@@ -19,7 +19,12 @@ const (
 	// that Init can recognise it). It is smaller than the Init, so it cannot
 	// amplify traffic.
 	TypeUpdateRequired = 0x03
-	TypeData           = 0x10
+	// TypeCookieReply is the answer to an Init whose mac1 is valid when the host
+	// is busy with strangers (docs/02 2.5.3): it carries a cookie that the
+	// sender of that Init puts into mac2 of the Init it sends again. It is smaller
+	// than an Init, so it cannot amplify traffic.
+	TypeCookieReply = 0x04
+	TypeData        = 0x10
 )
 
 // Payload types (first byte of a decrypted Data payload).
@@ -116,12 +121,22 @@ const (
 
 // Size limits.
 const (
-	MaxDatagram    = 1200
-	DataHeaderLen  = 9
-	TagLen         = 16
-	MaxPlaintext   = MaxDatagram - DataHeaderLen - TagLen // 1175
-	MaxOpus        = 400
-	InitLen        = 164
+	MaxDatagram   = 1200
+	DataHeaderLen = 9
+	TagLen        = 16
+	MaxPlaintext  = MaxDatagram - DataHeaderLen - TagLen // 1175
+	MaxOpus       = 400
+	// An Init is the Noise message (ending at InitNoiseEnd), mac1 (ending at
+	// InitBodyLen) and mac2 (ending at InitLen). mac1 covers the first part, mac2
+	// everything before it.
+	InitNoiseEnd = 148
+	InitBodyLen  = 164
+	InitLen      = 180
+	// CookieLen is the size of a cookie and of mac1 and mac2.
+	CookieLen = 16
+	// CookieReplyLen is the size of the cookie reply: type, version, the mac1 of the
+	// Init it answers, the cookie.
+	CookieReplyLen = 2 + 16 + CookieLen
 	ResponseLen    = 62
 	InitPayloadLen = 50
 	// Version is the protocol version: the second byte of every Init and the

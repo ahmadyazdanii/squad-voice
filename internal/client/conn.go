@@ -2,7 +2,7 @@ package client
 
 import (
 	"bytes"
-	"errors"
+	"encoding/binary"
 	"net"
 	"net/netip"
 	"sync"
@@ -20,6 +20,15 @@ import (
 type sock struct {
 	conn *net.UDPConn
 	v6   bool
+	port uint16 // local port: a host's cookie is made for it
+}
+
+func newSock(c *net.UDPConn, v6 bool) *sock {
+	sk := &sock{conn: c, v6: v6}
+	if a, ok := c.LocalAddr().(*net.UDPAddr); ok {
+		sk.port = uint16(a.Port)
+	}
+	return sk
 }
 
 type endpoint struct {
@@ -49,6 +58,8 @@ type link struct {
 	ended  chan endSignal
 
 	lastRecv atomic.Int64
+	// token is the newest roaming token a Pong carried; Pings echo it.
+	token atomic.Uint64
 
 	sendMu sync.Mutex
 	pbuf   [proto.MaxDatagram]byte
@@ -77,13 +88,13 @@ func (s *Session) newLink(cands []netip.AddrPort, init *proto.Initiator) (*link,
 	if want4 {
 		if a, err := netip.ParseAddrPort(s.cfg.Bind4); err == nil {
 			if c, err := udpsock.Listen("udp4", a); err == nil {
-				l.socks = append(l.socks, &sock{conn: c})
+				l.socks = append(l.socks, newSock(c, false))
 			}
 		}
 	}
 	if want6 {
 		if c, err := udpsock.Listen("udp6", netip.AddrPortFrom(netip.IPv6Unspecified(), 0)); err == nil {
-			l.socks = append(l.socks, &sock{conn: c, v6: true})
+			l.socks = append(l.socks, newSock(c, true))
 		}
 	}
 	if len(l.socks) == 0 {
@@ -114,15 +125,24 @@ func (l *link) dropOthers(keep *sock) {
 }
 
 func (l *link) sendInit() {
-	d := l.init.Datagram()
 	for _, c := range l.cands {
 		for _, sk := range l.socks {
 			if sk.v6 == c.Addr().Is6() {
-				if _, err := sk.conn.WriteToUDPAddrPort(d, c); err == nil {
-					l.s.cfg.Meter.Sent(c.Addr(), len(d))
-				}
+				l.sendInitTo(sk, c)
 			}
 		}
+	}
+}
+
+// sendInitTo sends the Init to one candidate, with the cookie that candidate
+// gave this socket (and that is still valid) in mac2.
+func (l *link) sendInitTo(sk *sock, c netip.AddrPort) {
+	d := l.init.Datagram()
+	if ck, ok := l.s.cookies.Get(c, sk.port, time.Now()); ok {
+		d = l.init.DatagramWithCookie(ck)
+	}
+	if _, err := sk.conn.WriteToUDPAddrPort(d, c); err == nil {
+		l.s.cfg.Meter.Sent(c.Addr(), len(d))
 	}
 }
 
@@ -136,20 +156,17 @@ func (l *link) isCandidate(a netip.AddrPort) bool {
 }
 
 func (l *link) readLoop(sk *sock) {
-	buf := make([]byte, 1500)
-	fails := 0
+	buf := make([]byte, udpsock.ReadBufSize) // an oversized datagram is an ordinary drop, never a read error
+	var re udpsock.ReadErrors
 	for {
 		n, from, err := sk.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
-			if l.s.ctx.Err() != nil || isClosed(err) {
+			if l.s.ctx.Err() != nil || re.Handle(err) {
 				return
-			}
-			if fails++; fails > 8 {
-				time.Sleep(5 * time.Millisecond)
 			}
 			continue
 		}
-		fails = 0
+		re.OK()
 		l.s.cfg.Meter.Received(from.Addr(), n)
 		if n == 0 || n > proto.MaxDatagram {
 			continue
@@ -159,8 +176,6 @@ func (l *link) readLoop(sk *sock) {
 	}
 }
 
-func isClosed(err error) bool { return errors.Is(err, net.ErrClosed) }
-
 func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 	ps := l.ps.Load()
 	if ps == nil {
@@ -168,6 +183,15 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 			switch d[0] {
 			case proto.TypeResponse:
 				l.accept(sk, from, d)
+			case proto.TypeCookieReply:
+				// The host is busy and wants proof that we can receive where we send
+				// from. Only its answer to our own current Init counts (it echoes our
+				// mac1), and only from the address we sent to. We repeat the Init at once
+				// with mac2, once for each new cookie: a reply that brings the cookie we
+				// already use does nothing, so replies cannot make us loop.
+				if ck, ok := l.init.AcceptCookieReply(d); ok && l.s.cookies.Put(from, sk.port, ck, time.Now()) {
+					l.sendInitTo(sk, from)
+				}
 			case proto.TypeUpdateRequired:
 				// The host speaks another protocol version. Only the answer to
 				// our own Init counts (it echoes our ephemeral key prefix).
@@ -316,8 +340,16 @@ func (l *link) handle(sk *sock, from netip.AddrPort, d []byte) {
 			l.applyCaps(c)
 		}
 	case proto.MsgPong:
-		if ts, err := proto.ParsePong(pl); err == nil {
-			l.pong(ts, s.nowMs())
+		if ts, tok, err := proto.ParsePong(pl); err == nil {
+			if ts != 0 { // zero: the forwarder's notice of a new address, no answer to a Ping
+				l.pong(ts, s.nowMs())
+			}
+			// A new token means the forwarder sees us at a new address: show it that we
+			// receive here (it sends no screen share until we do), at once and not at
+			// the next ping, so a share is interrupted for about one round trip.
+			if old := l.token.Swap(binary.BigEndian.Uint64(tok[:])); old != binary.BigEndian.Uint64(tok[:]) {
+				l.sendPing()
+			}
 		}
 	case proto.MsgLinkStats:
 		// Added after v1.0.0; v1.0.0 clients ignore it like any unknown type.
@@ -684,11 +716,13 @@ func (l *link) sendPing() {
 		loss = uint8(pct)
 	}
 	var buf [proto.PingLen]byte
-	pl := proto.AppendPing(buf[:0], proto.Ping{
+	p := proto.Ping{
 		TimestampMs: s.nowMs(), State: st,
 		RTTMs:       uint16(min(s.rttMs.Load(), 65535)),
 		LossPercent: loss,
-	})
+	}
+	binary.BigEndian.PutUint64(p.Echo[:], l.token.Load())
+	pl := proto.AppendPing(buf[:0], p)
 	_ = l.sendPayload(pl)
 }
 
@@ -774,14 +808,10 @@ func (s *Session) finish(r Reason) {
 }
 
 func (s *Session) nextTimestamp() uint64 {
-	ts := uint64(time.Now().UnixMilli())
-	s.mu.Lock()
-	if ts <= s.lastTS {
-		ts = s.lastTS + 1
+	if st := s.cfg.Stamper; st != nil {
+		return st.Next()
 	}
-	s.lastTS = ts
-	s.mu.Unlock()
-	return ts
+	return proto.DefaultStamper.Next()
 }
 
 // attempt runs one connection: handshake on fresh sockets, then ping and

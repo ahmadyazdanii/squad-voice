@@ -6,11 +6,21 @@ import (
 	"time"
 )
 
-// handshakeLimiter enforces 5/s (burst 10) per source IP and 50/s globally.
+// handshakeLimiter limits Inits by what the sender proved.
+//
+// An Init whose mac1 is valid but that carries no valid mac2 has proved only
+// that it knows the host's key. Those share ONE global bucket (unproven) and no
+// per-source table, so no source address (spoofed or not) has a bucket to
+// fill. When it is empty the Init gets a cookie reply and costs no curve work.
+// An Init with a valid mac2 comes from an address that can receive: it is
+// charged to its source (5/s, burst 10, a whole /64 for IPv6) and to a larger
+// global bucket (proven). Cookie replies themselves have a total rate cap.
 type handshakeLimiter struct {
-	mu     sync.Mutex
-	ips    map[netip.Addr]*bucket
-	global bucket
+	mu       sync.Mutex
+	ips      map[netip.Addr]*bucket
+	global   bucket // proven Inits
+	unproven bucket // Inits with a valid mac1 and no valid mac2
+	replies  bucket // cookie replies and update-required answers sent
 }
 
 type bucket struct {
@@ -21,13 +31,20 @@ type bucket struct {
 const (
 	perIPRate   = 5.0
 	perIPBurst  = 10.0
-	globalRate  = 50.0
-	globalBurst = 50.0
+	globalRate  = 500.0
+	globalBurst = 500.0
+	// Inits that have not proven their address (no valid mac2), all sources together.
+	unprovenRate  = 20.0
+	unprovenBurst = 50.0
+	// Cookie replies, all sources together.
+	replyRate   = 1000.0
+	replyBurst  = 1000.0
 	maxLimitIPs = 4096
 )
 
 func newLimiter() *handshakeLimiter {
-	return &handshakeLimiter{ips: map[netip.Addr]*bucket{}, global: bucket{tokens: globalBurst}}
+	return &handshakeLimiter{ips: map[netip.Addr]*bucket{}, global: bucket{tokens: globalBurst},
+		unproven: bucket{tokens: unprovenBurst}, replies: bucket{tokens: replyBurst}}
 }
 
 func (b *bucket) take(now time.Time, rate, burst float64) bool {
@@ -45,6 +62,23 @@ func (b *bucket) take(now time.Time, rate, burst float64) bool {
 	return true
 }
 
+// unprovenAllow charges an Init that has no valid mac2 to the shared bucket.
+func (l *handshakeLimiter) unprovenAllow(now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.unproven.take(now, unprovenRate, unprovenBurst)
+}
+
+// replyAllow charges one answer (cookie reply, update required) to the cap on
+// what the host sends to strangers.
+func (l *handshakeLimiter) replyAllow(now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.replies.take(now, replyRate, replyBurst)
+}
+
+// allow charges an Init with a valid mac2 to its source and to the global
+// bucket of proven Inits.
 func (l *handshakeLimiter) allow(ip netip.Addr, now time.Time) bool {
 	if ip.Is6() {
 		ip = netip.PrefixFrom(ip, 64).Masked().Addr() // one host owns a whole /64
@@ -56,7 +90,7 @@ func (l *handshakeLimiter) allow(ip netip.Addr, now time.Time) bool {
 		if len(l.ips) >= maxLimitIPs {
 			l.pruneLocked(now)
 			if len(l.ips) >= maxLimitIPs {
-				return false // fail closed rather than grow
+				l.evictOldestLocked() // a full table gives way to the newest source, it does not refuse it
 			}
 		}
 		b = &bucket{tokens: perIPBurst}
@@ -66,6 +100,20 @@ func (l *handshakeLimiter) allow(ip netip.Addr, now time.Time) bool {
 		return false
 	}
 	return l.global.take(now, globalRate, globalBurst)
+}
+
+func (l *handshakeLimiter) evictOldestLocked() {
+	var oldest netip.Addr
+	var at time.Time
+	first := true
+	for ip, b := range l.ips {
+		if first || b.last.Before(at) {
+			oldest, at, first = ip, b.last, false
+		}
+	}
+	if !first {
+		delete(l.ips, oldest)
+	}
 }
 
 func (l *handshakeLimiter) pruneLocked(now time.Time) {

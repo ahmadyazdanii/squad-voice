@@ -26,6 +26,9 @@ const (
 	pcpCannotExt     = 10
 )
 
+// errBadExternal means a gateway named an external address no host can have.
+var errBadExternal = errors.New("gateway reported an implausible external address")
+
 var (
 	errPCPUnsupp = errors.New("pcp: unsupported version")
 	errPCPShort  = errors.New("pcp: malformed answer")
@@ -174,6 +177,9 @@ func (p *pcpMapping) renew(ctx context.Context) (time.Duration, error) {
 	if a.Lifetime == 0 {
 		return 0, errors.New("pcp: gateway gave no lifetime")
 	}
+	if !plausibleExternal(a.ExtIP) {
+		return 0, errBadExternal
+	}
 	return p.apply(a), nil
 }
 
@@ -216,7 +222,9 @@ func tryPCP(ctx context.Context, cfg MapConfig, gw Gateway, internal uint16) (ac
 		break
 	}
 	if err != nil {
-		if ctx.Err() == nil { // not cancelled mid-request: nothing is known to be open
+		// The record stays when nobody answered (the request may have arrived) or
+		// the call was cancelled; only an answer that said no clears it.
+		if ctx.Err() == nil && !errors.Is(err, ErrNoAnswer) {
 			cfg.store().Remove(p.desc)
 		}
 		if errors.Is(err, errPCPUnsupp) {
@@ -227,6 +235,10 @@ func tryPCP(ctx context.Context, cfg MapConfig, gw Gateway, internal uint16) (ac
 	if a.Lifetime == 0 {
 		cfg.store().Remove(p.desc)
 		return nil, 0, errors.New("pcp: gateway gave no lifetime")
+	}
+	if !plausibleExternal(a.ExtIP) {
+		p.dropBogus(ctx, cfg)
+		return nil, 0, errBadExternal
 	}
 	oldExt := p.desc
 	lease := p.apply(a)
@@ -253,4 +265,14 @@ func removeStalePCP(ctx context.Context, cfg MapConfig, gw Gateway, e Entry) err
 		return nil // refused or already gone: nothing of ours is left to delete
 	}
 	return err
+}
+
+// dropBogus undoes a mapping whose answer named an impossible external
+// address; the record is forgotten only when the gateway confirmed the delete.
+func (p *pcpMapping) dropBogus(ctx context.Context, cfg MapConfig) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.Timing.OpTimeout)
+	defer cancel()
+	if p.remove(rctx) == nil {
+		cfg.store().Remove(p.desc)
+	}
 }

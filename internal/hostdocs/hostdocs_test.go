@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -274,7 +275,7 @@ func TestEndedPassesTravelInTheRegistryAndSurviveRestartAndUpdates(t *testing.T)
 	}
 	_, r0 := d.Registry()
 	id1, id2 := e2e.PassID{1}, e2e.PassID{2}
-	if ok, err := d.EndPass(id1); err != nil || !ok {
+	if ok, _, err := d.EndPass(id1); err != nil || !ok {
 		t.Fatalf("%v %v", ok, err)
 	}
 	signed1, r1 := d.Registry()
@@ -282,7 +283,7 @@ func TestEndedPassesTravelInTheRegistryAndSurviveRestartAndUpdates(t *testing.T)
 		t.Fatalf("%+v", r1)
 	}
 	// ending it again changes nothing, and neither does an update with the same members
-	if ok, _ := d.EndPass(id1); ok {
+	if ok, _, _ := d.EndPass(id1); ok {
 		t.Fatal("a repeated EndPass signed a new version")
 	}
 	if changed, _ := d.UpdateRegistry([]members.Member{a}); changed {
@@ -332,7 +333,7 @@ func TestEndedPassesKeepTheNewest64(t *testing.T) {
 	f := newFixture(t)
 	d := f.open(t)
 	for i := 0; i < MaxEnded+10; i++ {
-		if _, err := d.EndPass(e2e.PassID{byte(i), 7}); err != nil {
+		if _, _, err := d.EndPass(e2e.PassID{byte(i), 7}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -342,5 +343,252 @@ func TestEndedPassesKeepTheNewest64(t *testing.T) {
 	}
 	if d.EndedPass(e2e.PassID{0, 7}) {
 		t.Fatal("an old pass is still listed")
+	}
+}
+
+// ---- guest passes: issue numbers, the minimum, the passes file -------------------
+
+func guestID(n byte) e2e.PublicIdentity {
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	g := e2e.PublicIdentity{Ed25519: pub}
+	g.X25519[0] = n
+	g.X25519[1] = 1
+	return g
+}
+
+func parsePass(t *testing.T, f *fixture, signed []byte) *e2e.GuestPass {
+	t.Helper()
+	p, err := e2e.VerifyGuestPass(signed, f.st.Room(), f.id.Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestIssuedPassesAreNumberedKeptAndComeBack(t *testing.T) {
+	f := newFixture(t)
+	d := f.open(t)
+	var passes []*e2e.GuestPass
+	for i := 1; i <= 3; i++ {
+		signed, id, err := d.IssuePass(guestID(byte(i)), "Guest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := parsePass(t, f, signed)
+		if p.ID != id || p.Issue != uint32(i) {
+			t.Fatalf("pass %d: id %v issue %d", i, p.ID == id, p.Issue)
+		}
+		passes = append(passes, p)
+	}
+	// the registry says every one of them lives
+	if _, err := d.UpdateRegistry(nil); err != nil {
+		t.Fatal(err)
+	}
+	_, reg := d.Registry()
+	if reg.MinPass != 1 || len(reg.Ended) != 0 {
+		t.Fatalf("minimum %d, ended %d", reg.MinPass, len(reg.Ended))
+	}
+	for _, p := range passes {
+		if reg.EndsPass(p) {
+			t.Fatalf("the registry ends the live pass %d", p.Issue)
+		}
+	}
+	// a restart brings them back, in order, and the registry does not change
+	d2 := f.open(t)
+	live := d2.LivePasses()
+	if len(live) != 3 || live[0].Issue != 1 || live[2].Issue != 3 || live[1].ID != passes[1].ID || live[1].Guest.X25519 != passes[1].Guest.X25519 {
+		t.Fatalf("%+v", live)
+	}
+	if changed, err := d2.UpdateRegistry(nil); err != nil || changed {
+		t.Fatalf("a restart changed the registry: %v %v", changed, err)
+	}
+	// and the numbers go on above everything handed out
+	signed, _, err := d2.IssuePass(guestID(9), "Guest")
+	if err != nil || parsePass(t, f, signed).Issue <= 3 {
+		t.Fatalf("%v", err)
+	}
+}
+
+// The registry's minimum is the lowest live pass; ended passes below it are not
+// listed (they are dead by number), the ones above it are.
+func TestMinimumFollowsTheLowestLivePass(t *testing.T) {
+	f := newFixture(t)
+	d := f.open(t)
+	var ps []*e2e.GuestPass
+	for i := 1; i <= 3; i++ {
+		s, _, err := d.IssuePass(guestID(byte(i)), "Guest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ps = append(ps, parsePass(t, f, s))
+	}
+	end := func(p *e2e.GuestPass) {
+		t.Helper()
+		if _, forced, err := d.EndPass(p.ID); err != nil || len(forced) != 0 {
+			t.Fatalf("%v %v", forced, err)
+		}
+	}
+	end(ps[0])
+	_, reg := d.Registry()
+	if reg.MinPass != 2 || len(reg.Ended) != 0 || !reg.EndsPass(ps[0]) || reg.EndsPass(ps[1]) {
+		t.Fatalf("after ending the lowest: min %d ended %d", reg.MinPass, len(reg.Ended))
+	}
+	end(ps[2]) // above the lowest live pass: listed
+	_, reg = d.Registry()
+	if reg.MinPass != 2 || len(reg.Ended) != 1 || reg.Ended[0] != ps[2].ID || !reg.EndsPass(ps[2]) || reg.EndsPass(ps[1]) {
+		t.Fatalf("after ending the highest: min %d ended %d", reg.MinPass, len(reg.Ended))
+	}
+	end(ps[1]) // nothing lives: the minimum is the next number to be issued
+	_, reg = d.Registry()
+	if reg.MinPass != 4 || len(reg.Ended) != 0 {
+		t.Fatalf("after ending all: min %d ended %d", reg.MinPass, len(reg.Ended))
+	}
+	for _, p := range ps {
+		if !reg.EndsPass(p) {
+			t.Fatalf("pass %d lives", p.Issue)
+		}
+	}
+	// the registry never lowers the minimum again
+	s, _, _ := d.IssuePass(guestID(7), "Guest")
+	np := parsePass(t, f, s)
+	_, reg = d.Registry()
+	if reg.EndsPass(np) || reg.MinPass != 4 {
+		t.Fatalf("a new pass is dead (min %d, pass %d)", reg.MinPass, np.Issue)
+	}
+}
+
+// More passes ended above the minimum than the registry can list: the old live
+// pass ends too (the minimum rises) instead of an ended ID being forgotten.
+func TestTooManyEndedPassesEndTheOldestLiveOne(t *testing.T) {
+	f := newFixture(t)
+	d := f.open(t)
+	oldS, _, _ := d.IssuePass(guestID(1), "Old")
+	old := parsePass(t, f, oldS)
+	var ps []*e2e.GuestPass
+	var forcedAll []e2e.PassID
+	for i := 0; i < MaxEnded+3; i++ {
+		s, _, err := d.IssuePass(guestID(byte(10+i)), "Guest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := parsePass(t, f, s)
+		ps = append(ps, p)
+		_, forced, err := d.EndPass(p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forcedAll = append(forcedAll, forced...)
+		_, reg := d.Registry()
+		if len(reg.Ended) > MaxEnded {
+			t.Fatalf("%d ended passes listed", len(reg.Ended))
+		}
+	}
+	if len(forcedAll) != 1 || forcedAll[0] != old.ID {
+		t.Fatalf("forced: %v", forcedAll)
+	}
+	_, reg := d.Registry()
+	for _, p := range append(ps, old) {
+		if !reg.EndsPass(p) {
+			t.Fatalf("pass %d lives again", p.Issue)
+		}
+	}
+	if len(d.LivePasses()) != 0 {
+		t.Fatal("a pass still lives")
+	}
+}
+
+// A passes file that is missing or damaged is no passes at all, and then every
+// pass issued before is dead: the minimum goes to the next number.
+func TestDamagedPassesFileKillsEveryOldPass(t *testing.T) {
+	for name, damage := range map[string]func(f *fixture, good []byte) []byte{
+		"missing": func(f *fixture, good []byte) []byte { return nil },
+		"garbage": func(f *fixture, good []byte) []byte { return []byte("not json") },
+		"unknown field": func(f *fixture, good []byte) []byte {
+			return bytes.Replace(good, []byte(`"version":1`), []byte(`"version":1,"extra":1`), 1)
+		},
+		"trailing data": func(f *fixture, good []byte) []byte { return append(bytes.Clone(good), []byte(" {}")...) },
+		"other version": func(f *fixture, good []byte) []byte {
+			return bytes.Replace(good, []byte(`"version":1`), []byte(`"version":2`), 1)
+		},
+		"pass of another owner": func(f *fixture, good []byte) []byte {
+			_, other, _ := ed25519.GenerateKey(rand.Reader)
+			s, _ := (&e2e.GuestPass{Room: f.st.Room(), ID: e2e.PassID{5}, Issue: 1, Guest: guestID(1), Name: "X"}).Sign(other)
+			return []byte(`{"version":1,"live":["` + hex.EncodeToString(s) + `"],"ended":[]}`)
+		},
+		"issue above anything handed out": func(f *fixture, good []byte) []byte {
+			s, _ := (&e2e.GuestPass{Room: f.st.Room(), ID: e2e.PassID{5}, Issue: 1 << 30, Guest: guestID(1), Name: "X"}).Sign(f.priv)
+			return []byte(`{"version":1,"live":["` + hex.EncodeToString(s) + `"],"ended":[]}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			d := f.open(t)
+			s1, _, _ := d.IssuePass(guestID(1), "One")
+			s2, _, _ := d.IssuePass(guestID(2), "Two")
+			if _, err := d.UpdateRegistry(nil); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(f.dir, PassesFile)
+			good, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b := damage(f, good); b == nil {
+				os.Remove(path)
+			} else if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			d2 := f.open(t)
+			if len(d2.LivePasses()) != 0 {
+				t.Fatal("passes were taken from a damaged file")
+			}
+			if changed, err := d2.UpdateRegistry(nil); err != nil || !changed {
+				t.Fatalf("the registry was not signed again: %v %v", changed, err)
+			}
+			_, reg := d2.Registry()
+			for _, s := range [][]byte{s1, s2} {
+				if p := parsePass(t, f, s); !reg.EndsPass(p) {
+					t.Fatalf("pass %d lives after the file was damaged", p.Issue)
+				}
+			}
+			// a pass issued now is fine
+			if s, _, err := d2.IssuePass(guestID(3), "Three"); err != nil || reg.EndsPass(parsePass(t, f, s)) {
+				t.Fatalf("a new pass is dead: %v", err)
+			}
+		})
+	}
+}
+
+// The file is written first: a crash after it and before the registry leaves the
+// pass ended, and the next registry says so.
+func TestPassEndedInTheFileIsEndedInTheNextRegistry(t *testing.T) {
+	f := newFixture(t)
+	d := f.open(t)
+	s1, _, _ := d.IssuePass(guestID(1), "One")
+	s2, _, _ := d.IssuePass(guestID(2), "Two")
+	if _, err := d.UpdateRegistry(nil); err != nil {
+		t.Fatal(err)
+	}
+	regBefore, err := os.ReadFile(filepath.Join(f.dir, RegistryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := parsePass(t, f, s2)
+	if _, _, err := d.EndPass(p2.ID); err != nil {
+		t.Fatal(err)
+	}
+	// the crash: the registry on disk is the old one
+	if err := os.WriteFile(filepath.Join(f.dir, RegistryFile), regBefore, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d2 := f.open(t)
+	if len(d2.LivePasses()) != 1 || d2.LivePasses()[0].ID != parsePass(t, f, s1).ID {
+		t.Fatalf("%+v", d2.LivePasses())
+	}
+	if _, err := d2.UpdateRegistry(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, reg := d2.Registry(); !reg.EndsPass(p2) || reg.EndsPass(parsePass(t, f, s1)) {
+		t.Fatal("the next registry does not end the pass the file ended")
 	}
 }

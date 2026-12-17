@@ -110,6 +110,7 @@ type RelayConfig struct {
 
 type passEntry struct {
 	id     [8]byte
+	issue  uint32
 	signed []byte
 }
 
@@ -139,8 +140,11 @@ type relayState struct {
 	rulesSigned  []byte
 	regFlags     map[[32]byte]uint16
 	passes       map[[32]byte]*passEntry
-	ended        map[[8]byte]struct{}
-	endedList    [][8]byte
+	// minPass: guest passes with a lower issue number are dead for good (from the
+	// newest registry).
+	minPass   uint32
+	ended     map[[8]byte]struct{}
+	endedList [][8]byte
 	// provisional: people the owner allowed (and remembered) whose registry may
 	// not have arrived yet; admitLocked turns them into an admission for the run.
 	provisional map[[32]byte]struct{}
@@ -256,10 +260,10 @@ func newRelayState(s *Server, cfg *RelayConfig) (*relayState, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: guest pass: %v", ErrBadRelayState, err)
 		}
-		if _, ended := rel.ended[p.ID]; ended {
+		if _, ended := rel.ended[p.ID]; ended || p.Issue < rel.minPass {
 			continue
 		}
-		rel.passes[p.GuestX25519] = &passEntry{id: p.ID, signed: append([]byte(nil), b...)}
+		rel.passes[p.GuestX25519] = &passEntry{id: p.ID, issue: p.Issue, signed: append([]byte(nil), b...)}
 		// The guest was admitted before the restart: it has the reconnect window
 		// to come back, as after a lost connection.
 		s.admittedRun[p.GuestX25519] = struct{}{}
@@ -275,6 +279,7 @@ func newRelayState(s *Server, cfg *RelayConfig) (*relayState, error) {
 // applyRegistryLocked takes a verified registry as the current one.
 func (r *relayState) applyRegistryLocked(reg RegistryInfo) {
 	r.regVersion = reg.Version
+	r.minPass = max(r.minPass, reg.MinPass)
 	r.regFlags = make(map[[32]byte]uint16, len(reg.Entries))
 	for _, e := range reg.Entries {
 		r.regFlags[e.X25519] = e.Flags

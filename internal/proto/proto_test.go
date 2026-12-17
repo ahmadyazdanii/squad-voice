@@ -34,7 +34,7 @@ func handshake(t testing.TB, psk [32]byte, clientPSK [32]byte) (*pair, error) {
 	}
 	k := MAC1Key(host.Public)
 	d := in.Datagram()
-	if len(d) != 164 {
+	if len(d) != 180 {
 		t.Fatalf("init size %d", len(d))
 	}
 	if !CheckInitMAC1(&k, d) {
@@ -133,7 +133,7 @@ func TestInitTamper(t *testing.T) {
 	host, cli := mustKP(t), mustKP(t)
 	in, _ := NewInitiator(cli, host.Public, [32]byte{}, InitPayload{Mode: ModeMember})
 	k := MAC1Key(host.Public)
-	for i := 0; i < InitLen; i++ {
+	for i := 0; i < InitBodyLen; i++ { // mac2 is not covered by mac1
 		d := append([]byte(nil), in.Datagram()...)
 		d[i] ^= 1
 		if CheckInitMAC1(&k, d) {
@@ -148,7 +148,7 @@ func TestInitTamper(t *testing.T) {
 			}
 		}
 	}
-	for _, n := range []int{0, 1, 163, 165, 1200} {
+	for _, n := range []int{0, 1, 163, 164, 165, 179, 181, 1200} {
 		if CheckInitMAC1(&k, make([]byte, n)) {
 			t.Fatal("bad length accepted")
 		}
@@ -394,15 +394,20 @@ func TestMessagesRoundTrip(t *testing.T) {
 		}
 	}
 	pg := AppendPing(nil, Ping{TimestampMs: 1 << 40, State: 3, RTTMs: 999, LossPercent: 12})
-	if len(pg) != 13 {
+	if len(pg) != PingLen || PingLen != 21 {
 		t.Fatal(len(pg))
 	}
 	pp, err := ParsePing(pg)
-	if err != nil || pp != (Ping{1 << 40, 3, 999, 12}) {
+	if err != nil || pp != (Ping{1 << 40, 3, 999, 12, [TokenLen]byte{}}) {
 		t.Fatal(err, pp)
 	}
-	if ts, err := ParsePong(AppendPong(nil, 77)); err != nil || ts != 77 {
-		t.Fatal(err)
+	if ts, tok, err := ParsePong(AppendPong(nil, 77, [TokenLen]byte{9, 8, 7})); err != nil || ts != 77 || tok != ([TokenLen]byte{9, 8, 7}) {
+		t.Fatal(err, ts, tok)
+	}
+	for _, bad := range [][]byte{nil, {MsgPong}, AppendPong(nil, 1, [TokenLen]byte{})[:PongLen-1], append(AppendPong(nil, 1, [TokenLen]byte{}), 0)} {
+		if _, _, err := ParsePong(bad); err == nil {
+			t.Fatalf("accepted pong of %d bytes", len(bad))
+		}
 	}
 	if st, h, err := ParseStatus(AppendStatus(nil, StatusLocked, 7)); err != nil || st != 4 || h != 7 {
 		t.Fatal(err)
@@ -568,8 +573,8 @@ func TestOtherVersionInitGetsUpdateRequired(t *testing.T) {
 	}
 	// An Init of protocol v1: the same bytes with version 1 and a valid mac1.
 	d[1] = 1
-	mac := computeMAC1(&k, d[:InitLen-16])
-	copy(d[InitLen-16:], mac[:])
+	mac := computeMAC1(&k, d[:InitNoiseEnd])
+	copy(d[InitNoiseEnd:InitBodyLen], mac[:])
 	if CheckInitMAC1(&k, d) || !CheckOtherVersionInit(&k, d) {
 		t.Fatal("v1 Init not recognised")
 	}

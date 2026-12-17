@@ -80,10 +80,17 @@ type Ping struct {
 	State       byte
 	RTTMs       uint16
 	LossPercent uint8
+	// Echo is the roaming token of the newest Pong this client received (zero
+	// before the first): proof that it receives at the address it sends from
+	// (docs/02 2.9.7).
+	Echo [TokenLen]byte
 }
 
+// TokenLen is the size of the roaming token in Pong and Ping.
+const TokenLen = 8
+
 // PingLen is the encoded size of a Ping.
-const PingLen = 13
+const PingLen = 21
 
 // AppendPing appends a Ping payload.
 func AppendPing(dst []byte, p Ping) []byte {
@@ -91,7 +98,8 @@ func AppendPing(dst []byte, p Ping) []byte {
 	dst = binary.BigEndian.AppendUint64(dst, p.TimestampMs)
 	dst = append(dst, p.State)
 	dst = binary.BigEndian.AppendUint16(dst, p.RTTMs)
-	return append(dst, p.LossPercent)
+	dst = append(dst, p.LossPercent)
+	return append(dst, p.Echo[:]...)
 }
 
 // ParsePing parses a Ping payload (exact length).
@@ -104,21 +112,28 @@ func ParsePing(b []byte) (Ping, error) {
 		State:       b[9],
 		RTTMs:       binary.BigEndian.Uint16(b[10:]),
 		LossPercent: b[12],
+		Echo:        [TokenLen]byte(b[13:21]),
 	}, nil
 }
 
-// AppendPong appends a Pong payload echoing ts.
-func AppendPong(dst []byte, ts uint64) []byte {
+// PongLen is the encoded size of a Pong.
+const PongLen = 1 + 8 + TokenLen
+
+// AppendPong appends a Pong payload echoing ts. token is the forwarder's
+// current roaming token for the session: the client echoes it in its next Ping
+// (zero in the first ones), which shows that it receives where it sends from.
+func AppendPong(dst []byte, ts uint64, token [TokenLen]byte) []byte {
 	dst = append(dst, MsgPong)
-	return binary.BigEndian.AppendUint64(dst, ts)
+	dst = binary.BigEndian.AppendUint64(dst, ts)
+	return append(dst, token[:]...)
 }
 
-// ParsePong returns the echoed timestamp.
-func ParsePong(b []byte) (uint64, error) {
-	if len(b) != 9 || b[0] != MsgPong {
-		return 0, ErrMalformed
+// ParsePong returns the echoed timestamp and the roaming token.
+func ParsePong(b []byte) (ts uint64, token [TokenLen]byte, err error) {
+	if len(b) != PongLen || b[0] != MsgPong {
+		return 0, token, ErrMalformed
 	}
-	return binary.BigEndian.Uint64(b[1:]), nil
+	return binary.BigEndian.Uint64(b[1:]), [TokenLen]byte(b[9:17]), nil
 }
 
 // LinkLossUnknown is the LinkStats loss value for "not enough packets yet".

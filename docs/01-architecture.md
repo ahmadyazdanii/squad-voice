@@ -88,7 +88,7 @@ Measured on an i7-13620H:
 
 - Server: one reader goroutine for voice, reused buffers, zero allocations on the forwarding path.
 - Handshake cryptography: separate goroutine with a bounded queue, so handshakes cannot delay voice.
-- Socket buffers: 256 KiB.
+- Socket buffers: 1 MiB to receive, 256 KiB to send.
 - Audio threads: locked OS thread, registered with MMCSS as "Pro Audio".
 - While in a room, the process runs at ABOVE_NORMAL priority with Windows power throttling off. Both are restored on leaving the room.
 - Voice packets are marked as voice traffic through Windows qWAVE. This is best effort and helps on Wi-Fi. It is not applied on loopback.

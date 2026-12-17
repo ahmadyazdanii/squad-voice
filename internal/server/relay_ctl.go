@@ -335,6 +335,7 @@ func (s *Server) relayDecide(m relaywire.Decide) byte {
 	if m.Decision == relaywire.DecideOnce {
 		p, err := rel.docs.VerifyPass(m.Pass)
 		_, ended := rel.ended[p.ID]
+		ended = ended || p.Issue < rel.minPass
 		switch {
 		case err != nil || p.GuestX25519 != sc.key || ended:
 			s.mu.Unlock()
@@ -346,7 +347,7 @@ func (s *Server) relayDecide(m relaywire.Decide) byte {
 		if old := rel.passes[sc.key]; old != nil && old.id != p.ID {
 			rel.markEndedLocked(old.id)
 		}
-		rel.passes[sc.key] = &passEntry{id: p.ID, signed: bytes.Clone(m.Pass)}
+		rel.passes[sc.key] = &passEntry{id: p.ID, issue: p.Issue, signed: bytes.Clone(m.Pass)}
 		rel.passDirty.Store(true)
 	}
 	if m.Decision == relaywire.DecideRemember {
@@ -377,6 +378,14 @@ func (s *Server) relayPushDoc(oc *ownerCtl, m relaywire.PushDoc) byte {
 		x = nil
 	}
 	if x == nil {
+		// A new transfer of a kind replaces an unfinished one of the same kind: the
+		// owner sends one document of a kind at a time, so what is left of an earlier
+		// one (a crash, a lost chunk) must not keep a slot.
+		for other := range oc.xfers {
+			if other.kind == m.Kind {
+				delete(oc.xfers, other)
+			}
+		}
 		if len(oc.xfers) >= maxRelayXfers {
 			oc.mu.Unlock()
 			return relaywire.AckFull
@@ -439,6 +448,13 @@ func (s *Server) relayApplyRegistry(doc []byte) byte {
 	s.mu.Lock()
 	rel.regSigned = bytes.Clone(doc)
 	rel.applyRegistryLocked(reg)
+	// Passes below the registry's minimum are dead for good (the owner no longer
+	// lists them one by one).
+	for k, pe := range rel.passes {
+		if pe.issue < rel.minPass {
+			s.dropAdmissionLocked(k)
+		}
+	}
 	// Passes the owner ended are ended here too, and the guests that hold them
 	// are sent away (below: they are not approved any more).
 	for _, id := range reg.Ended {

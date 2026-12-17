@@ -56,8 +56,8 @@ func CheckInitMAC1(key *[32]byte, d []byte) bool {
 	if len(d) != InitLen || d[0] != TypeInit || d[1] != Version {
 		return false
 	}
-	want := computeMAC1(key, d[:InitLen-16])
-	return hmac.Equal(want[:], d[InitLen-16:])
+	want := computeMAC1(key, d[:InitNoiseEnd])
+	return hmac.Equal(want[:], d[InitNoiseEnd:InitBodyLen])
 }
 
 // CheckOtherVersionInit reports whether d is an Init of another protocol version
@@ -65,11 +65,12 @@ func CheckInitMAC1(key *[32]byte, d []byte) bool {
 // in every version, so a host can tell such an app that it must update without
 // doing any public-key work. It is safe to call on any datagram.
 func CheckOtherVersionInit(key *[32]byte, d []byte) bool {
-	if len(d) != InitLen || d[0] != TypeInit || d[1] == Version {
+	// Version 1 had no mac2 (164 bytes); a later version may have one.
+	if (len(d) != InitLen && len(d) != InitBodyLen) || d[0] != TypeInit || d[1] == Version {
 		return false
 	}
-	want := computeMAC1(key, d[:InitLen-16])
-	return hmac.Equal(want[:], d[InitLen-16:])
+	want := computeMAC1(key, d[:InitNoiseEnd])
+	return hmac.Equal(want[:], d[InitNoiseEnd:InitBodyLen])
 }
 
 // AppendUpdateRequired appends the update-required answer to an Init d that
@@ -147,7 +148,8 @@ func parseInitPayload(b []byte) (InitPayload, error) {
 // Initiator is the client side of the handshake.
 type Initiator struct {
 	hs        *noise.HandshakeState
-	datagram  []byte
+	datagram  []byte // mac2 is zero
+	mac1      [CookieLen]byte
 	ephPrefix [8]byte
 	done      bool
 }
@@ -170,13 +172,15 @@ func NewInitiator(static Keypair, hostPub [32]byte, psk [32]byte, p InitPayload)
 	if err != nil {
 		return nil, err
 	}
-	if len(d) != InitLen-16 {
+	if len(d) != InitNoiseEnd {
 		return nil, fmt.Errorf("proto: unexpected init size %d", len(d))
 	}
 	k := MAC1Key(hostPub)
 	mac := computeMAC1(&k, d)
 	d = append(d, mac[:]...)
+	d = append(d, make([]byte, CookieLen)...) // mac2: no cookie yet
 	in := &Initiator{hs: hs, datagram: d}
+	copy(in.mac1[:], mac[:])
 	copy(in.ephPrefix[:], d[2:10])
 	return in, nil
 }
@@ -239,7 +243,7 @@ func NewResponder(host Keypair, d []byte) (*Responder, error) {
 	if err != nil {
 		return nil, err
 	}
-	pl, _, _, err := hs.ReadMessage(nil, d[2:InitLen-16])
+	pl, _, _, err := hs.ReadMessage(nil, d[2:InitNoiseEnd])
 	if err != nil {
 		return nil, ErrBadInit
 	}

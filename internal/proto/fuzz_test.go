@@ -12,7 +12,7 @@ func FuzzParsers(f *testing.F) {
 	f.Add(AppendPairS2C(nil, 2, []byte{1, 2, 3}))
 	f.Add(AppendUpdateRequired(nil, make([]byte, InitLen)))
 	f.Add(AppendPing(nil, Ping{TimestampMs: 5}))
-	f.Add(AppendPong(nil, 5))
+	f.Add(AppendPong(nil, 5, [TokenLen]byte{1}))
 	f.Add(AppendStatus(nil, 1, 2))
 	f.Add(AppendBye(nil, 1))
 	f.Add(AppendLinkStats(nil, LinkStats{LossPercent: 3, JitterMs: 9}))

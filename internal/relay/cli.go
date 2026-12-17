@@ -84,7 +84,7 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer, version 
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
-		st, err := OpenDir(*dir)
+		st, err := OpenDirReadOnly(*dir)
 		if err != nil {
 			return fail(err)
 		}
@@ -102,15 +102,30 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer, version 
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
-		res, err := ResetOwner(*dir, time.Now())
+		start := time.Now()
+		res, err := ResetOwner(*dir, start)
 		if err != nil {
 			return fail(err)
 		}
-		fmt.Fprintln(stdout, "The owner is forgotten: the old device can no longer manage this relay,")
-		fmt.Fprintln(stdout, "its remembered members, invites and guest passes are gone, and a running relay")
-		fmt.Fprintln(stdout, "closes its room within a few seconds. Claim the relay again with:")
+		fmt.Fprintln(stdout, "The owner is forgotten on disk: the old device can no longer manage this relay,")
+		fmt.Fprintln(stdout, "and its remembered members, invites and guest passes are gone.")
+		out, rs := WaitForReset(*dir, start, ResetWait)
+		switch out {
+		case ResetConfirmed:
+			fmt.Fprintf(stdout, "The running relay (pid %d) has confirmed that it has no owner and has closed its room.\n", rs.PID)
+		case ResetNoRelay:
+			fmt.Fprintln(stdout, "No running relay was found; the next start of the relay reads the new state.")
+		case ResetUnconfirmed:
+			fmt.Fprintf(stderr, "WARNING: the running relay (pid %d) did not confirm within %s that it has no owner.\n", rs.PID, ResetWait)
+			fmt.Fprintln(stderr, "The old owner may still be in control of the room until the service is restarted.")
+			fmt.Fprintln(stderr, "Restart it (for example `systemctl restart squadvoice-relay`), then claim the relay again.")
+		}
+		fmt.Fprintln(stdout, "Claim the relay again with:")
 		fmt.Fprintln(stdout)
 		printClaim(stdout, res)
+		if out == ResetUnconfirmed {
+			return 3
+		}
 		return 0
 	case "status":
 		if err := fs.Parse(rest); err != nil {
@@ -130,13 +145,13 @@ func printClaim(w io.Writer, res *InitResult) {
 // printStatus prints what an operator needs and no secret: no keys, no claim
 // code, no invite secrets, no addresses of members.
 func printStatus(w io.Writer, dir, version string) int {
-	st, err := OpenDir(dir)
+	st, err := OpenDirReadOnly(dir)
 	if err != nil {
 		fmt.Fprintln(w, "status: cannot open the data directory:", err)
 		return 1
 	}
 	fmt.Fprintf(w, "version: %s (protocol %d)\n", version, proto.Version)
-	state, err := st.Load()
+	state, err := st.LoadReadOnly() // status never changes a file
 	if err != nil {
 		if errors.Is(err, ErrNotInitialized) {
 			fmt.Fprintln(w, "initialised: no")

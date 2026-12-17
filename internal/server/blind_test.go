@@ -51,8 +51,8 @@ func TestOtherVersionInitGetsUpdateRequired(t *testing.T) {
 		d := append([]byte(nil), in.Datagram()...)
 		d[1] = ver
 		mk := proto.MAC1Key(h.ident.Public)
-		mac := macOf(mk, d[:proto.InitLen-16])
-		copy(d[proto.InitLen-16:], mac[:16])
+		mac := macOf(mk, d[:proto.InitNoiseEnd])
+		copy(d[proto.InitNoiseEnd:proto.InitBodyLen], mac[:16])
 		c := rawSocket(t)
 		c.WriteToUDPAddrPort(d, h.addr())
 		c.SetReadDeadline(time.Now().Add(2 * time.Second))

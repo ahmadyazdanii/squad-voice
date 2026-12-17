@@ -41,7 +41,7 @@ func TestRegistryRoundTrip(t *testing.T) {
 		big.Ended = append(big.Ended, PassID{byte(i), 1})
 	}
 	bs, err := big.Sign(o.sign)
-	if err != nil || len(bs) != MaxSignedRegistry || MaxSignedRegistry != 6991 {
+	if err != nil || len(bs) != MaxSignedRegistry || MaxSignedRegistry != 6995 {
 		t.Fatal(err, len(bs), MaxSignedRegistry)
 	}
 	// it still fits seven chunks of 1000 bytes and the pairwise plaintext limit
@@ -374,6 +374,44 @@ func TestRegistryEndedPasses(t *testing.T) {
 		forged := append(b, ed25519.Sign(o.sign, signedInput(LabelRegistry, b))...)
 		if _, err := ParseSignedRegistry(forged, o.pub()); err == nil {
 			t.Fatal("a malformed ended list was accepted")
+		}
+	}
+}
+
+func TestRegistryMinPass(t *testing.T) {
+	o, a := newTestDevice(t, 1), newTestDevice(t, 2)
+	r := testRegistry(t, o, 3, a)
+	r.MinPass = 0x01020304
+	r.Ended = []PassID{{7}}
+	signed, err := r.Sign(o.sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseSignedRegistry(signed, o.pub())
+	if err != nil || got.MinPass != 0x01020304 || len(got.Ended) != 1 {
+		t.Fatal(err, got)
+	}
+	// it sits right before the ended count
+	n := len(signed) - ed25519.SignatureSize
+	if want := []byte{1, 2, 3, 4, 1}; !bytes.Equal(signed[n-8-len(want):n-8], want) {
+		t.Fatalf("layout: % x", signed[n-8-len(want):n-8])
+	}
+	// a registry that is cut inside the number is malformed
+	body := signed[:n]
+	cut := bytes.Clone(body[:n-8-1-2])
+	if _, err := ParseSignedRegistry(append(cut, ed25519.Sign(o.sign, signedInput(LabelRegistry, cut))...), o.pub()); err == nil {
+		t.Fatal("a registry cut inside the minimum was accepted")
+	}
+	// EndsPass: below the minimum, or listed
+	g := newTestDevice(t, 5)
+	for _, c := range []struct {
+		issue uint32
+		id    PassID
+		ends  bool
+	}{{0x01020303, PassID{1}, true}, {0x01020304, PassID{1}, false}, {0x01020304, PassID{7}, true}, {0x7fffffff, PassID{8}, false}} {
+		p := &GuestPass{Room: testRoom, ID: c.id, Issue: c.issue, Guest: g.pub(), Name: "G"}
+		if got.EndsPass(p) != c.ends {
+			t.Fatalf("issue %x id %v: ends = %v", c.issue, c.id, !c.ends)
 		}
 	}
 }

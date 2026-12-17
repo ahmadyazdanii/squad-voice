@@ -350,6 +350,7 @@ func TestPCPRespectsGrantedLifetime(t *testing.T) {
 	gw := newFakeGW(t, "pcp")
 	gw.lifetime = 7
 	cfg := testCfg(t, gw, nil)
+	cfg.Timing.Lease = 10 * time.Second // the grant (7 s) is shorter than what we ask for
 	var renewAt time.Duration
 	cfg.Timing.RenewAfter = func(l time.Duration) time.Duration { renewAt = l; return 20 * time.Millisecond }
 	m, err := MapUDP(ctxT(t), 7788, cfg)

@@ -12,7 +12,7 @@ Everything a member sends (voice, share video and sound, music and its track dat
 | **Host (as a person)** | Everything a member can, plus admit and remove members, sign the member list. | Read a share it is not watching. Read anything sent before it joined, or after it left. |
 | **Member** | Read what is sent to the whole room (voice, music), and the shares it watches. | Read a share it does not watch. Read anything before it joined or after it was removed. |
 | **Removed member** | Keep what it already received. | Read anything sent after the removal, even if packets are still forwarded to it. |
-| **Strangers on the internet** | Send datagrams to the UDP port. | Get a reply or a session without a valid invite or membership. A stranger who knows the host key gets nothing but, for an Init of another version with a valid mac1, one 10-byte "update required" datagram. |
+| **Strangers on the internet** | Send datagrams to the UDP port. | Get a reply or a session without a valid invite or membership. A stranger who knows the host key gets only two kinds of answer: for an Init of another version with a valid mac1, one 10-byte "update required" datagram; and, when the host is busy, for an Init with a valid mac1 and no cookie, one 34-byte cookie reply (2.5.3), which holds no session and is sent to the address the Init came from only. |
 | **Holder of a leaked invite** | Knock until the invite is used, expired or revoked. | Get in without the host's approval (7.3). |
 | **Network observers** | See packet sizes, timing and the host's IP address. | Read headers or content (the transport layer is encrypted too). |
 
@@ -78,7 +78,11 @@ Items to verify before a release:
 - [ ] mac1 is checked before any X25519 operation, in constant time
 - [ ] Strangers without the host public key receive no reply
 - [ ] A rejected datagram produces no reply of any kind
-- [ ] Handshake rate limits are enforced (per IP and global)
+- [ ] Handshake rate limits are enforced (per IP and global), for Inits with a valid mac2; Inits without one share a separate bucket
+- [ ] Under load, an Init with a valid mac1 and no valid mac2 gets a cookie reply (2.5.3) and no curve work; the cookie is bound to the sender's address and port and changes every 2 minutes (the previous one stays valid)
+- [ ] A repeated Init gets its cached Response only while its session is unconfirmed; once the session is confirmed, a repeat gets nothing
+- [ ] Datagrams longer than 1200 bytes are dropped by their length. The receive loops read with a buffer that takes any size, so a stranger cannot stop a loop with an oversized datagram
+- [ ] A session that moves to a new address gets no video, share sound or music until a Ping from that address echoes its new roaming token (2.9.7); a notice Pong is limited to 5 a second per session
 - [ ] Unconfirmed session and waiting room limits are enforced
 - [ ] Handshake crypto runs on a separate goroutine with a bounded queue
 - [ ] Init timestamps are checked per client static key; stale or repeated timestamps are dropped
@@ -120,6 +124,8 @@ Items to verify before a release:
 - **Denial of service by flooding** a link is not prevented.
 - **Unsigned executable.** Windows SmartScreen warns on first run. (The in-app updater does not rely on code signing: it verifies its own signature, section 7.9.)
 - **Everyone must update to join.** Version 1 and version 2 apps cannot share a room; a v2 host answers an app of another version with "update required".
+- **A cut-off member can stay on an old list.** In a relay room, a forwarder that cuts a member off from the owner and from every other honest member keeps it on an old list (2.15.7). It still gets no key for a device that the documents do not name.
+- **A withheld registry is not prevented.** A forwarder that withholds the owner's newer registry keeps a member on an older one until that member meets the owner or someone who holds the newer registry (2.15.7). A withheld list, by contrast, is noticed within 2 s (2.15.1).
 
 ## 7.7 Screen sharing
 
@@ -152,7 +158,7 @@ Decoder and parser bounds:
 
 - A fragment is at most 1100 bytes, and a frame has at most 1024 fragments.
 - The viewer holds at most 64 frames and 4 MiB of incomplete frames.
-- The decoder refuses pictures larger than 1920 x 1088 or smaller than 16 x 16, and rebuilds itself.
+- Video size guard: before an access unit reaches the decoder, every sequence parameter set in it is checked. A picture larger than 1920 x 1088 or smaller than 16 x 16 (coded size included), a subset SPS, and an SPS that does not parse are refused. The access unit is counted as rejected, and the decoder is not rebuilt for it. An access unit is at most 4 MiB.
 - The forwarder never parses H.264 (it cannot: the content is sealed). It checks only the clear headers and the bounds.
 
 Rate limits and no amplification:
@@ -202,7 +208,7 @@ The design is in [10-updates.md](10-updates.md). The checklist:
 - **Self-test before swapping.** The new program must be a 64-bit Windows GUI executable and must answer `--update-selftest` with the expected version within 10 seconds.
 - **User consent.** Nothing is restarted or installed without the user choosing it, and never automatically in a room. "After I leave" is also the user's choice.
 - **Resume files.** DPAPI (current user) with a purpose string, 2 or 3 minute expiry, a random token on the command line, deleted before they are trusted, refused if corrupt, expired, from the future, for another kind or with a wrong token. Invite secrets exist only in this encrypted file. The host's file also carries the room ID, the epoch counter, the signed registry and rules and the signing keys of the people allowed once; **no content key is ever written**: after the restart every member makes new keys and a higher epoch. A banned or unapproved key is never admitted by a resume file (bans and removals are restored with it, and win over the "admitted" list).
-- **The signing key lives only in a GitHub Actions secret** (`SQUADVOICE_UPDATE_KEY`), is exposed to one step of the release workflow of a tag build, and is never printed. The step fails when the secret is missing. Tags are created by admins only, point to `main` and cannot be moved.
+- **The signing key lives only in a GitHub Actions secret** (`SQUADVOICE_UPDATE_KEY`). It is exposed only to the signing step of the **sign** job of a tag build. That job is a job of its own, on a fresh runner: the **build** job, which compiles the release, never sees the key, and the signing tool is compiled in an earlier step without the secret. The key is never printed, and the step fails when the secret is missing. Tags are created by admins only, point to `main` and cannot be moved (the build job checks that the tagged commit is on `main`).
 - **No tracking.** The update check sends an ordinary HTTPS request with the `User-Agent` `SquadVoice/<version>`. No installation id or user name.
 
 Threat notes:
@@ -226,7 +232,9 @@ The relay is documented in [12-relay.md](12-relay.md); its threat model is 11.3.
 - [ ] State: directory 0700, files 0600, written atomically; a damaged or inconsistent file stops the relay from starting and nothing is ever reset silently (tested for every file).
 - [ ] The claim code is 80 bits, single use, valid 10 minutes, stored only as hashes, and rate limited like handshakes.
 - [ ] Logs hold no names, keys, content or IP addresses (unless `--log-ips`).
-- [ ] The Docker image runs as an unprivileged user and holds only the static binary.
+- [ ] The Docker image runs as an unprivileged user and holds only the static binary. Its base images are pinned by digest, and the release workflow's actions are pinned by commit.
+- [ ] `reset-owner` fails closed: while the relay has an owner, a claim file it cannot read closes the room (the relay cannot tell whether it was told to forget its owner). `reset-owner` waits up to 5 s for a running relay to confirm that it has no owner, and exits with code 3 and a warning if it does not.
+- [ ] The relay binary is built in the build job of the release workflow, listed in `SHA256SUMS.txt` and covered by a build provenance attestation (12.2). A checksum from the same release page does not help if that page is compromised; the attestation does not depend on it.
 
 Known limits specific to the relay: the owner's invites are stored on the relay (they only open the waiting room); bans from a kick last until the relay restarts; a relay operator sees metadata (11.3); handshake attempts by someone who has the relay address are bounded by the handshake limits, not free of cost.
 
@@ -243,6 +251,9 @@ The rules are in [02-protocol.md](02-protocol.md) section 2.15; the reasons in 1
 - [ ] A removed member (the owner's registry no longer holds it, its switch is off, its guest pass ended) reads nothing sealed after the members learned it, even if the forwarder keeps routing to it (test).
 - [ ] The owner's app removes a kicked remembered member from the registry before it asks the relay to kick it, so the removal survives a restart of the relay. "Allow and remember" pushes the registry to the relay before it decides.
 - [ ] No secret is stored by the relay support: `relays.json` holds the relay address, the room ID and a label (and the signed RelayMove); the claim code is never kept; no key of the content layer is written anywhere; the registry, rules and the guest's own pass saved with a room are public signed documents.
+- [ ] A guest pass carries an issue number, and the registry's minimum kills every pass with a lower number for good, so a pass cannot come back when the list of ended IDs is cut. A damaged or missing passes file of the owner means that no pass ever issued is alive (2.14).
+- [ ] While the owner is present, a member that accepts a newer registry which drops a listed person waits 2 s for the owner's new list and then works as if the owner were away. Only the owner's signed registry counts as evidence for this wait, so a forwarder or another member cannot start it with a fake epoch (2.15.1).
+- [ ] A device that a member may not give a key any more gets a new key at most once a second, and never a key it made before it lost its state (2.12.3, 2.15.5).
 
 Known limits of the room without its owner (in addition to 11.11): a person allowed once is sent the registry (so that it can tell the remembered members from strangers while the owner is away), so it learns the names and keys of every remembered member, also of those who are not there; the names a relay operator can read are the ones the owner signed into the registry and into the pass of a guest (the pass is sent to the relay when the owner allows once); a member that never met the owner or anybody with a newer registry keeps trusting the one it saved; a guest that vanishes without saying so (a crash) keeps its pass until the owner's app gives up on it (3 minutes after the relay stopped listing it) and signs it into the registry, so until a member gets that registry a forwarder that readmits it can keep it talking to that member; a kicked guest is listed at once; the first key after the owner returns or leaves is announced 250 ms before it seals, so a newcomer hears a member 250 ms later; a forwarder that tells members "no owner" while the owner is present moves them to the away rules until the owner's next member list (any join or leave).
 
@@ -257,6 +268,12 @@ Applies to a room hosted on this PC (the code is in `internal/nat`, with the set
 - [ ] **No personal data in the router.** The mapping description is `SquadVoice`.
 - [ ] **PCP and NAT-PMP packets** go only to the default gateway, UDP 5351. PCP uses a random 96-bit nonce; an answer counts only if it comes from the gateway's address and port, with our nonce, protocol and internal port (NAT-PMP: the opcode and internal port). Lengths are checked strictly and the parsers are fuzzed. The lifetime the gateway gives is respected. Only one mapping is ever kept: PCP is tried first, then NAT-PMP, then UPnP (whose search runs at the same time but maps nothing unless the others failed). On stop the mapping is deleted (lifetime 0).
 - [ ] **A record of what was mapped** is kept in `portmap.json` in the data folder (mode 0600, written atomically): the method, the gateway (UPnP control URL, or the gateway address), the protocol, the external and internal port, the internal address, whether the lease is permanent, the PCP nonce and the time. The record is written before the request and removed after the router confirmed the delete. It holds addresses of the local network, and never a claim code or a key of the content layer. At the next start with the permission on, or when the user switches it off, a leftover mapping is removed, in the background and within a bounded time, only if the router says it still points to an address this PC has now; a mapping of another device is never touched, and one that cannot be checked is not deleted blindly (it ends with its lease; the record of a permanent one is kept, so that a later start can try again). With nothing recorded nothing is sent. A record whose router is not found stays for up to 30 days.
+- [ ] **UPnP HTTP rules** (`internal/nat/upnp_http.go`). Every UPnP request goes through one client that reaches only an address on this PC's own networks: a private IPv4 or link-local IPv4 address, or a link-local or unique-local IPv6 address, on a network an adapter of this PC is attached to, and never this PC's own address. Only `http`; the host must be an IP literal, so no name is looked up; no proxy, no keep-alive, and redirects are refused. A response is capped at 256 KiB (a cut-off body is an error, not a short document) and the headers at 32 KiB. A service's control URL must be on the same host as its device description.
+- [ ] **Candidates.** A search for devices waits at most 6 s. At most 4 gateways are tried, those on the default gateway's address first.
+- [ ] **Time limits.** One UPnP request waits at most 3 s, and a whole mapping at most 20 s. Failed renewals are retried after 1, 2 and 5 minutes.
+- [ ] **Lease clamp.** The lease asked for is one hour. A renewal waits half of the lease the router grants, and at least 30 s, however short that lease is.
+- [ ] **Records kept on silence.** When a PCP or NAT-PMP cleanup gets no answer, the record is kept for as long as a lease can last, because the request may have arrived and only the answer been lost. After that it is dropped, since the mapping is gone in any case.
+- [ ] **Permanent leftovers.** A permanent UPnP mapping never ends by itself, so its record is kept until it is checked (a record whose router is not found is kept for at most 30 days). A leftover that points at an address this PC has now is deleted. A leftover whose address is no longer this PC's is only dropped from the record, unless it is permanent and carries our description: then it is deleted too, so that another device is not kept open for good. A leftover that cannot be checked is never deleted blindly; a temporary one ends with its lease.
 - [ ] **A failure is reported, not hidden.** A failed renewal is retried after 1, 2 and 5 minutes; when the lease has run out the status is "lost", the warning shows in the host panel and the search starts again (so a router that restarted is repaired).
 - [ ] **No address in logs or messages.** The status text for a failure is a short sentence without addresses; the log says only the method and a reason.
 - [ ] **CGNAT and VPN detection** compares the router's own external address with the one STUN sees and sends nothing new to anyone: a private or shared (100.64.0.0/10) router address is CGNAT or a second router; a public one that differs from the STUN address is a VPN (or a second router).
@@ -266,3 +283,25 @@ Known limits: a router can ignore all three protocols (then the user forwards th
 ## 7.12 What the screens say (phase 5)
 
 The choice of where to host says only what is true: on this PC guests see your IP address; on a relay the relay operator sees who is connected and when, and their IP addresses, but not what is said, shared or written (7.9, 11.3). The relay address (it contains the relay's IP address) is shown masked, is never put in a toast, a log or a message, and the claim code leaves its field when **Claim** is pressed and is never kept.
+
+## 7.13 Security review (phase 6, December 2026)
+
+Phase 6 is a security review of phases 1 to 5 (the roadmap in 11.12). It was made in three separate reviews, one for each area (end-to-end authority; the forwarder and the relay; the client's outer edges: router port, updater, media, names), each against all attackers of 7.1. Every finding was checked against the code and fixed, except the accepted ones below:
+
+| Severity | Found | Fixed |
+|----------|-------|-------|
+| High | 1 in the end-to-end authority (which channel a member list may come from, 2.12) | yes |
+| High | 1 in the receive loops (a stranger's datagram could stop a loop, 7.5) | yes |
+| Medium | 9 (replay after a forced new channel, a withheld list, passes of an earlier run, a saved room that went back; `reset-owner` as root, handshake lockout, invites in a locked room; UPnP requests aimed elsewhere, endless gateways) | yes |
+| Low | 16 | yes, except the first accepted item about recorded Inits below |
+
+The work also found a fault that was no attack: after the host restarted, a guest that came back before the host's own client could take another member's channel for the host's and never get into the room (2.12).
+
+What stays accepted (the known limits, with their sections):
+
+- **No outside review.** No independent external review was made (11.12).
+- **A recorded Init may get one answer after a relay restart.** A restart empties the table of Init timestamps, so a recorded Init with a valid mac1 and an approved key gets one 62-byte Response to its source. That session is unconfirmed and no session comes of it: nobody can send a valid Data packet without the transport keys, so it expires after 5 s.
+- **Flooding a link** is not prevented (7.6).
+- **Metadata** is visible to the forwarder and to a relay operator (7.6, 11.3).
+- **A member cut off from the owner** can stay on an old list (2.15.7, 7.6).
+- **Members can forge each other's media** (7.6).
