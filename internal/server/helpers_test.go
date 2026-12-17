@@ -185,10 +185,19 @@ func newPeer(t *testing.T, name string) *peer {
 }
 
 func newPeerKey(t *testing.T, name string, key proto.Keypair) *peer {
+	return newPeerTm(t, name, key, nil)
+}
+
+// newPeerTm is newPeerKey with the client timings adjusted by tm.
+func newPeerTm(t *testing.T, name string, key proto.Keypair, tm func(*client.Timings)) *peer {
 	t.Helper()
 	p := &peer{key: key, voice: map[uint8]int{}}
+	ctm := cliTimings()
+	if tm != nil {
+		tm(&ctm)
+	}
 	p.Session = client.New(client.Config{
-		Key: key, Name: name, Timings: cliTimings(), Bind4: "127.0.0.1:0",
+		Key: key, Name: name, Timings: ctm, Bind4: "127.0.0.1:0",
 		OnVoice: func(u uint8, _ uint16, _ byte, _ []byte) {
 			p.mu.Lock()
 			p.voice[u]++

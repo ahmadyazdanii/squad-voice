@@ -425,8 +425,13 @@ func TestHostStopNotifiesClients(t *testing.T) {
 // Rebinds the old port after a restart, so it must not run in parallel with
 // tests that bind ephemeral ports.
 func TestReconnectAfterServerRestart(t *testing.T) {
-	h := newHost(t, hostOpts{})
-	a := newPeer(t, "Al")
+	// Between the abort and the new server come the test's own polling and the
+	// start of a server, which a loaded runner can stretch past the 2 s give-up
+	// of the shared test timings. A client that gave up is Ended for good, so
+	// both clients keep trying for longer than the test waits.
+	patient := func(tm *client.Timings) { tm.ReconnectGiveUp = 30 * time.Second }
+	h := newHost(t, hostOpts{cliTm: patient})
+	a := newPeerTm(t, "Al", kp(t), patient)
 	h.join(t, a, true)
 	addr := h.addr()
 	h.srv.Abort() // crash: no Bye
