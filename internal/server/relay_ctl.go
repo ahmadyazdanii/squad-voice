@@ -200,9 +200,6 @@ func (s *Server) uidIsOwner(uid uint8) bool {
 
 // ------------------------------------------------------------------ claim
 
-// relayClaim completes a claim: the claimer proves its signing key and room ID,
-// the relay stores them as the owner (before it commits to memory), forgets the
-// claim code, and the claim session becomes the owner's session.
 // reAckClaim answers a claim that arrives again on the session that won it: the
 // client sends the claim until it is acknowledged, and its first ack may have
 // been lost. It answers only the owner's own session, and only for the claim
@@ -221,6 +218,9 @@ func (s *Server) reAckClaim(sc *sess, pl []byte) {
 	}
 }
 
+// relayClaim completes a claim: the claimer proves its signing key and room ID,
+// the relay stores them as the owner (before it commits to memory), forgets the
+// claim code, and the claim session becomes the owner's session.
 func (s *Server) relayClaim(sc *sess, pl []byte) {
 	// The reader that runs this is busy until it returns (it saves the owner to
 	// disk), so the session's packets wait in the socket and its last receive

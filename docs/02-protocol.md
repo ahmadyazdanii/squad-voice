@@ -887,7 +887,7 @@ The Status message (2.9.2) carries the user ID of the owner while the owner is c
 
 ### 2.13.3 Owner control messages (Data payload types 0x20 to 0x2E)
 
-Only the owner's own admitted session may send 0x21 to 0x29; from any other session they are dropped without an answer. 0x20 is accepted only on a claim session. Parsers demand the exact length; all integers are big endian. Messages 0x21 to 0x29 start with `type | seq(2)`; the relay answers each with an Ack and answers a retransmission (same seq, remembered for the last 128) with the first result without doing the work again. The sender retransmits until it is answered.
+Only the owner's own admitted session may send 0x21 to 0x29; from any other session they are dropped without an answer. 0x20 is accepted only on a claim session; once that session has won the claim, a repeated 0x20 with the same keys and room is answered with Ack OK again and changes nothing (the first Ack may have been lost). Parsers demand the exact length; all integers are big endian. Messages 0x21 to 0x29 start with `type | seq(2)`; the relay answers each with an Ack and answers a retransmission (same seq, remembered for the last 128) with the first result without doing the work again. The sender retransmits until it is answered.
 
 | Type | Message | Layout after the type byte |
 |---|---|---|
