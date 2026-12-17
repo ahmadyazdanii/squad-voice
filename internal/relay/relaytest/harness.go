@@ -191,6 +191,16 @@ func (r *Relay) cfg(d *Device) relayctl.DialConfig {
 	return relayctl.DialConfig{Relay: &a, Key: d.Key, HandshakeTimeout: 900 * time.Millisecond, PingEvery: 100 * time.Millisecond}
 }
 
+// Patient returns cfg with a handshake timeout for a call that is expected to
+// succeed: the claim of a relay. A claim waits for the relay to save the owner
+// to disk and answer, and on a loaded test machine that can take seconds. The
+// short timeout of cfg is for calls that are expected to fail, so that they fail
+// quickly.
+func Patient(cfg relayctl.DialConfig) relayctl.DialConfig {
+	cfg.HandshakeTimeout = 5 * time.Second
+	return cfg
+}
+
 // Claim claims the relay with the code of init and returns the owner's session.
 func (r *Relay) Claim(o *Owner) *relayctl.Conn {
 	r.T.Helper()
@@ -200,7 +210,7 @@ func (r *Relay) Claim(o *Owner) *relayctl.Conn {
 // ClaimWith claims with an explicit code.
 func (r *Relay) ClaimWith(o *Owner, code string) *relayctl.Conn {
 	r.T.Helper()
-	c, err := relayctl.Claim(context.Background(), r.cfg(o.Device), code, o.Sign, o.Room)
+	c, err := relayctl.Claim(context.Background(), Patient(r.cfg(o.Device)), code, o.Sign, o.Room)
 	if err != nil {
 		r.T.Fatalf("claim: %v", err)
 	}
