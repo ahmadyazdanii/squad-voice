@@ -603,8 +603,8 @@ UNIT_EOF
 }
 
 wait_active() {
-  local i
-  for i in 1 2 3 4 5 6 7 8 9 10; do
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
     if svc_active; then
       sleep 1
       if svc_active; then return 0; fi
@@ -662,7 +662,9 @@ firewall_rules() { # PORT
   fi
   if firewalld_active; then
     if confirm "Open UDP port $port in firewalld?" y; then
-      firewall-cmd --permanent --add-port="$port/udp" >/dev/null && firewall-cmd --reload >/dev/null || die "firewalld: could not open $port/udp."
+      if ! { firewall-cmd --permanent --add-port="$port/udp" >/dev/null && firewall-cmd --reload >/dev/null; }; then
+        die "firewalld: could not open $port/udp."
+      fi
       ok "firewalld: UDP $port opened (permanent)"
     fi
     return 0
