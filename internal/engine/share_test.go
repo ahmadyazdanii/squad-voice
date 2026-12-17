@@ -774,8 +774,14 @@ func TestHostRelayVideoAccounting(t *testing.T) {
 	if a.VoiceUpBytes != a.UpBytes-a.VideoUpBytes || a.VoiceDownBytes != a.DownBytes-a.VideoDownBytes {
 		t.Errorf("voice is not total minus video: %+v", a)
 	}
-	if a.VoiceUpBytes > a.VideoUpBytes/4 || a.VoiceDownBytes > a.VideoDownBytes/4 {
-		t.Errorf("voice %d/%d looks inflated by video %d/%d", a.VoiceUpBytes, a.VoiceDownBytes, a.VideoUpBytes, a.VideoDownBytes)
+	// The host's voice is what the guests count as voice on their side. The
+	// fake microphones keep talking, so voice grows with the length of the
+	// run while the video does not: compare it with the guests, not with the
+	// video, or a slow run looks inflated.
+	guestVoiceDown := (b.DownBytes - b.VideoDownBytes) + (c.DownBytes - c.VideoDownBytes)
+	guestVoiceUp := (b.UpBytes - b.VideoUpBytes) + (c.UpBytes - c.VideoUpBytes)
+	if !close(a.VoiceUpBytes, guestVoiceDown) || !close(a.VoiceDownBytes, guestVoiceUp) {
+		t.Errorf("host voice %d/%d, guests counted %d/%d: relayed video is counted as voice", a.VoiceUpBytes, a.VoiceDownBytes, guestVoiceDown, guestVoiceUp)
 	}
 	if b.VideoDownBytes != 0 || c.VideoUpBytes != 0 {
 		t.Errorf("wrong direction: sharer down %d, viewer up %d", b.VideoDownBytes, c.VideoUpBytes)
