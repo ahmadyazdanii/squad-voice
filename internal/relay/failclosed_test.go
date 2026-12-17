@@ -49,7 +49,7 @@ func newOwnedRelay(t *testing.T) *ownedRelay {
 		t.Fatal(err)
 	}
 	o.addr = relaywire.Address{Key: k.Public, Candidates: []netip.AddrPort{o.run.Addr}}
-	o.conn, err = relayctl.Claim(context.Background(), o.cfg(o.owner.Device), res.ClaimCode, o.owner.Sign, o.owner.Room)
+	o.conn, err = relayctl.Claim(context.Background(), relaytest.Patient(o.cfg(o.owner.Device)), res.ClaimCode, o.owner.Sign, o.owner.Room)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestResetFlagIsClearedOnceApplied(t *testing.T) {
 	})
 	// the new owner claims with the new code and is not removed by the old flag
 	n := relaytest.NewOwner(t)
-	c, err := relayctl.Claim(context.Background(), o.cfg(n.Device), res.ClaimCode, n.Sign, n.Room)
+	c, err := relayctl.Claim(context.Background(), relaytest.Patient(o.cfg(n.Device)), res.ClaimCode, n.Sign, n.Room)
 	if err != nil {
 		t.Fatal(err)
 	}

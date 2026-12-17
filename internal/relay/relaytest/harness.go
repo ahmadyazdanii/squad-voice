@@ -42,13 +42,16 @@ type Options struct {
 	Listen string
 }
 
-// Timings are the short timers harness relays use.
+// Timings are the short timers harness relays use. UnconfirmedTTL is the
+// product default, not a short one: a client has to send its first packet
+// within it after the handshake, and on a loaded test machine (a CI runner) a
+// client can be paused for much longer than a second between the two.
 func Timings(window time.Duration) server.Timings {
 	if window <= 0 {
 		window = 1500 * time.Millisecond
 	}
 	return server.Timings{
-		UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: 1500 * time.Millisecond,
+		UnconfirmedTTL: 5 * time.Second, SilenceTimeout: 1500 * time.Millisecond,
 		WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,
 		StatusInterval: 100 * time.Millisecond, Tick: 20 * time.Millisecond,
 		LinkStatsInterval: 100 * time.Millisecond, ReconnectWindow: window,
@@ -188,6 +191,16 @@ func (r *Relay) cfg(d *Device) relayctl.DialConfig {
 	return relayctl.DialConfig{Relay: &a, Key: d.Key, HandshakeTimeout: 900 * time.Millisecond, PingEvery: 100 * time.Millisecond}
 }
 
+// Patient returns cfg with a handshake timeout for a call that is expected to
+// succeed: the claim of a relay. A claim waits for the relay to save the owner
+// to disk and answer, and on a loaded test machine that can take seconds. The
+// short timeout of cfg is for calls that are expected to fail, so that they fail
+// quickly.
+func Patient(cfg relayctl.DialConfig) relayctl.DialConfig {
+	cfg.HandshakeTimeout = 5 * time.Second
+	return cfg
+}
+
 // Claim claims the relay with the code of init and returns the owner's session.
 func (r *Relay) Claim(o *Owner) *relayctl.Conn {
 	r.T.Helper()
@@ -197,7 +210,7 @@ func (r *Relay) Claim(o *Owner) *relayctl.Conn {
 // ClaimWith claims with an explicit code.
 func (r *Relay) ClaimWith(o *Owner, code string) *relayctl.Conn {
 	r.T.Helper()
-	c, err := relayctl.Claim(context.Background(), r.cfg(o.Device), code, o.Sign, o.Room)
+	c, err := relayctl.Claim(context.Background(), Patient(r.cfg(o.Device)), code, o.Sign, o.Room)
 	if err != nil {
 		r.T.Fatalf("claim: %v", err)
 	}

@@ -81,8 +81,14 @@ func (r *reader) relayOwnerMsg(sc *sess, pl []byte, now int64) {
 	s := r.s
 	st := sc.state.Load()
 	if pl[0] == relaywire.MsgClaim {
-		if sc.mode == proto.ModeClaim && st == stClaim && sc.claiml.allowAt(now, 5, 5) {
+		if sc.mode != proto.ModeClaim || !sc.claiml.allowAt(now, 5, 5) {
+			return
+		}
+		switch st {
+		case stClaim:
 			s.relayClaim(sc, pl)
+		case stAdmitted:
+			s.reAckClaim(sc, pl)
 		}
 		return
 	}
@@ -194,10 +200,33 @@ func (s *Server) uidIsOwner(uid uint8) bool {
 
 // ------------------------------------------------------------------ claim
 
+// reAckClaim answers a claim that arrives again on the session that won it: the
+// client sends the claim until it is acknowledged, and its first ack may have
+// been lost. It answers only the owner's own session, and only for the claim
+// that made this owner; it changes nothing.
+func (s *Server) reAckClaim(sc *sess, pl []byte) {
+	c, err := relaywire.ParseClaim(pl)
+	if err != nil || !s.ownerKeyIs(sc.key) {
+		return
+	}
+	s.mu.RLock()
+	o := s.rel.owner
+	same := o != nil && o.X25519 == sc.key && o.Ed25519 == c.Ed25519 && o.Room == c.Room
+	s.mu.RUnlock()
+	if same {
+		s.sendAck(sc, c.Seq, relaywire.AckOK)
+	}
+}
+
 // relayClaim completes a claim: the claimer proves its signing key and room ID,
 // the relay stores them as the owner (before it commits to memory), forgets the
 // claim code, and the claim session becomes the owner's session.
 func (s *Server) relayClaim(sc *sess, pl []byte) {
+	// The reader that runs this is busy until it returns (it saves the owner to
+	// disk), so the session's packets wait in the socket and its last receive
+	// time does not move. The silence check must not drop the session meanwhile.
+	sc.busy.Store(true)
+	defer func() { sc.lastRecv.Store(time.Now().UnixNano()); sc.busy.Store(false) }()
 	rel := s.rel
 	c, err := relaywire.ParseClaim(pl)
 	if err != nil {
