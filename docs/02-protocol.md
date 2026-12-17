@@ -40,6 +40,7 @@ Noise prologue: the ASCII string `squadvoice/2`. Pairwise channels use the prolo
 | `0x01` | Init | client to server | Noise message 1, plus mac1 |
 | `0x02` | Response | server to client | Noise message 2 |
 | `0x03` | Update required | server to client | the answer to an Init of another version (2.5.2) |
+| `0x04` | Cookie reply | server to client | the answer to an Init with no valid mac2, when the host is busy with strangers (2.5.3) |
 | `0x10` | Data | both | session-encrypted datagram |
 
 Payload message types inside Data are listed in section 2.9.2.
@@ -48,14 +49,15 @@ Payload message types inside Data are listed in section 2.9.2.
 
 Client is the Noise initiator. The client pins the host static public key from the invite (or from its saved room).
 
-### 2.4.1 Wire layout (164 bytes)
+### 2.4.1 Wire layout (180 bytes)
 
 | Offset | Size | Field | Notes |
 |--------|------|-------|-------|
 | 0 | 1 | type | `0x01` |
 | 1 | 1 | version | `2` |
 | 2 | 146 | Noise message 1 | see 2.4.2 |
-| 148 | 16 | mac1 | see 2.4.3 |
+| 148 | 16 | mac1 | see 2.4.4 |
+| 164 | 16 | mac2 | see 2.4.5. Zeros when the sender holds no cookie |
 
 ### 2.4.2 Noise message 1 (146 bytes)
 
@@ -81,6 +83,13 @@ Client is the Noise initiator. The client pins the host static public key from t
   - data = all bytes of the datagram before mac1 (bytes 0 to 147)
 - mac1 is checked **first**, in constant time, before any curve operation.
 - A datagram with an invalid mac1 is dropped silently. Strangers without the host public key cannot make the host perform public-key work or receive a reply.
+
+### 2.4.5 mac2 and the cookie
+
+- mac2 = first 16 bytes of BLAKE2s-256 keyed with a cookie, over bytes 0 to 163 of the Init (everything before mac2).
+- The cookie is the first 16 bytes of BLAKE2s-256 keyed with the host's secret, over the sender's address (an IPv4 address as 16 bytes) and port. It is made for one address and one port only.
+- The host's secret changes every **2 minutes**. The previous secret stays valid, so a cookie lives at least 2 minutes.
+- An Init with a valid mac2 has proved that its sender receives at the address it sends from. An Init with no valid mac2 has not. mac2 is checked after mac1 and costs only hashes: no curve work and no state per source address.
 
 ## 2.5 Response (0x02)
 
@@ -115,6 +124,21 @@ A v2 host that receives an Init whose **mac1 is valid** but whose version byte i
 
 It is 10 bytes, much smaller than the Init, so it cannot amplify. The mac1 construction is the same in every version, so the host decides without any public-key work. A v2 client that receives it (or sees it for its own Init) ends with "update required" and shows that the room runs another version. A datagram without a valid mac1 gets no answer at all.
 
+### 2.5.3 Cookie reply (0x04)
+
+When the host is busy with strangers, it answers an Init whose **mac1 is valid but whose mac2 is not**, instead of doing public-key work for it. This happens when the shared bucket of such Inits (20 a second, burst 50, all sources together) is empty. All cookie replies and update-required answers together are capped at 1000 a second (burst 1000).
+
+| Offset | Size | Field | Notes |
+|--------|------|-------|-------|
+| 0 | 1 | type | `0x04` |
+| 1 | 1 | version | `2` |
+| 2 | 16 | mac1 | the mac1 of the Init it answers, so only the sender of that Init recognises it |
+| 18 | 16 | cookie | see 2.4.5 |
+
+It is 34 bytes, smaller than an Init, so it cannot amplify traffic. It creates no session.
+
+What the client does: it keeps the cookie for **2 minutes**, per host address and per local port. It accepts a reply only if it echoes the mac1 of its own current Init and comes from the address it sent to. It then repeats the Init at once, with mac2 made from the cookie. A reply that brings the cookie it already holds does nothing, so replies cannot make it loop.
+
 ## 2.6 PSK selection
 
 The Noise `psk2` pattern uses a 32-byte PSK chosen by the server from the Init:
@@ -133,11 +157,12 @@ Client-side result: if no Response arrives within **5 s**, the client reports th
 - The server stores the greatest Init timestamp seen for each client static public key.
 Checks, in order:
 
-1. An exact retransmit (byte-identical Init) receives the cached Response.
+1. An exact repeat of an Init (byte-identical, mac2 aside) receives the cached Response, and only while its session is still unconfirmed. A repeat for a confirmed session gets nothing.
 2. An Init whose timestamp is **lower than or equal to** the stored value is dropped.
 
 - Timestamps are stored only for Inits that pass authorization (valid invite or approved member), so the table stays bounded.
-- The client retransmits a byte-identical Init every **250 ms**.
+- The client retransmits a byte-identical Init every **250 ms**. A client that gets a cookie reply (2.5.3) sends the Init again at once, with mac2.
+- The client never sends an Init timestamp that is not greater than the last one it sent. It takes the timestamps from a stamper that keeps the greater of the clock and one more than the last value, and stores that value in `init-stamp` in its data folder. So a clock that goes back does not lock the device out.
 
 ## 2.8 Session rules and limits
 
@@ -147,9 +172,12 @@ Checks, in order:
 
 | Limit | Value |
 |-------|-------|
-| Handshakes per source IP | 5/s, burst 10 |
-| Handshakes, global | 50/s |
-| Unconfirmed sessions | 8 maximum |
+| Handshakes per source IP (Inits with a valid mac2) | 5/s, burst 10. A whole /64 counts as one source for IPv6 |
+| Handshakes, global (Inits with a valid mac2) | 500/s, burst 500 |
+| Inits with a valid mac1 but no valid mac2, all sources together | 20/s, burst 50. An Init beyond it gets a cookie reply (2.5.3) if the cap of cookie replies allows, and nothing otherwise |
+| Cookie replies and update-required answers, all sources together | 1000/s, burst 1000 |
+| Unconfirmed sessions of people who are not approved | 8 maximum. One unconfirmed session per key; a person who is approved has one of its own |
+| Invite rejected while the room is full or locked | one unconfirmed rejected session per invite |
 | Waiting room | 4 maximum |
 | Waiting per static key | 1 maximum |
 | Waiting room timeout | 2 min |
@@ -249,8 +277,9 @@ Sent every **1 s**, and immediately when state changes.
 | state flags | 1 | bit 0 = muted, bit 1 = deafened, bit 2 = the received-loss byte is downlink loss measured from the packet counters, bit 3 = this client listens to the music player (it understands the music messages and has not muted the Music player) |
 | last RTT | 2 (u16) | milliseconds |
 | received loss | 1 (u8) | percent. Downlink loss when state flags bit 2 is set |
+| echo token | 8 | the roaming token of the newest Pong this client received, zero before the first. It proves that the client receives at the address it sends from (2.9.7) |
 
-Payload size: 13 bytes.
+Payload size: 21 bytes.
 
 Loss measurement: each receiver measures loss from the AEAD packet counter over a 15 s window and reports it only after at least 10 expected packets. Late or reordered packets are not loss.
 
@@ -259,9 +288,10 @@ Loss measurement: each receiver measures loss from the AEAD packet counter over 
 | Field | Size | Notes |
 |-------|------|-------|
 | message type | 1 | `0x04` |
-| echoed timestamp | 8 (u64) | copy of the Ping timestamp |
+| echoed timestamp | 8 (u64) | copy of the Ping timestamp. Zero in the notice Pong sent to a new address (2.9.7) |
+| roaming token | 8 | the session's token for the address the Pong goes to (2.9.7) |
 
-Payload size: 9 bytes.
+Payload size: 17 bytes.
 
 #### Roster s2c (0x05)
 
@@ -579,9 +609,11 @@ A client keeps reconnecting for `seconds` (clamped to 10 to 180) instead of givi
 
 - Names live only in the host-signed member list (2.12.3); the forwarder never sees one. (A v1 Init carried the name; in v2 those bytes are reserved and zero.)
 - Must be valid UTF-8.
-- Control characters, bidi-override characters, and invisible characters are removed.
-- Maximum 32 bytes.
-- The host gives duplicate names a ` (2)` suffix when it signs the list, so the rule is the same for everybody.
+- Cleaning (`SanitizeName`): control, bidi-override and invisible characters are removed, including the default-ignorable ones (for example U+034F, U+2065, the variation selectors and the tag characters). Runs of whitespace become one space, and leading and trailing whitespace is removed. A run of more than 3 combining marks is cut down to 3.
+- Maximum 32 bytes, cut on a character boundary. An empty result becomes `Player`.
+- Comparison (`NameKey`) is only for telling names apart, never for display or for the wire. It folds compatibility forms (NFKC), case, Arabic yeh, alef maksura and kaf to their Persian forms, tatweel and harakat, Arabic-Indic and Persian digits to ASCII, and a small set of Cyrillic and Greek letters that look like Latin ones. Two names with the same key are shown as one, so they must be told apart.
+- Names signed by an older version stay readable: a name that only the earlier, laxer cleaning left alone is still accepted and is cleaned before it is shown or compared.
+- The host gives duplicate names a ` (2)` suffix when it signs the list (the first free number, compared by the comparison key), so the rule is the same for everybody.
 
 ### 2.9.6 State synchronization
 
@@ -590,6 +622,15 @@ There is no reliable stream. This holds for the pairwise channels too (2.12): ev
 In particular: State is resent periodically as full snapshots (Roster at once on a real change, otherwise every 3 s or 5 s; Ping every 1 s; LinkStats every 3 s; Status every 1 s while waiting). Packet loss self-heals, and there is no head-of-line blocking.
 
 Screen sharing state is soft state too. A share (ShareState) is sent every **1 s**, and the server drops it **3 s** after its last refresh. A watch (Watch) is sent every **1 s** and expires **3 s** after its last refresh. Feedback (ViewerFeedback, SharerFeedback) is sent every **500 ms**, and each message replaces the one before. A lost message is repaired by the next one.
+
+### 2.9.7 Roaming
+
+A session moves to the address of its newest authenticated packet (2.9.1). Whoever holds a session's keys could otherwise send a valid packet with a false source address and make the forwarder send bulk data to a stranger. So a session has a **roaming token**, which is 8 bytes and new for every address:
+
+- Every Pong carries the session's token for the address it goes to. A Ping echoes the newest token it received (the echo token of 2.9.2).
+- A new address (a packet that moves the session) gets a new token, and the forwarder at once sends that address a **notice Pong** with the token and timestamp zero. The notice is limited to 5 a second per session. The client answers a new token with a Ping, so a real change of address is proven after about one round trip.
+- Until a Ping from the current address echoes the current token, the forwarder sends the session **no bulk data**: video (VideoS2C, repairs included), share sound (ShareAudioS2C), and music audio and track data (MusicAudioS2C, MusicMetaS2C). Voice and control traffic still go.
+- The address a session was confirmed on counts as proven from the start.
 
 ## 2.10 Invite code
 
@@ -759,6 +800,12 @@ signature(64) = Ed25519("squadvoice e2e v2 roster" || everything above)
 
 At most 32 members, strictly ascending user IDs, canonical names. A member accepts a list only if it is signed by the pinned host key, is for this room and has a higher epoch than the last accepted. The host makes a list when a person is admitted, leaves, is removed or renamed, when the forwarder's admitted users and the join requests agree (the user ID of the forwarder must carry the device key of the join request), and when a listed member opens a new channel to the host (it may have restarted). The epoch counter is persisted and only goes up, across restarts and updates.
 
+**What a member accepts.** A member list counts only when it arrives on a channel that proved the **pinned** host device key. The user ID the forwarder calls the host is only a routing hint, which a forwarder can lie about; a validly signed list stays valid for ever, so a list on any other channel is not accepted. The host lists a person only under the user ID whose forwarder key equals the key in that person's join request. A user ID that a device gets after another member had it is therefore not that member's place, and the device is listed only if its own join request checks out.
+
+**New channels of a listed member.** When a listed member opens a new channel to the host (it may have restarted, so its keys are gone), the host holds the old list back from that member until a new list is signed. The first such channel makes a new list at once; after that the host makes at most one list per **2 s** for these channels (`bumpGap`). Members that wait together share one list.
+
+**No key twice.** A member never gives a device a key it made before that device lost its state. A device that lost its state is a device whose channel was replaced by a new one, or that comes back under another user ID while the old one still listed, so its keyring is empty. The sender's record of which keys went to a device, and over which channel, is kept per device key (`mayGiveLocked`). Keys made after that moment are given as usual.
+
 **Keys on every epoch.** Whenever a list is accepted, every member in it makes a **fresh** room key for that epoch and sends it as SenderKey to every other member (repeated on the decaying schedule until the next change). A member who is not in the new list gets no key. Receivers keep the previous epoch's key for 5 s.
 
 **Watching (share keys).** A member who presses Watch sends the forwarder the routing Watch (above) and sends the sharer a **WatchRequest** over their channel, again every 0.5 s until the key arrived and then every 2 s. The sharer, on a request from a member of the list, records it as a watcher and sends it the current **ShareKey**; it forces a keyframe. The key goes to nobody else, the host included. When a watcher stops (WatchStop, sent three times), is not heard from for 6 s (a lost stop), or leaves the list, the sharer makes a **new** share key (key ID + 1 at the current roster epoch, a new counter), sends it to the remaining watchers and forces a keyframe, so a former watcher cannot open the frames sent after. Replacements are spaced 400 ms apart. A watcher takes a share key only from a sharer it asked, and wipes the key when it stops.
@@ -785,7 +832,12 @@ In local mode the host only maintains them; the relay phases will hand them to m
 - **Registry** (`"squadvoice e2e v2 registry"`): the remembered members that have a known signing key (at most 64, the newest): X25519, Ed25519, name, and the flag "can join without the owner" (bit 0, on by default; `members.json` stores it inverted as `needsOwner`). A v1 member without a signing key joins the registry the first time it joins with v2.
 - **Rules** (`"squadvoice e2e v2 rules"`): who may share (everyone, only the owner, nobody), who may play music, the video upload limit and the lock.
 
-- **Ended guest passes** (part of the registry): after the entries the registry carries `endedCount(1)` and that many 8 byte pass IDs, the guest passes the owner ended, **oldest first, no duplicates, at most 64 (the newest 64 are kept)**. The owner ends a pass when it kicks the guest (the registry is signed and pushed **before** the Kick), when the guest says PassEnd on its own channel, when it allowed the same person again with a new pass, or when it gave up on a guest that stayed away. The largest signed registry is 6991 bytes (64 entries with 32 byte names, 64 ended IDs), which fits seven chunks of 1000 bytes and the pairwise limit. Every holder of a newer registry puts the listed IDs into its set of ended passes (`e2e.PassSet`) and verifies its peers again; the relay ends any listed pass it still holds and disconnects that guest; a guest that finds its own pass listed drops it. The list survives a restart of the owner's app (it is read back from `registry.sig`, and travels in the update resume).
+- **Layout** of the body (then the signature, 64 bytes): `format(1)=1 | room(8) | version(4 BE) | owner X25519(32) | owner Ed25519(32) | count(1)`, then per entry `X25519(32) | Ed25519(32) | flags(2 BE) | nameLen(1) | name`, then **`minPass(4 BE)`**, then **`endedCount(1)`** and that many 8 byte pass IDs.
+- **Minimum** (`minPass`): the lowest issue number (2.15.6) of a guest pass that still lives. Every pass with a lower number is dead for good, whatever the list says. The owner sets it to the lowest issue number of a live pass (the next number to be issued if there is none), and it never goes back. So the owner only has to remember the ended passes at or above it.
+- **Ended guest passes** (part of the registry): the guest passes the owner ended, **oldest first, no duplicates, at most 64**. The owner ends a pass when it kicks the guest (the registry is signed and pushed **before** the Kick), when it removes the person from the remembered members, when the guest says PassEnd on its own channel, when a person allowed once is remembered or allowed again with a new pass (the older pass ends), and when it gave up on a guest that has been away from the relay for **3 minutes**. A pass whose "allow once" never reached the relay is ended as well.
+- **Overflow**: when more ended passes lie at or above the minimum than the registry can list, the oldest live pass ends too, which raises the minimum, until the rest fits. So no pass is left alive by forgetting an ended one. Passes known only by ID are cut oldest first as a last resort.
+- The largest signed registry is **6995 bytes** (64 entries with 32 byte names, 64 ended IDs, the minimum), which fits seven chunks of 1000 bytes and the pairwise limit. Every holder of a newer registry puts the listed IDs into its set of ended passes (`e2e.PassSet`), raises its minimum, and verifies its peers again; the relay ends any listed pass it still holds and disconnects that guest; a guest that finds its own pass listed drops it. The list survives a restart of the owner's app (it is read back from `registry.sig`, and travels in the update resume).
+- **Owner's passes file**: the passes the owner issued and that have not ended are kept in `guestpasses.json` (signed, in hex, at most 256). A missing or damaged file counts as no passes, and then every pass ever issued is dead: the minimum goes to the next number to be issued. The owner's counter for passes (`room.json`) is stored ahead of use, like the registry and rules versions.
 
 A new version is signed only when the content or the list of ended passes changes.
 
@@ -802,7 +854,7 @@ All Inits are Noise IKpsk2 v2 with mac1 made with the relay's public key. Everyt
 | claim (2) | `HKDF-SHA256(claim code bytes, info "squadvoice relay claim psk")` | the relay has no owner, a claim code that is not expired (10 minutes) and unused, and the Init's claim proof matches |
 | member (0), owner | zero | the static key is the owner's X25519 key |
 | member (0), remembered | zero | the key is in the newest owner-signed registry and either the owner is connected or the entry has "can join without the owner" |
-| member (0), guest | zero | the key holds an active guest pass: allowed once and not left (Bye) or gone for more than the 2 minute reconnect window; ended pass IDs are kept for ever (the newest 1024), and the passes a registry lists as ended end at once |
+| member (0), guest | zero | the key holds an active guest pass: allowed once and not left (Bye) or gone for more than the 2 minute reconnect window; ended pass IDs are kept for ever (the newest 1024), and the passes a registry lists as ended end at once. A pass whose issue number is below the registry's minimum (2.14) is refused |
 | invite (1) | the invite secret | the owner registered the invite, it is not expired, used up or revoked, **and the owner is connected** |
 
 Claim proof (Init payload bytes 17 to 48): `HKDF-SHA256(claim code bytes, info "squadvoice relay claim proof")`. The relay stores the PSK and `SHA-256("squadvoice relay claim proof hash" || proof)`, never the code. The proof is what makes a wrong code fail silently: Noise IKpsk2 mixes the PSK in only after the first message, so the PSK alone would not stop the relay from answering.
@@ -822,8 +874,8 @@ Only the owner's own admitted session may send 0x21 to 0x29; from any other sess
 | 0x20 | Claim | seq(2) room(8) ed25519(32) binding(64): the owner's room ID, signing key and `Sign(ed25519, "squadvoice e2e v2 id" \|\| session X25519)` |
 | 0x21 | RegisterInvite | seq(2) id(8) secret(32) ttl seconds(4, 1 to 86400) uses(1, 1 to 15); `id` must be the invite ID of `secret`. Registering again changes nothing |
 | 0x22 | RevokeInvite | seq(2) id(8) |
-| 0x23 | Decide | seq(2) waiting id(4) decision(1): 0 deny, 1 allow once (followed by the signed guest pass, 147 to 178 bytes: it carries the name the owner approved, 2.15.6), 2 allow and remember (the owner then pushes a registry that holds the member) |
-| 0x24 | PushDoc | seq(2) kind(1: 1 registry, 2 rules) xfer(1) index(1) count(1, 1 to 7) chunk(1 to 1000): a signed document in chunks; the ack of the chunk that completes it carries the result |
+| 0x23 | Decide | seq(2) waiting id(4) decision(1): 0 deny, 1 allow once (followed by the signed guest pass, 151 to 182 bytes: it carries the issue number and the name the owner approved, 2.15.6), 2 allow and remember (the owner then pushes a registry that holds the member) |
+| 0x24 | PushDoc | seq(2) kind(1: 1 registry, 2 rules) xfer(1) index(1) count(1, 1 to 7) chunk(1 to 1000): a signed document in chunks; the ack of the chunk that completes it carries the result. The relay keeps at most 2 unfinished transfers. A new transfer of the same kind replaces an unfinished one of that kind (a crash or a lost chunk must not keep a slot); a chunk that makes the document too large cancels the transfer |
 | 0x25 | Kick | seq(2) uid(1) |
 | 0x26 | ServerMute | seq(2) uid(1) on(1: 0 or 1) |
 | 0x27 | StopShare | seq(2) uid(1) |
@@ -866,6 +918,10 @@ A member of a relay room is in one of two modes at any moment.
 
 The switch is made locally and from verified data only. Hosted to away: the Status host becomes 0 (a forwarder that lies about it only makes the members talk to each other directly). Away to hosted: a member list signed by the pinned owner, naming this device, arrives on the channel to the user ID the Status calls the owner (a list with the epoch already held counts: the owner repeats it). A forwarder that claims "the owner is back" without the owner's list changes nothing.
 
+**Entering away mode.** The member takes its keys and watchers only from verified data. When it goes away, every peer that is not verified after the documents were checked loses its keys and its place as a watcher at once. A peer whose channel is still being set up, and whom the registry will verify, keeps what it has, so that it costs no gap.
+
+**A withheld list.** A hosted member that accepts a newer owner's registry, which drops a person of its current list (or ends a guest pass that a listed person holds), expects the owner to sign a new list without that person. If the list does not come within **2 s**, the forwarder is taken to withhold it, and the member works as if the owner were away: it seals a new key at once without that person. A newer list of the owner takes over again through the usual offer. The only evidence is the owner's own signed registry. Another member's newer key epoch is deliberately not evidence, since any member could send one.
+
 ### 2.15.2 Who is a verified peer (away mode)
 
 The forwarder tells a member which user IDs are in the room; it does not tell it who they are. A user ID is only a routing handle. A member opens a pairwise channel to each of them (2.15.3) and decides by the **static key the Noise handshake proved**:
@@ -901,16 +957,19 @@ A key is named `(epoch u32, key ID u8)` and a receiver orders the keys of one se
 - **Receiving.** In away mode a key is taken only from a verified peer, on that peer's own channel, with an away epoch, key ID 0, newer than the sender's current away key. In hosted mode only list epoch keys equal to the list's epoch are taken (as before), plus share keys of any epoch space from a sharer that was asked. Across the two spaces the numbers do not compare, so the first key of the other space replaces the current key of that sender (`Keyring.AddSwitch`); the replaced key stays usable for 5 s (2.11.3). A key whose epoch is of the wrong space for the member's mode is dropped.
 - **Hosted to away** (the owner leaves): every member makes its away key, sends it to its verified peers, keeps sealing with its list-epoch key for the 250 ms hold, then switches. Receivers switch to the new key on arrival and keep the old for 5 s: voice never stops. **Away to hosted** (the owner returns): the owner signs a list as the join requests reach it, so its first list can lack people who are here; a member that has been running the room therefore keeps it until the list names every person it verified and sees (two seconds at most) and then the owner's list is accepted, every member makes its list-epoch key as in 2.12.3, announces it, and keeps sealing with the away key for 250 ms before it switches; receivers keep the away key for 5 s. In both directions no key is used twice: every key is a fresh random 32 byte secret with a fresh sealer and a fresh counter, and the names never repeat.
 - **Share keys** of a relay room are always named with an away epoch `(0x80000000 | n, 0)`, a new `n` for every replacement, so one rule orders them in both modes.
+- **Forced keys.** When a device of the send set may not be given the current key (2.12.3, "no key twice"), the member makes a new room key, with the normal hold, for that device. One device causes it **at most once a second** (`renewGap`). Changes of the send set itself are not limited by this rule. Until the new key is there, the device simply gets no key.
 
 ### 2.15.6 Guest passes in away mode
 
-A guest pass is `format(1)=1 | room(8) | pass ID(8) | guest X25519(32) | guest Ed25519(32) | nameLen(1) | name | signature(64)`, the signature `Ed25519(owner, "squadvoice e2e v2 guest pass" || everything before it)`, 147 to 178 bytes. The name is the one the owner approved for the person (made unique among the people in the room and in the registry); it is what members show for the guest while the owner is away.
+A guest pass is `format(1)=1 | room(8) | pass ID(8) | issue(4 BE) | guest X25519(32) | guest Ed25519(32) | nameLen(1) | name | signature(64)`, the signature `Ed25519(owner, "squadvoice e2e v2 guest pass" || everything before it)`, 151 to 182 bytes. The issue number is the owner's counter for passes (from 1, stored ahead of use in `room.json`): a registry with a minimum (2.14) kills every pass with a lower number for good. The name is the one the owner approved for the person (made unique among the people in the room and in the registry); it is what members show for the guest while the owner is away.
 
 A guest's pass ends for a member in four ways: the **owner's registry lists it** (the owner kicked the guest, or the guest sent the owner PassEnd, or the owner gave up on it: 2.14), the guest sends the member PassEnd (a leave), the guest has not been in the forwarder's roster for the reconnect window (2 minutes), or a newer registry reaches the member. Only the first does not depend on who saw the guest leave: a member that joins later, restarts, or was offline gets the registry from the owner or from any member, and the owner's own app refuses the pass after a restart. A member never takes an ended pass again (a set of the newest 1024 ended IDs, `e2e.PassSet`). A guest that only lost its connection and is back inside the window is verified again with the same pass.
 
 ### 2.15.7 What a forwarder can and cannot do to an away room
 
 It can drop, delay and reorder packets, and withhold documents. It cannot make a member send a key to a key that is not in an owner-signed document, make a member play a packet that the real sender did not seal, change a name, add a member, or bring back a registry or rules of an older version. It can show a member an older (validly signed) registry until someone with a newer one meets that member; it can keep an allowed-once guest **that left on its own** (and did not send PassEnd, for example a crash) connected to members that were offline when it left, until the owner signs a registry that lists the pass (the owner's app does when it learns the guest is gone from the relay for 3 minutes) and the member receives it (docs/11 11.11). A guest the owner **kicked** is refused by everybody that has the next registry.
+
+**Known limit.** A forwarder that cuts a member off from the owner and from every other honest member can keep that member on an old list: no newer registry or list reaches it, so nothing tells it that the list is old. The member still never gives a key to a device the documents do not name, and it never plays a packet that the real sender did not seal.
 
 ### 2.15.8 Moving a room to a relay (RelayMove)
 

@@ -1,6 +1,6 @@
 # 11. End-to-end encryption and the private relay (design)
 
-Status: **design; phases 1 to 4 are implemented** (see "Implemented in phase 2", "3" and "4" at the end). This document is the phase 0 deliverable of the roadmap in section 11.12. The wire layouts of what is implemented are in [02-protocol.md](02-protocol.md) (protocol v2); where this design and that chapter differ, the chapter is right and the difference is listed in the note below.
+Status: **design; phases 1 to 5 are implemented, and phase 6 (hardening) is described in 11.17** (see "Implemented in phase 2" to "5" and "6" at the end). This document is the phase 0 deliverable of the roadmap in section 11.12. The wire layouts of what is implemented are in [02-protocol.md](02-protocol.md) (protocol v2); where this design and that chapter differ, the chapter is right and the difference is listed in the note below.
 
 ## 11.1 Goals
 
@@ -101,14 +101,14 @@ Binding the two keys of a device: a device proves its Ed25519 key by sending it 
 | Remembered member | Noise static key in the owner's remembered list on the relay | Rejoin without invite (if the owner allows remembered members) |
 | Anyone else | none | **Nothing.** No reply of any kind |
 
-- **Silent by default:** every handshake carries mac1 keyed by the relay public key (as v1 does for hosts). Without the relay address, nothing is answered and no curve operation runs. With the address but without a valid PSK or a known key, the handshake fails and nothing is answered either. A port scan sees a closed UDP port.
+- **Silent by default:** every handshake carries mac1 keyed by the relay public key (as v1 does for hosts). Without the relay address, nothing is answered and no curve operation runs. With the address but without a valid PSK or a known key, the handshake fails and nothing is answered either. A port scan sees a UDP port that does not answer, which it cannot tell from a filtered one.
 - **Invites on a relay:** the owner's app creates the invite (secret, ID, expiry, uses) and registers it with the relay over the owner session. The relay keeps it until it expires, is used up or revoked. The relay knows invite secrets: they only open the waiting room, never content.
 - **Approval stays with the owner:** a waiting person is shown to the host with the safety code; nothing reaches the waiting person until the host allows.
 - **One room per relay, always open** for remembered members (section 11.7.1). When the owner disconnects or restarts for an update, the room simply continues; the owner takes over again on return.
 - **Stored on the relay** (`/var/lib/squadvoice-relay`, mode 0700): relay key, owner keys, remembered members, active invites, room rules. Never content, never names.
 - **Limits:** handshakes per IP and global (as v1), unconfirmed sessions, members per room (default 16), total forwarding bandwidth (configurable), per-member packet rates (as v1). Invalid packets are dropped before any expensive work.
 - **Logs:** start, stop, owner claimed, room opened and closed, counts. No names, no content, no IP addresses unless debug logging is turned on.
-- **Platforms:** a Linux `amd64` binary and a Docker image, built and signed by the release workflow. No ARM build (owner's decision, 2026-12-16; the code is portable) and no Windows build.
+- **Platforms:** a Linux `amd64` binary and a Docker image, built by the release workflow. The binary is listed in `SHA256SUMS.txt` and has a build provenance attestation; the Docker image is pushed for stable releases only. No ARM build (owner's decision, 2026-12-16; the code is portable) and no Windows build.
 
 ### 11.7.1 The room without its owner (relay mode)
 
@@ -119,10 +119,10 @@ Binding the two keys of a device: a device proves its Ed25519 key by sending it 
 - **Rekey without an authority:** each member rotates its own sender key whenever the set of peers it sends to changes (someone joins or leaves the session), and sends the new key only to registry members it has verified. A member who leaves cannot read what is sent after.
 - **Allow once (both modes):** a person allowed once may stay as long as they want, with no time limit, and may reconnect after a network drop. Once they **leave** (Leave, closing the app, or not being back within the normal reconnect window of 2 minutes after a crash or network loss), the permission is gone for good: coming back needs a new invite and a new approval. This is stricter than v1, where an allowed-once person could rejoin until the host restarted.
   - In local mode everything ends when the host leaves anyway.
-  - In relay mode the owner's app gives the person a **guest pass** signed by the owner (room ID, pass ID, guest identity; domain `"squadvoice e2e v2 guest pass"`). The relay and the members accept the guest with it while the owner is away, so the guest can keep talking with the others. The relay ends the pass when the guest leaves and refuses it afterwards; members who saw the guest leave also refuse it.
+  - In relay mode the owner's app gives the person a **guest pass** signed by the owner (room ID, pass ID, an issue number from the owner's counter, guest identity, and the name the owner approved; domain `"squadvoice e2e v2 guest pass"`, layout in 2.15.6). The issue number lets the registry's minimum kill old passes for good (2.14). The relay and the members accept the guest with it while the owner is away, so the guest can keep talking with the others. The relay ends the pass when the guest leaves and refuses it afterwards; members who saw the guest leave also refuse it.
 - **What needs the owner:** new invites, approving new people (including "Allow once"), kicks, "mute for everyone", stopping someone's share or music, and editing the registry or the rules. While the owner is away, members still have their own controls (volume, "mute for me", deafen).
 - **When the owner connects:** the owner's app becomes the room authority again (section 11.6): it signs a session list that also includes guests with a pass.
-- **Removing a remembered member:** the owner removes them from the registry (in the room or in Settings, from any place with the relay reachable). The relay disconnects them at once and refuses them from then on; the other members get the new registry, check it, and rotate their keys.
+- **Removing a remembered member:** the owner removes them from the registry, and any guest pass they hold ends with it (the registry that removes them is pushed first). The owner does this in the room or in Settings, from any place with the relay reachable. The relay disconnects them at once and refuses them from then on; the other members get the new registry, check it, and rotate their keys.
 - **Old registries:** members and the relay never accept a lower version than the newest they have seen. A malicious relay cannot forge a registry; it could withhold the newest one from a member who never saw it (section 11.11).
 
 ### 11.7.2 Existing remembered members (migration from v1)
@@ -187,6 +187,9 @@ NACK caches, retransmits, pacing, keyframe request throttling, rate limits, serv
 - **Guest passes end by the owner's registry:** the owner lists the passes it ended (a kick, a guest that left, a guest it gave up on) in the signed registry, so a malicious relay cannot bring such a guest back to anyone that has the newer registry. Until then (a guest that vanished without saying so, and a member that has not received the registry) it could let the guest back in. It cannot create a pass, and the guest gets only what members send to the room.
 - **No moderation while the owner is away.** Remembered members can only be removed by the owner. A member who misbehaves while the owner is away can be muted by each listener for themselves.
 - **Registry withholding:** a malicious relay cannot forge the registry or the rules, but it could keep showing an older (validly signed) version to a member who has never seen the newer one, until that member meets the owner or another member who has it.
+- **Minimum of passes:** the registry's minimum (2.14) kills old passes for good, but only as far as the registry reaches. A member that never received a registry with the minimum still refuses only the passes it knows as ended.
+- **A withheld list is noticed, a withheld registry is not.** A member that sees the owner's newer registry drop a listed person waits 2 s for the owner's list and then works as if the owner were away (2.15.1). Nothing comparable tells a member that a registry it holds is old.
+- **A member cut off from the owner and from every other honest member** can keep an old list, because nothing reaches it that shows the list is old (2.15.7).
 
 ## 11.12 Roadmap
 
@@ -279,3 +282,22 @@ Deviations from the design and the phase text:
 - **The claim code leaves the field at once** when **Claim** is pressed, also if the claim fails, so a retry means pasting it again. The relay address and the code fields show dots.
 - **Rooms saved before a move keep their place** because `LastJoined` is no longer changed by the move.
 - **Settings → Hosting order.** The room rules (while hosting) come first, then the router port, the network, the relays and the move, so that the host panel's **Room settings** row still lands on them.
+
+## 11.17 Implemented in phase 6 (hardening)
+
+Phase 6 is the security review of phases 1 to 5, with the fixes, and the hardening of the release and the relay. The review and what stays accepted are in 7.13. The wire changes are in [02-protocol.md](02-protocol.md) (2.4.5, 2.5.3, 2.9.2, 2.9.7, 2.12.3, 2.13.3, 2.14, 2.15), and the checklists in 7.5, 7.9, 7.10 and 7.11. The protocol version stays 2, but the formats of the registry and of the guest pass changed. An app of phase 5 and a relay of phase 6, or the other way round, cannot read each other's registry or guest passes, and a relay claimed by a build from before phase 6 must be reset and claimed again (12.5, 12.9). Deviations from the design above and from the earlier phases:
+
+- **Cookies against handshake floods.** The host answers a busy stranger with a cookie and does no curve work for it until the stranger proves its address (2.5.3). This was not in the design.
+- **Roaming token.** A session that moves to a new address gets no bulk data (screen share video and sound, music) until it proves the address with a token (2.9.7).
+- **Issue numbers and the minimum for guest passes.** A pass carries an issue number, and the registry carries a minimum; passes below it are dead for good. The owner keeps its passes in `guestpasses.json`. The registry grew by 4 bytes for the minimum and is at most 6995 bytes. The pass grew by 4 bytes and is 151 to 182 bytes (2.14, 2.15.6).
+- **A withheld list** is noticed after 2 s, and only the owner's own registry is evidence for it (2.15.1). A member keeps the old list only until then.
+- **No key twice.** A device that lost its state is not given a key it had before, and a device whose key the member may not give any more gets a new key at most once a second (2.12.3, 2.15.5).
+- **Names** are compared by a look-alike key, and cleaned of the invisible characters that the earlier cleaning missed. Names signed by an older version stay readable (2.9.5).
+- **Init timestamps** are never sent lower or equal to the last one; the client keeps the last value in `init-stamp`, so a clock that goes back does not lock the device out (2.7).
+- **Video size guard** is applied to every SPS before the decoder sees the access unit. A refused access unit does not rebuild the decoder (7.7, docs/08).
+- **Release.** The signing key is used only in the **sign** job, which is a job of its own (the build job never sees it). The release workflow pins its actions by commit and the relay image's base images by digest, and Dependabot checks the Docker image as well as Go modules and the actions (6.9, 7.9).
+- **UPnP** requests are confined to this PC's networks and to the same host as the device description; the time and lease limits are bounded (7.11).
+- **reset-owner** fails closed: while the relay has an owner, an unreadable claim file closes the room (12.5).
+- **Oversized datagrams** are read with a buffer that takes any size, so a stranger cannot stop a receive loop (2.1, 7.5).
+- **Roaming of a screen share** cannot be used to send it to a third party (2.9.7).
+- **A new document transfer** on the relay replaces an unfinished one of the same kind (2.13.3).

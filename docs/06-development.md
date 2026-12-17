@@ -95,7 +95,17 @@ Steps:
    git push origin vX.Y.Z
    ```
 
-GitHub Actions (`.github/workflows/release.yml`) then runs the tests and security scans, builds on Windows, **signs the update manifest** (stable releases), and publishes `SquadVoice.exe`, the zip archive, `update.json`, `update.json.sig` and `SHA256SUMS.txt` to GitHub Releases. Prereleases are not signed for the updater, which ignores them.
+GitHub Actions (`.github/workflows/release.yml`) runs five jobs on a tag:
+
+- **build**: checks that the tag is a semantic version and that the tagged commit is on `main`; then vet, the tests, `govulncheck`, the build of `SquadVoice.exe` on Windows, the zip archive, and the Linux `amd64` build of the private relay (`squadvoice-relay-linux-amd64`). This job never sees the signing key.
+- **sign** (its own job, on a fresh runner): builds `tools/signrelease` in a step without the secret, then **signs the update manifest** (`update.json`, `update.json.sig`) in a step with the secret, for stable releases only. It writes `SHA256SUMS.txt` over all the files.
+- **attest**: a build provenance attestation of `SHA256SUMS.txt` (in a public repository). It covers every file listed there, the relay binary included.
+- **publish**: creates the GitHub release as a draft, uploads the files, and publishes it, so nobody sees a release without its files. Prereleases are marked as such.
+- **relay-image**: stable releases only. Builds the relay's Docker image, smoke tests it, and pushes the version tag and `latest` to the GitHub container registry.
+
+Prereleases are not signed for the updater, which ignores them.
+
+Every action in the workflows is pinned to a commit, and the relay image's base images are pinned by digest. Dependabot checks Go modules, GitHub Actions and the Docker image each week.
 
 Rules:
 
@@ -128,7 +138,7 @@ The in-app updater ([10-updates.md](10-updates.md)) accepts only releases signed
 3. Create the repository secret **`SQUADVOICE_UPDATE_KEY`** (Settings > Secrets and variables > Actions) with the content of the seed file: **one line, the base64 of the 32-byte seed** (44 characters), nothing else. Then delete the seed file, or keep it only in a password manager. Never commit it.
 4. Release as usual. A stable tag build fails if the secret is missing, or if its seed does not match a public key embedded in `internal/update/keys.go` (so a wrong secret can never publish a release that no client would accept).
 
-The workflow builds `tools/signrelease` in its own step (without the secret) and runs it in one step that has the secret in its environment. It writes `dist/update.json` and `dist/update.json.sig` (included in `SHA256SUMS.txt` and the provenance attestation).
+In the **sign** job the workflow builds `tools/signrelease` in its own step (without the secret) and runs it in one step that has the secret in its environment. No other job has the secret. It writes `dist/update.json` and `dist/update.json.sig` (included in `SHA256SUMS.txt` and the provenance attestation).
 
 **Rotating the key** (so installed copies keep updating):
 

@@ -82,7 +82,7 @@ type Ping struct {
 	LossPercent uint8
 	// Echo is the roaming token of the newest Pong this client received (zero
 	// before the first): proof that it receives at the address it sends from
-	// (docs/02 2.9.4).
+	// (docs/02 2.9.7).
 	Echo [TokenLen]byte
 }
 

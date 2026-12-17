@@ -5,7 +5,7 @@
 ## 12.1 What it is and what it never does
 
 - **One owner, one room.** The device that claims a relay is its owner. The room is always open: remembered members can join and talk under the room's rules while the owner is away.
-- **Silent.** Without the relay address (its public key) nothing is answered and no curve operation runs. With the address but without a valid credential, nothing is answered either. A port scan sees a closed UDP port.
+- **Silent.** Without the relay address (its public key) nothing is answered and no curve operation runs. With the address but without a valid credential, nothing is answered either. A port scan sees a UDP port that does not answer, which it cannot tell from a filtered one.
 - **Blind.** The relay forwards sealed packets. It holds no content key, sees no name and no plaintext, and the forwarder package does not even link the end-to-end code (a test enforces it). It verifies the owner's signed documents with the owner's public key only.
 - **Owner only.** Invites, approvals, kicks, mutes, rules and the member registry are controlled by messages from the owner's own session; from anyone else they are dropped.
 
@@ -13,11 +13,11 @@ What an operator can see: IP addresses, connection times, member count, pseudony
 
 ## 12.2 Install on a VPS (binary)
 
-1. Download `squadvoice-relay-linux-amd64` from the release page and check it against `SHA256SUMS.txt`. Put it at `/usr/local/bin/squadvoice-relay` and `chmod 755` it.
+1. Download `squadvoice-relay-linux-amd64` from the release page and check it against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS.txt --ignore-missing`). Then check the provenance attestation, which proves that the GitHub release workflow of this repository built the file: `gh attestation verify squadvoice-relay-linux-amd64 -R ahmadyazdanii/squad-voice`. A checksum from the same release page does not help if that page is compromised; the attestation does not depend on the page. Put the file at `/usr/local/bin/squadvoice-relay` and `chmod 755` it.
 2. Create an unprivileged user: `sudo useradd --system --home /var/lib/squadvoice-relay --shell /usr/sbin/nologin squadvoice-relay`.
 3. Create the state directory: `sudo install -d -m 700 -o squadvoice-relay /var/lib/squadvoice-relay`.
 4. Initialise (as that user): `sudo -u squadvoice-relay squadvoice-relay init --public YOUR.PUBLIC.IP` (use `host:port` for another port, a comma separated list for IPv4 and IPv6, or a name that resolves now). It prints the **relay address** (`SQR1-...`) and a **claim code**.
-5. Open the UDP port in the firewall (default 7788): `sudo ufw allow 7788/udp`, or the equivalent in your provider's panel.
+5. Open the UDP port in the firewall (default 7788): `sudo ufw allow 7788/udp`, or the equivalent in your provider's panel. If you turn ufw on, allow SSH before `sudo ufw enable` (`sudo ufw allow 22/tcp`, or the port your SSH server uses), or the firewall cuts off your own connection.
 6. Install the service, `/etc/systemd/system/squadvoice-relay.service`:
 
 ```ini
@@ -37,10 +37,25 @@ ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/var/lib/squadvoice-relay
 AmbientCapabilities=
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+MemoryMax=512M
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+The directives from `CapabilityBoundingSet=` on are the hardening of phase 6: they drop the capabilities, limit the socket families and system calls, and cap the memory.
 
 `sudo systemctl enable --now squadvoice-relay`. Stopping the service (SIGTERM) sends every session a goodbye (Bye reason 5, "relay stopped"): the apps of the room reconnect by themselves when the service is back.
 
@@ -50,10 +65,11 @@ WantedBy=multi-user.target
 docker volume create squadvoice-relay
 docker run --rm -v squadvoice-relay:/var/lib/squadvoice-relay ghcr.io/ahmadyazdanii/squadvoice-relay init --public YOUR.PUBLIC.IP
 docker run -d --name squadvoice-relay --restart unless-stopped -p 7788:7788/udp \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
   -v squadvoice-relay:/var/lib/squadvoice-relay ghcr.io/ahmadyazdanii/squadvoice-relay run
 ```
 
-The image is `distroless/static`, runs as user 65532 and holds only the binary. The volume `/var/lib/squadvoice-relay` is the only state. Use `docker exec squadvoice-relay /usr/local/bin/squadvoice-relay status` to look at it. Images are tagged with the version and `latest` (stable releases only).
+The image is `distroless/static`, runs as user 65532 and holds only the binary. `--read-only`, `--cap-drop ALL` and `--security-opt no-new-privileges` make the container's own file system read-only and drop its capabilities. The volume `/var/lib/squadvoice-relay` is the only state. Use `docker exec squadvoice-relay /usr/local/bin/squadvoice-relay status` to look at it. Images are tagged with the version and `latest` (stable releases only).
 
 ## 12.4 Claim
 
@@ -66,11 +82,13 @@ In the app click **Host a room**, then **Add a relay** (or **Settings → Hostin
 | `init --public HOST[:PORT][,...] [--port 7788] [--data DIR]` | creates the relay key, prints the `SQR1` address and a claim code. Refuses a directory that is initialised |
 | `run [--data DIR] [--listen :7788] [--max-members 16] [--max-mbps N] [--log-ips]` | runs the relay until SIGINT or SIGTERM |
 | `address [--data DIR]` | prints the relay address again |
-| `reset-owner [--data DIR]` | forgets the owner and everything that belongs to the owner (registry, rules, invites, guest passes), closes the room of a running relay within a second or two, and prints a new claim code |
-| `status [--data DIR]` | initialised, owner set, claim pending, registry and rules versions, invites, guest passes, and (for a running relay) members, waiting, owner connected. Shows no key, code, secret or address |
+| `reset-owner [--data DIR]` | forgets the owner and everything that belongs to the owner (registry, rules, invites, guest passes), closes the room of a running relay within a second or two, and prints a new claim code. It waits up to 5 s for a running relay to confirm that it has no owner. If the relay does not confirm, it prints a warning that the old owner may still be in control until the service is restarted, and exits with code 3 |
+| `status [--data DIR]` | initialised, owner set, claim pending, registry and rules versions, invites, guest passes, and (for a running relay) members, waiting, owner connected. Shows no key, code, secret or address. Read only |
 | `version` | the version and the protocol version |
 
 The data directory defaults to `/var/lib/squadvoice-relay`. `reset-owner` works on the files, so it also works when the relay is not running and when the saved state is damaged.
+
+A running relay that has an owner and cannot read its claim file closes its room (it cannot tell whether the file asks it to forget the owner). It stays closed until it is restarted after the data directory has been checked.
 
 ## 12.6 What is stored
 
@@ -100,7 +118,7 @@ Never content and never names (the registry holds the names the owner chose to s
 | Invites | 32 active |
 | Guest passes | 64 active; the newest 1024 ended IDs are remembered |
 | Waiting room | 4 people, 2 minutes each; a waiting person may send at most 256 pairwise datagrams or 128 KB |
-| Handshakes | 5 per second per source address (burst 10), 50 per second in total; 8 unconfirmed sessions |
+| Handshakes | Inits with a valid mac2 (the sender has proved its address): 5 per second per source address (burst 10), 500 per second in total. Inits without one share 20 per second (burst 50); beyond that a busy relay answers with a cookie reply (2.5.3). 8 unconfirmed sessions of people who are not approved |
 | Per member | the packet rates of 2.8 and the pacer of the screen share video |
 | Total bandwidth | `--max-mbps N` caps what the relay sends; when it is used up, video and music are dropped first, then voice |
 | Owner messages | 100 per second, documents at most 7 chunks |
@@ -116,6 +134,11 @@ To stderr (journal or `docker logs`): start, stop, claim, owner connected and aw
 - **Upgrade:** replace the binary (or pull the image) and restart. The state stays; sessions reconnect. Check `version`/`status` afterwards. A protocol change is announced in the release notes: a relay and the apps must speak the same protocol version (an app of another version is told to update).
 - **Uninstall:** `systemctl disable --now squadvoice-relay`, remove the unit and the binary, and delete `/var/lib/squadvoice-relay` (or the volume). That ends the relay for good; the owner's app removes the saved relay.
 - **Lost or replaced owner device:** `reset-owner`, then claim again. Members must join again with new invites.
+
+### 12.9.1 Updating during the beta
+
+- Replace the binary (or pull the image) and restart the service, as above. The state stays.
+- During the beta the app and the relay must be of the same v2 version. The formats of the registry and of the guest pass changed in phase 6 (11.17), so a relay that was claimed by a test build from before phase 6 must be reset (`reset-owner`) and claimed again. Claimed by the same app, remembered members keep their place (the app sends its registry again); people allowed once need a new invite.
 
 ## 12.10 Threat model in short
 

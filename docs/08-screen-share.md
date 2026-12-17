@@ -454,7 +454,7 @@ The encoder is an H.264 Media Foundation transform (MFT).
 
 - The decoder is the Microsoft H.264 decoder MFT (`CLSID_MSH264DecoderMFT`). It is synchronous. It outputs NV12 in system memory.
 - It handles `MF_E_TRANSFORM_STREAM_CHANGE`. It enables `MF_LOW_LATENCY`.
-- Output sizes above 1920 x 1088, or below 16 x 16, are rejected. The decoder is then reset. This limits what a hostile stream can do.
+- Before an access unit reaches the decoder, every SPS in it is checked. A picture above 1920 x 1088, or below 16 x 16 (coded size included), a subset SPS, and an SPS that does not parse are refused, and the access unit is counted as rejected. The decoder is not rebuilt for it. An access unit is at most 4 MiB. This limits what a hostile stream can do.
 - Only access units that the assembler reports as complete are fed to the decoder.
 
 ### Conversion for the viewer window
