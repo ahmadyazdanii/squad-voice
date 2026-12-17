@@ -176,16 +176,19 @@ var ErrBadSigner = errors.New("e2e: bad signing key")
 
 // sigMessage is what a content signature covers:
 //
-//	"squadvoice e2e v2 sig" || stream(1) || header || key ID(1) || counter(6) || ct
+//	"squadvoice e2e v2 sig" || stream(1) || len(header)(2, big-endian) || header || key ID(1) || counter(6) || ct
 //
 // header is the exact AAD of the seal, and the tail is the packed sealed form.
 // The stream type is in front so the same bytes never verify as another kind of
 // content, and the header so the forwarder's routing fields (epoch, sequence)
 // are bound to the sender as well as to the key.
 func sigMessage(stream StreamType, header []byte, keyID uint8, ctr uint64, ct []byte) []byte {
-	m := make([]byte, 0, len(LabelSig)+1+len(header)+1+sealedCounterLen+len(ct))
+	m := make([]byte, 0, len(LabelSig)+1+2+len(header)+1+sealedCounterLen+len(ct))
 	m = append(m, LabelSig...)
 	m = append(m, byte(stream))
+	// The header's length goes first, so no two (header, packet) pairs give the
+	// same signed bytes (MaxHeader fits in 16 bits).
+	m = append(m, byte(len(header)>>8), byte(len(header)))
 	m = append(m, header...)
 	m = append(m, keyID, byte(ctr>>40), byte(ctr>>32), byte(ctr>>24), byte(ctr>>16), byte(ctr>>8), byte(ctr))
 	return append(m, ct...)
@@ -511,12 +514,23 @@ func (r *Keyring) Open(sender uint8, stream StreamType, epoch uint32, keyID uint
 	if !sub.win.check(ctr) {
 		return nil, ErrOpen
 	}
-	if !ed25519.Verify(e.pub, sigMessage(stream, header, keyID, ctr, ct), sig) {
-		return nil, ErrOpen
-	}
+	// Decrypt first: whoever does not hold the key (an outsider, the forwarder)
+	// is refused by the cheap AES-GCM check and never costs a signature check.
+	// The signature then decides whether a key holder is the sender; only a
+	// packet that passes both moves the replay window, so a forged packet can
+	// never use up a counter of the real sender. A plaintext that fails the
+	// signature is dropped unread.
 	n := contentNonce(stream, ctr)
 	pt, err := sub.aead.Open(nil, n[:], ct, header)
-	if err != nil || !sub.win.commit(ctr) {
+	if err != nil {
+		return nil, ErrOpen
+	}
+	if !ed25519.Verify(e.pub, sigMessage(stream, header, keyID, ctr, ct), sig) {
+		clear(pt)
+		return nil, ErrOpen
+	}
+	if !sub.win.commit(ctr) {
+		clear(pt)
 		return nil, ErrOpen
 	}
 	return pt, nil

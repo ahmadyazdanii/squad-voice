@@ -190,8 +190,9 @@ func TestVectors(t *testing.T) {
 		t.Fatal("independent receiver cannot open the stored packet:", err)
 	}
 	// ... and the signature: the message written out by hand (label, stream
-	// type, header, key ID, 6 byte counter, ciphertext), plain Ed25519.
-	msg := append([]byte("squadvoice e2e v2 sig"), 0x01)
+	// type, 2 byte header length, header, key ID, 6 byte counter, ciphertext),
+	// plain Ed25519.
+	msg := append([]byte("squadvoice e2e v2 sig"), 0x01, 0, 8)
 	msg = append(msg, "header-1"...)
 	msg = append(msg, 1, 0, 0, 0, 0, 0, 1)
 	msg = append(msg, ct...)
