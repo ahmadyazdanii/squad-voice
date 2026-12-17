@@ -969,3 +969,59 @@ func TestRegistryEndsListedGuestPasses(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 }
+
+// A registry's MinPass ends every guest pass with a lower issue number, with no
+// ID listed: the guest that holds one is sent away at once, a pass below it is
+// refused when the owner decides on it, and this holds after the relay restarts
+// (the ended IDs of long ago are not what keeps the pass dead).
+func TestRegistryMinPassEndsEveryLowerPass(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, relaytest.Options{})
+	old, fresh := relaytest.NewDevice(t), relaytest.NewDevice(t)
+	oldConn, _ := g.joinOnce(old)
+	oldPass, _, oldIssue := g.owner.PassNumbered(t, old) // a second pass of the same person, issue number above the first
+	freshConn, _ := g.joinOnce(fresh)
+	if g.r.Srv().RelayInfo().Passes != 2 {
+		t.Fatalf("passes: %d", g.r.Srv().RelayInfo().Passes)
+	}
+	// the owner's minimum is the number of the fresh guest's pass: the old guest's is lower
+	freshIssue := oldIssue + 1
+	if err := g.oc.Controller().PushRegistry(g.ctx, g.owner.RegistryWith(t, 1, freshIssue, nil)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-oldConn.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the guest of a pass below the minimum stays")
+	}
+	select {
+	case <-freshConn.Done():
+		t.Fatal("the guest of a pass at the minimum was sent away")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if g.r.Srv().RelayInfo().Passes != 1 {
+		t.Fatalf("passes after the minimum rose: %d", g.r.Srv().RelayInfo().Passes)
+	}
+	reuse := func() error {
+		c, err := g.r.DialInvite(old, g.invite(invOpts()))
+		if err != nil {
+			return err
+		}
+		defer c.Abandon()
+		w := g.waitWaiting(1)
+		err = g.oc.Controller().AllowOnce(g.ctx, w[0].ID, oldPass)
+		g.oc.Controller().Deny(g.ctx, w[0].ID)
+		return err
+	}
+	if err := reuse(); err != relayctl.ErrRejected {
+		t.Fatalf("a pass below the minimum was accepted: %v", err)
+	}
+	g.oc.Abandon()
+	g.r.Restart()
+	g.oc = g.r.DialOwner(g.owner)
+	waitAdmitted(t, g.oc)
+	if err := reuse(); err != relayctl.ErrRejected {
+		t.Fatalf("a pass below the minimum was accepted after a restart: %v", err)
+	}
+	g.refused(old)
+}

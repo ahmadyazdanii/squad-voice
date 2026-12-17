@@ -124,3 +124,42 @@ func TestAdoptKeepsRoomAndRaisesEpoch(t *testing.T) {
 		t.Fatal("zero room replaced the room")
 	}
 }
+
+// The issue numbers of guest passes are stored ahead of use like the other
+// counters: after a crash the numbers go on above every one handed out, and the
+// "last" number is never below one that may have been handed out.
+func TestPassIssueNumbersSurviveRestarts(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.LastPassIssue() != 0 {
+		t.Fatal("a new room has handed out passes")
+	}
+	var last uint32
+	for i := 0; i < 40; i++ {
+		n, err := s.NextPassIssue()
+		if err != nil || n <= last || n == 0 {
+			t.Fatalf("issue %d after %d: %v", n, last, err)
+		}
+		last = n
+		if s.LastPassIssue() != n {
+			t.Fatalf("last %d, handed out %d", s.LastPassIssue(), n)
+		}
+	}
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.LastPassIssue() < last {
+		t.Fatalf("after a restart the last number is %d, below %d", s2.LastPassIssue(), last)
+	}
+	if n, _ := s2.NextPassIssue(); n <= last {
+		t.Fatalf("issue number went back: %d after %d", n, last)
+	}
+	// the other counters are not touched by it
+	if e, _ := s2.Next(); e == 0 {
+		t.Fatal("epoch")
+	}
+}

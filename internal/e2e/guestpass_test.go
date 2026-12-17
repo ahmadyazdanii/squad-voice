@@ -9,7 +9,7 @@ import (
 
 func testPass(t testing.TB, g testDevice) *GuestPass {
 	t.Helper()
-	return &GuestPass{Room: testRoom, ID: PassID{1, 2, 3, 4, 5, 6, 7, 8}, Guest: g.pub(), Name: "Guest"}
+	return &GuestPass{Room: testRoom, ID: PassID{1, 2, 3, 4, 5, 6, 7, 8}, Issue: 3, Guest: g.pub(), Name: "Guest"}
 }
 
 func TestGuestPass(t *testing.T) {
@@ -128,5 +128,52 @@ func TestPassSetBound(t *testing.T) {
 	}
 	if !set.Ended(id(50)) || !set.Ended(id(MaxEndedPasses+49)) {
 		t.Fatal("newest entries lost")
+	}
+}
+
+// Passes carry an issue number; a minimum kills every lower one for good.
+func TestGuestPassIssueNumberAndMinimum(t *testing.T) {
+	o, g := newTestDevice(t, 1), newTestDevice(t, 2)
+	owner := o.pub().Ed25519
+	p := testPass(t, g)
+	signed, err := p.Sign(o.sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := VerifyGuestPass(signed, testRoom, owner)
+	if err != nil || got.Issue != 3 {
+		t.Fatalf("issue %d, %v", got.Issue, err)
+	}
+	// the number is signed: changing it breaks the signature
+	for i := 17; i < 21; i++ {
+		x := bytes.Clone(signed)
+		x[i] ^= 1
+		if _, err := VerifyGuestPass(x, testRoom, owner); err == nil {
+			t.Fatal("a pass with another issue number verified")
+		}
+	}
+	// there is no pass without a number
+	p.Issue = 0
+	if _, err := p.Sign(o.sign); err == nil {
+		t.Fatal("a pass without an issue number was signed")
+	}
+	set := NewPassSet()
+	if _, err := set.Admit(signed, testRoom, owner, g.pub()); err != nil {
+		t.Fatal(err)
+	}
+	set.RaiseMin(3) // the pass itself is the lowest that lives
+	if _, err := set.Admit(signed, testRoom, owner, g.pub()); err != nil {
+		t.Fatal("a pass at the minimum is dead:", err)
+	}
+	set.RaiseMin(4)
+	if _, err := set.Admit(signed, testRoom, owner, g.pub()); !errors.Is(err, ErrPassEnded) {
+		t.Fatal("a pass below the minimum was admitted:", err)
+	}
+	set.RaiseMin(2) // never goes back
+	if set.Min() != 4 {
+		t.Fatalf("minimum went back to %d", set.Min())
+	}
+	if !set.Dead(got) || set.Ended(got.ID) {
+		t.Fatal("dead by number, not by ID")
 	}
 }

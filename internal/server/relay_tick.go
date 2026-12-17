@@ -220,7 +220,7 @@ func (s *Server) RelayApplyReset(claim *ClaimRecord) error {
 	s.mu.Lock()
 	rel.owner = nil
 	rel.docs = nil
-	rel.regVersion, rel.rulesVersion = 0, 0
+	rel.regVersion, rel.rulesVersion, rel.minPass = 0, 0, 0
 	rel.regSigned, rel.rulesSigned = nil, nil
 	rel.regFlags = map[[32]byte]uint16{}
 	rel.passes = map[[32]byte]*passEntry{}

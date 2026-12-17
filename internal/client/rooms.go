@@ -153,10 +153,37 @@ func (rs *RoomStore) Get(host [32]byte) (Room, bool) {
 	return r, ok
 }
 
-// Upsert adds or updates a room. An empty label keeps the existing one.
+// Upsert adds or updates a room. An empty label keeps the existing one. For the
+// same owner and room (same signing key, device key and room ID) the documents
+// never go back: a Registry or Rules that is older than the saved one, or empty,
+// does not replace it, and MoveVersion never gets lower; this is decided under
+// the store's lock, so a writer that read the room a moment ago cannot lose a
+// newer document that was saved in between. A room of another owner or with
+// another room ID replaces everything. A Pass is taken as given: it is cleared
+// on purpose when it ends.
 func (rs *RoomStore) Upsert(r Room) error {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	return rs.upsertLocked(r)
+}
+
+// Update changes the saved room for host with f, as one step under the store's
+// lock (see Upsert for what a change may not undo). A room that is not saved is
+// left alone.
+func (rs *RoomStore) Update(host [32]byte, f func(r *Room)) error {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	r, ok := rs.rooms[host]
+	if !ok {
+		return nil
+	}
+	r.Candidates = append([]netip.AddrPort(nil), r.Candidates...)
+	f(&r)
+	r.HostKey = host
+	return rs.upsertLocked(r)
+}
+
+func (rs *RoomStore) upsertLocked(r Room) error {
 	old, had := rs.rooms[r.HostKey]
 	if !had && len(rs.rooms) >= MaxRooms {
 		return errors.New("rooms: too many saved rooms")
@@ -166,6 +193,11 @@ func (rs *RoomStore) Upsert(r Room) error {
 	}
 	if r.Label == "" {
 		r.Label = "Room " + r.ID()[:6]
+	}
+	if had && old.Pinned() && old.HostSign == r.HostSign && old.HostDevice == r.HostDevice && old.RoomID == r.RoomID {
+		r.Registry = newerDocument(old.Registry, r.Registry, e2e.PeekRegistryVersion)
+		r.Rules = newerDocument(old.Rules, r.Rules, e2e.PeekRulesVersion)
+		r.MoveVersion = max(old.MoveVersion, r.MoveVersion)
 	}
 	rs.rooms[r.HostKey] = r
 	if err := rs.saveLocked(); err != nil {
@@ -177,6 +209,22 @@ func (rs *RoomStore) Upsert(r Room) error {
 		return err
 	}
 	return nil
+}
+
+// newerDocument returns the signed document that has the higher version: held is
+// kept when offered is empty, unreadable or older.
+func newerDocument(held, offered []byte, version func([]byte) (uint32, bool)) []byte {
+	if len(offered) == 0 {
+		return held
+	}
+	nv, ok := version(offered)
+	if !ok {
+		return held
+	}
+	if hv, ok := version(held); ok && nv < hv {
+		return held
+	}
+	return offered
 }
 
 // Remove deletes a room.

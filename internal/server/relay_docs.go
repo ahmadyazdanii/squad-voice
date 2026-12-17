@@ -21,6 +21,9 @@ type RegistryInfo struct {
 	Room    [8]byte
 	Version uint32
 	Entries []RegistryEntryInfo
+	// MinPass is the lowest issue number of a guest pass that lives: every pass
+	// with a lower one is dead for good (the owner's registry says so).
+	MinPass uint32
 	// Ended are the guest passes the owner ended, oldest first.
 	Ended [][8]byte
 }
@@ -40,6 +43,8 @@ type PassInfo struct {
 	Room        [8]byte
 	ID          [8]byte
 	GuestX25519 [32]byte
+	// Issue is the number the owner gave the pass (see RegistryInfo.MinPass).
+	Issue uint32
 }
 
 // OwnerDocs verifies and tracks the signed documents of one owner and room. It

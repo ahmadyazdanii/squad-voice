@@ -131,7 +131,7 @@ func TestRelayCarriesAnEndToEndRoomBlindly(t *testing.T) {
 		}
 		return false
 	})
-	pass, _, err := relayctl.NewGuestPass(owner.Sign, owner.Room, join.Identity, join.Name)
+	pass, _, err := relayctl.NewGuestPass(owner.Sign, owner.Room, join.Identity, join.Name, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/binary"
 	"errors"
 	"sync"
 )
@@ -12,7 +13,7 @@ const LabelGuestPass = "squadvoice e2e v2 guest pass"
 
 // Guest pass sizes.
 const (
-	guestPassFixed = 1 + 8 + 8 + 32 + 32 + 1
+	guestPassFixed = 1 + 8 + 8 + 4 + 32 + 32 + 1
 	// MinSignedGuestPassLen and MaxSignedGuestPassLen bound a signed guest pass
 	// (its length depends on the name it carries).
 	MinSignedGuestPassLen = guestPassFixed + 1 + ed25519.SignatureSize
@@ -37,23 +38,29 @@ type PassID [8]byte
 // the owner signed (and not one the relay or the guest chose) while the owner
 // is away.
 //
-//	format(1)=1 | room(8) | pass ID(8) | guest X25519(32) | guest Ed25519(32) | nameLen(1) | name | signature(64)
+//	format(1)=1 | room(8) | pass ID(8) | issue(4 BE) | guest X25519(32) | guest Ed25519(32) | nameLen(1) | name | signature(64)
 //	signature = Ed25519(owner, "squadvoice e2e v2 guest pass" || everything before it)
 type GuestPass struct {
-	Room  RoomID
-	ID    PassID
+	Room RoomID
+	ID   PassID
+	// Issue numbers the passes the owner issued for a room, counting up from 1
+	// (the counter is stored ahead of use, like the others). A registry that
+	// carries MinPass kills every pass with a lower issue number for good, so the
+	// owner never has to remember an ended pass for ever.
+	Issue uint32
 	Guest PublicIdentity
 	Name  string // canonical, non-empty (as for roster members)
 }
 
 func (p *GuestPass) marshalBody() ([]byte, error) {
-	if !p.Guest.wellFormed() || !validName(p.Name) {
+	if !p.Guest.wellFormed() || !validName(p.Name) || p.Issue == 0 {
 		return nil, ErrMalformed
 	}
 	b := make([]byte, 0, MaxSignedGuestPassLen)
 	b = append(b, 1)
 	b = append(b, p.Room[:]...)
 	b = append(b, p.ID[:]...)
+	b = binary.BigEndian.AppendUint32(b, p.Issue)
 	b = append(b, p.Guest.X25519[:]...)
 	b = append(b, p.Guest.Ed25519...)
 	b = append(b, byte(len(p.Name)))
@@ -84,10 +91,11 @@ func parseGuestPassStructure(b []byte) (*GuestPass, []byte, []byte, error) {
 	p := &GuestPass{}
 	copy(p.Room[:], b[1:9])
 	copy(p.ID[:], b[9:17])
-	copy(p.Guest.X25519[:], b[17:49])
-	p.Guest.Ed25519 = bytes.Clone(b[49:81])
+	p.Issue = binary.BigEndian.Uint32(b[17:21])
+	copy(p.Guest.X25519[:], b[21:53])
+	p.Guest.Ed25519 = bytes.Clone(b[53:85])
 	p.Name = string(b[guestPassFixed : guestPassFixed+n])
-	if !p.Guest.wellFormed() || !validName(p.Name) {
+	if !p.Guest.wellFormed() || !validName(p.Name) || p.Issue == 0 {
 		return nil, nil, nil, ErrMalformed
 	}
 	return p, body, sig, nil
@@ -124,6 +132,7 @@ type PassSet struct {
 	mu    sync.Mutex
 	ended map[PassID]struct{}
 	order []PassID // oldest first
+	min   uint32   // passes with a lower issue number are dead for good (the registry's MinPass)
 }
 
 // NewPassSet returns an empty set.
@@ -142,6 +151,30 @@ func (s *PassSet) End(id PassID) {
 	}
 	s.ended[id] = struct{}{}
 	s.order = append(s.order, id)
+}
+
+// RaiseMin makes every pass with an issue number below n dead for good (the
+// MinPass of a registry). It never goes back.
+func (s *PassSet) RaiseMin(n uint32) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.min = max(s.min, n)
+}
+
+// Min returns the lowest issue number that is not dead for good.
+func (s *PassSet) Min() uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.min
+}
+
+// Dead reports whether the pass has ended: its ID is in the set, or its issue
+// number is below the minimum.
+func (s *PassSet) Dead(p *GuestPass) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ended := s.ended[p.ID]
+	return ended || p.Issue < s.min
 }
 
 // Ended reports whether the pass ID has ended.
@@ -169,7 +202,7 @@ func (s *PassSet) Admit(b []byte, room RoomID, owner ed25519.PublicKey, guest Pu
 	if !p.MatchesGuest(guest) {
 		return nil, ErrWrongGuest
 	}
-	if s.Ended(p.ID) {
+	if s.Dead(p) {
 		return nil, ErrPassEnded
 	}
 	return p, nil

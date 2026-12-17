@@ -300,7 +300,7 @@ func TestChunks(t *testing.T) {
 	if _, err := Chunks(make([]byte, MaxChunk*MaxChunks+1)); err == nil {
 		t.Fatal("too big")
 	}
-	if MinSignedGuestPassLen != 1+8+8+32+32+1+1+ed25519.SignatureSize || MaxSignedGuestPassLen != 1+8+8+32+32+1+32+ed25519.SignatureSize {
+	if MinSignedGuestPassLen != 1+8+8+4+32+32+1+1+ed25519.SignatureSize || MaxSignedGuestPassLen != 1+8+8+4+32+32+1+32+ed25519.SignatureSize {
 		t.Fatal("pass length")
 	}
 }

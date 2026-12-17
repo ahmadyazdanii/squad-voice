@@ -44,7 +44,7 @@ type docs struct {
 }
 
 func registryInfo(r *e2e.Registry) server.RegistryInfo {
-	info := server.RegistryInfo{Room: r.Room, Version: r.Version, Entries: make([]server.RegistryEntryInfo, 0, len(r.Entries))}
+	info := server.RegistryInfo{Room: r.Room, Version: r.Version, MinPass: r.MinPass, Entries: make([]server.RegistryEntryInfo, 0, len(r.Entries))}
 	for _, e := range r.Entries {
 		info.Entries = append(info.Entries, server.RegistryEntryInfo{X25519: e.Identity.X25519, Flags: e.Flags})
 	}
@@ -110,7 +110,7 @@ func (d *docs) VerifyPass(b []byte) (server.PassInfo, error) {
 	if err != nil {
 		return server.PassInfo{}, err
 	}
-	return server.PassInfo{Room: p.Room, ID: p.ID, GuestX25519: p.Guest.X25519}, nil
+	return server.PassInfo{Room: p.Room, ID: p.ID, GuestX25519: p.Guest.X25519, Issue: p.Issue}, nil
 }
 
 // OwnerIdentity returns the owner's public identity.

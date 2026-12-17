@@ -205,7 +205,7 @@ func ParseRevokeInvite(b []byte) (RevokeInvite, error) {
 // (between MinSignedGuestPassLen and MaxSignedGuestPassLen bytes: it carries the
 // guest's name) and is present exactly for DecideOnce.
 //
-//	type(1)=0x23 | seq(2) | waiting id(4) | decision(1) | [guest pass(147 to 178)]
+//	type(1)=0x23 | seq(2) | waiting id(4) | decision(1) | [guest pass(151 to 182)]
 type Decide struct {
 	Seq      uint16
 	WaitID   uint32
@@ -218,8 +218,8 @@ const (
 	// MinSignedGuestPassLen and MaxSignedGuestPassLen are e2e.MinSignedGuestPassLen
 	// and e2e.MaxSignedGuestPassLen; they are repeated here so that this package
 	// does not depend on the cryptographic core (checked by a test).
-	MinSignedGuestPassLen = 1 + 8 + 8 + 32 + 32 + 1 + 1 + ed25519.SignatureSize
-	MaxSignedGuestPassLen = 1 + 8 + 8 + 32 + 32 + 1 + 32 + ed25519.SignatureSize
+	MinSignedGuestPassLen = 1 + 8 + 8 + 4 + 32 + 32 + 1 + 1 + ed25519.SignatureSize
+	MaxSignedGuestPassLen = 1 + 8 + 8 + 4 + 32 + 32 + 1 + 32 + ed25519.SignatureSize
 )
 
 // AppendDecide appends the message.

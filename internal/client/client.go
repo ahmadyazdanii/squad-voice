@@ -375,6 +375,19 @@ func (s *Session) ConnectInvite(code string) error {
 		return err
 	}
 	secret := inv.Secret
+	// A person who has this room saved (and joins it again with an invite) starts
+	// with what it held: the owner's newest documents, its pass and the newest move
+	// it accepted. Starting with nothing would let an older registry in again, and
+	// the documents saved afterwards would be older than the ones that were there.
+	if s.cfg.Rooms != nil {
+		if r, ok := s.cfg.Rooms.Get(inv.HostKey); ok && r.Pinned() && r.Relay == (inv.Mode == invite.ModeRelay) &&
+			r.HostSign == inv.HostSign && r.HostDevice == inv.HostDevice && r.RoomID == e2e.RoomID(inv.Room) {
+			if r.Relay {
+				s.cfg.Registry, s.cfg.Rules, s.cfg.GuestPass = r.Registry, r.Rules, r.Pass
+			}
+			s.cfg.MoveVersion = max(s.cfg.MoveVersion, r.MoveVersion)
+		}
+	}
 	return s.start(target{
 		host: inv.HostKey, cands: inv.Candidates, secret: &secret, save: true,
 		hostID: e2e.PublicIdentity{X25519: inv.HostDevice, Ed25519: append(ed25519.PublicKey(nil), inv.HostSign[:]...)},
@@ -525,12 +538,13 @@ func (s *Session) notifier() {
 // Status returns a snapshot.
 func (s *Session) Status() Status {
 	names, code := s.rosterNames()
+	owners := s.rosterOwners()
 	away := s.Away()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Status{
 		State: s.state, Reason: s.reason, SafetyCode: code, UserID: s.uid,
-		Roster:    s.displayRosterLocked(names),
+		Roster:    s.displayRosterLocked(names, owners),
 		RTT:       time.Duration(s.rttMs.Load()) * time.Millisecond,
 		UpLossPct: int(s.upLoss.Load()) - 1, DownLossPct: s.downLoss(), UpJitterMs: int(s.upJitter.Load()), HostRestarting: s.hostRestarting() && s.state != StateConnected,
 		RelayRoom: s.tgt.relay, OwnerAway: away,
@@ -572,9 +586,10 @@ func (s *Session) Joins() []JoinInfo {
 
 func (s *Session) Roster() []proto.RosterEntry {
 	names, _ := s.rosterNames()
+	owners := s.rosterOwners()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.displayRosterLocked(names)
+	return s.displayRosterLocked(names, owners)
 }
 
 // rosterNames returns the names of the host-signed member list and the safety
@@ -591,13 +606,29 @@ func (s *Session) rosterNames() (map[uint8]string, string) {
 	return m.names(), code
 }
 
+// rosterOwners returns the user IDs the host-signed list marks as the owner. It
+// takes the e2e lock, so s.mu must not be held.
+func (s *Session) rosterOwners() map[uint8]bool {
+	m := s.mp.Load()
+	if m == nil {
+		return nil
+	}
+	return m.ownerUIDs()
+}
+
 // displayRosterLocked is the forwarder's roster (routing data) with the names of
-// the host-signed list: a user the list does not hold is not shown.
-func (s *Session) displayRosterLocked(names map[uint8]string) []proto.RosterEntry {
+// the host-signed list: a user the list does not hold is not shown. Who is the
+// owner is the list's word too, not the forwarder's flag: a forwarder that
+// flags another member as the host changes nothing that is shown.
+func (s *Session) displayRosterLocked(names map[uint8]string, owners map[uint8]bool) []proto.RosterEntry {
 	out := make([]proto.RosterEntry, 0, len(s.fwdRoster))
 	for _, u := range s.fwdRoster {
 		if n, ok := names[u.ID]; ok {
 			u.Name = n
+			u.Flags &^= proto.FlagHost
+			if owners[u.ID] {
+				u.Flags |= proto.FlagHost
+			}
 			out = append(out, u)
 		}
 	}

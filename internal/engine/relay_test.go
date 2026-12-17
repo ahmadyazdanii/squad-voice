@@ -1099,17 +1099,21 @@ func TestRelayEndsTheGuestPassOnKickAndOnLeave(t *testing.T) {
 	alice, bob, _, dave := awayRoom(t, r)
 	_ = bob
 	daveKey := dave.e.identKey()
-	passOf := func() e2e.PassID {
+	passOf := func() *e2e.GuestPass {
 		alice.e.rh.mu.Lock()
 		defer alice.e.rh.mu.Unlock()
-		return alice.e.rh.guests[daveKey].id
+		gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[daveKey].pass, alice.e.rh.room, alice.e.rh.id.Ed25519)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gp
 	}
 	id1 := passOf()
 	if err := alice.e.Kick(alice.uid("Dave")); err != nil {
 		t.Fatal(err)
 	}
-	if !alice.e.rh.docs.EndedPass(id1) {
-		t.Fatal("the pass of the kicked guest is not listed as ended")
+	if !alice.e.rh.docs.PassEnded(id1) {
+		t.Fatal("the pass of the kicked guest is not dead")
 	}
 	waitFor(t, "Dave is out", func() bool { return dave.e.Snapshot().Phase == PhaseIdle })
 	_, reg := alice.e.rh.docs.Registry()
@@ -1120,12 +1124,12 @@ func TestRelayEndsTheGuestPassOnKickAndOnLeave(t *testing.T) {
 	// allowed again with a new pass
 	joinRelay(t, alice, dave, false)
 	id2 := passOf()
-	if id2 == id1 {
+	if id2.ID == id1.ID {
 		t.Fatal("the same pass again")
 	}
 	// the guest leaves: its PassEnd reaches the owner's app, which lists the pass
 	dave.e.Leave()
-	waitFor(t, "the pass of the guest that left is listed as ended", func() bool { return alice.e.rh.docs.EndedPass(id2) })
+	waitFor(t, "the pass of the guest that left is dead", func() bool { return alice.e.rh.docs.PassEnded(id2) })
 	waitFor(t, "the relay holds that registry", func() bool {
 		_, reg := alice.e.rh.docs.Registry()
 		return r.Srv().RelayInfo().RegistryVersion >= reg.Version
@@ -1138,34 +1142,39 @@ func TestRelayEndsTheGuestPassOnKickAndOnLeave(t *testing.T) {
 	}
 	rejoinHost()
 	alice.waitPhase(PhaseConnected)
-	if !alice.e.rh.docs.EndedPass(id1) || !alice.e.rh.docs.EndedPass(id2) {
+	if !alice.e.rh.docs.PassEnded(id1) || !alice.e.rh.docs.PassEnded(id2) {
 		t.Fatal("the ended passes were lost in a restart of the owner's app")
 	}
 }
 
-// The owner's app restarted and no longer knows the guest it allowed: kicking
-// it still ends its pass (by the pass it shows the session).
+// The owner's app restarted: the guest it allowed once is known again (the
+// passes that live are kept), and if the app has lost track of it anyway,
+// kicking it still ends the pass the guest shows the session.
 func TestRelayKickAfterARestartEndsThePassTheGuestShows(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{})
 	alice, _, _, dave := awayRoom(t, r)
 	alice.e.rh.mu.Lock()
-	id := alice.e.rh.guests[dave.e.identKey()].id
+	gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[dave.e.identKey()].pass, alice.e.rh.room, alice.e.rh.id.Ed25519)
 	alice.e.rh.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 	alice.e.Leave()
 	waitFor(t, "away", func() bool { return dave.e.Snapshot().OwnerAway })
 	waitFor(t, "owner can host", func() bool { return alice.e.HostOnRelay(alice.e.Relays()[0].ID) != ErrBusy })
 	alice.waitPhase(PhaseConnected)
 	waitFor(t, "Dave is listed again", func() bool { _, ok := alice.userByName("Dave"); return ok })
 	alice.e.rh.mu.Lock()
-	known := len(alice.e.rh.guests)
+	restored := len(alice.e.rh.guests)
+	clear(alice.e.rh.guests) // the app loses track of the guest
 	alice.e.rh.mu.Unlock()
-	if known != 0 {
-		t.Fatal("setup: the new relay host knows guests")
+	if restored != 1 {
+		t.Fatalf("the new relay host knows %d guests, want the one it allowed", restored)
 	}
 	if err := alice.e.Kick(alice.uid("Dave")); err != nil {
 		t.Fatal(err)
 	}
-	if !alice.e.rh.docs.EndedPass(id) {
+	if !alice.e.rh.docs.PassEnded(gp) {
 		t.Fatal("the pass the guest showed was not ended")
 	}
 }
@@ -1183,4 +1192,176 @@ func TestUniqueNameInFoldsLookalikes(t *testing.T) {
 			t.Errorf("%q -> %q, want %q", in, got, want)
 		}
 	}
+}
+
+// The guest of an earlier run, which left for good while the owner was away, is
+// known again when the owner hosts the room the next time (the passes that live
+// are kept), and the usual rule ends its pass when the guest is gone: no pass of
+// an earlier run stays alive for ever just because nobody remembered it.
+func TestRelayPassOfAnEarlierRunEndsWhenItsGuestIsGone(t *testing.T) {
+	old := guestGoneAfter.Load()
+	guestGoneAfter.Store(int64(1500 * time.Millisecond))
+	t.Cleanup(func() { guestGoneAfter.Store(old) })
+
+	r := relaytest.New(t, relaytest.Options{})
+	alice, bob, _, dave := awayRoom(t, r)
+	alice.e.rh.mu.Lock()
+	gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[dave.e.identKey()].pass, alice.e.rh.room, alice.e.rh.id.Ed25519)
+	alice.e.rh.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayID := alice.e.Relays()[0].ID
+	alice.e.Leave()
+	waitFor(t, "away", func() bool { return bob.e.Snapshot().OwnerAway })
+	dave.e.Leave() // the guest leaves for good, and the owner is not there to hear it
+	waitFor(t, "Dave is out", func() bool { return dave.e.Snapshot().Phase == PhaseIdle })
+	if err := alice.e.HostOnRelay(relayID); err != nil {
+		t.Fatal(err)
+	}
+	alice.waitPhase(PhaseConnected)
+	alice.e.rh.mu.Lock()
+	known := len(alice.e.rh.guests)
+	alice.e.rh.mu.Unlock()
+	if known != 1 && !alice.e.rh.docs.PassEnded(gp) {
+		t.Fatalf("the new relay host knows %d guests", known)
+	}
+	waitFor(t, "the pass of the guest that is gone is dead", func() bool { return alice.e.rh.docs.PassEnded(gp) })
+	waitFor(t, "the relay holds the registry that says so", func() bool {
+		_, reg := alice.e.rh.docs.Registry()
+		return reg != nil && reg.EndsPass(gp) && r.Srv().RelayInfo().RegistryVersion >= reg.Version
+	})
+}
+
+// Removing a person from the room's members also ends a guest pass the person
+// holds: the registry that removes it is pushed, then the one that ends the pass,
+// and the person is out. Without it the pass would let it back in.
+func TestRelayRemovingAPersonEndsItsGuestPassToo(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice, _, _, dave := awayRoom(t, r)
+	daveKey := dave.e.identKey()
+	alice.e.rh.mu.Lock()
+	gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[daveKey].pass, alice.e.rh.room, alice.e.rh.id.Ed25519)
+	alice.e.rh.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.e.RemoveMember(daveKey); err != nil {
+		t.Fatal(err)
+	}
+	if !alice.e.rh.docs.PassEnded(gp) {
+		t.Fatal("the pass of the removed person lives")
+	}
+	alice.e.rh.mu.Lock()
+	still := alice.e.rh.guests[daveKey] != nil
+	alice.e.rh.mu.Unlock()
+	if still {
+		t.Fatal("the removed person is still known as a guest, and would be listed again")
+	}
+	waitFor(t, "Dave is out", func() bool { return dave.e.Snapshot().Phase == PhaseIdle })
+	waitFor(t, "the relay holds no pass", func() bool { return r.Srv().RelayInfo().Passes == 0 })
+}
+
+// A person that held a pass and is now remembered loses the pass: it is the
+// registry that admits it from then on.
+func TestRelayRememberingAPersonEndsItsOldGuestPass(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice, bob, _, _ := awayRoom(t, r)
+	bobKey := bob.e.identKey()
+	m, ok := alice.e.rh.mem.Get(bobKey)
+	if !ok {
+		t.Fatal("Bob is not remembered")
+	}
+	if err := alice.e.RemoveMember(bobKey); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "Bob is out", func() bool { return bob.e.Snapshot().Phase == PhaseIdle })
+	// an earlier "allow once" of Bob, as the owner's app still knows it
+	ident := e2e.PublicIdentity{X25519: bobKey, Ed25519: m.Sign}
+	signed, id, err := alice.e.rh.docs.IssuePass(ident, "Bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gp, err := e2e.VerifyGuestPass(signed, alice.e.rh.room, alice.e.rh.id.Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice.e.rh.mu.Lock()
+	alice.e.rh.guests[bobKey] = &guestInfo{name: "Bob", sign: m.Sign, pass: signed, id: id, seen: time.Now()}
+	alice.e.rh.mu.Unlock()
+	joinRelay(t, alice, bob, true)
+	if !alice.e.rh.docs.PassEnded(gp) {
+		t.Fatal("the old pass of a person who is remembered lives")
+	}
+	alice.e.rh.mu.Lock()
+	still := alice.e.rh.guests[bobKey] != nil
+	alice.e.rh.mu.Unlock()
+	if still {
+		t.Fatal("the old pass is still kept")
+	}
+}
+
+// The passes of the people allowed once come back when the owner hosts again,
+// after an update restart (whose carry names the same passes) and on another
+// relay (the room moved): once each, with no duplicates, and the new relay is
+// not made to hold a pass it never admitted.
+func TestRelayGuestPassesComeBackOnceAfterARestartAndOnAnotherRelay(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	dir := filepath.Join(t.TempDir(), "host")
+	alice := newNodeAt(t, "Alice", dir, true, nil, false)
+	bob := newNode(t, "Bob", nil)
+	dave := newNode(t, "Dave", nil)
+	rv := claimAndHost(t, r, alice)
+	joinRelay(t, alice, bob, true)
+	joinRelay(t, alice, dave, false)
+	daveKey := dave.e.identKey()
+	alice.e.rh.mu.Lock()
+	id := alice.e.rh.guests[daveKey].id
+	alice.e.rh.mu.Unlock()
+	guestsOf := func(n *node) (int, e2e.PassID) {
+		n.e.rh.mu.Lock()
+		defer n.e.rh.mu.Unlock()
+		var got e2e.PassID
+		if g := n.e.rh.guests[daveKey]; g != nil {
+			got = g.id
+		}
+		return len(n.e.rh.guests), got
+	}
+
+	// an update restart: the carry and the file name the same pass
+	token, _ := resume.NewToken()
+	if kind, err := alice.e.PrepareRestart(token); err != nil || kind != RestartHost {
+		t.Fatalf("%v %v", kind, err)
+	}
+	alice.e.CloseForUpdate()
+	alice.cfg.Close()
+	waitFor(t, "away during the update", func() bool { s := dave.e.Snapshot(); return s.OwnerAway && s.Phase == PhaseConnected })
+	alice2 := newNodeAt(t, "Alice", dir, true, nil, false)
+	if k, err := alice2.e.ResumeAfterUpdate(token); err != nil || k != RestartHost {
+		t.Fatalf("%v %v", k, err)
+	}
+	alice2.waitPhase(PhaseConnected)
+	if n, got := guestsOf(alice2); n != 1 || got != id {
+		t.Fatalf("after the update restart the app knows %d guests, Dave's pass %v (want 1 and the same pass)", n, got == id)
+	}
+	if n := len(alice2.e.rh.docs.LivePasses()); n != 1 {
+		t.Fatalf("%d live passes", n)
+	}
+
+	// the room moves to another relay: the pass is known there too, and it is not
+	// ended just because the other relay never saw the guest (that is the usual
+	// rule, three minutes of absence)
+	r2 := relaytest.New(t, relaytest.Options{})
+	v2, err := alice2.e.ClaimRelay(relayAddr(t, r2), r2.ClaimCode, "Second relay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice2.e.Leave()
+	waitFor(t, "owner gone", func() bool { return alice2.e.Snapshot().Phase == PhaseIdle })
+	waitFor(t, "owner can host", func() bool { return alice2.e.HostOnRelay(v2.ID) != ErrBusy })
+	alice2.waitPhase(PhaseConnected)
+	if n, got := guestsOf(alice2); n != 1 || got != id {
+		t.Fatalf("on the other relay the app knows %d guests, Dave's pass %v", n, got == id)
+	}
+	_ = rv
 }
