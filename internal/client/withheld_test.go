@@ -46,7 +46,11 @@ func TestWithheldMemberListEndsTheOldKeyAfterTwoSeconds(t *testing.T) {
 }
 
 // A removal that is not withheld changes nothing about the mode and has no gap:
-// the owner's new list follows the registry at once.
+// the owner's new list follows the registry at once. A member that changes its
+// room key with the list seals with the new key at once, and the key reaches the
+// others on the next pump (docs/11: "keys travel"), so for that one hop a
+// listener may not open the speaker yet. That is not a gap: only a listener that
+// still cannot open the speaker after keyTransit is.
 func TestNormalRemovalDoesNotMakeAMemberAwayOrSilent(t *testing.T) {
 	l, own, ann, bob, xan, docs := ownedLab(t)
 	*docs = l.registry(1, ann, bob, xan)
@@ -58,7 +62,9 @@ func TestNormalRemovalDoesNotMakeAMemberAwayOrSilent(t *testing.T) {
 	*docs = l.registry(2, ann, bob)
 	own.m.hostCf.Vet = func(id e2e.PublicIdentity, _ string) bool { return !id.Equal(xan.id) }
 	end := time.Now().Add(3500 * time.Millisecond) // longer than the wait
+	const keyTransit = time.Second
 	removed := false
+	var deaf time.Time // since when Bob could not open Ann
 	for time.Now().Before(end) {
 		l.run(20 * time.Millisecond)
 		if ann.s.Away() {
@@ -67,8 +73,14 @@ func TestNormalRemovalDoesNotMakeAMemberAwayOrSilent(t *testing.T) {
 		if ann.m.regVersionLocked() == 2 && memberByUID(ann.m.rosterOrEmpty(), xan.uid) == nil {
 			removed = true
 		}
-		if removed && !l.canHear(bob, ann) {
-			t.Fatal("a gap in what Bob hears of Ann after the removal")
+		if removed {
+			if l.canHear(bob, ann) {
+				deaf = time.Time{}
+			} else if deaf.IsZero() {
+				deaf = time.Now()
+			} else if time.Since(deaf) > keyTransit {
+				t.Fatal("a gap in what Bob hears of Ann after the removal")
+			}
 		}
 	}
 	if !removed {
