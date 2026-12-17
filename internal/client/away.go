@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"sort"
 	"time"
 
@@ -385,11 +386,13 @@ func (m *member) nextAwayEpochLocked() uint32 {
 
 // krAdd stores a key in the keyring; in a relay room it may cross the two epoch
 // spaces.
-func (m *member) krAdd(sender uint8, k e2e.SenderKey) error {
+// pub is the device signing key of the member that made the key, taken from the
+// member list, the registry or a guest pass, never from a packet.
+func (m *member) krAdd(sender uint8, k e2e.SenderKey, pub ed25519.PublicKey) error {
 	if m.relay {
-		return m.kr.AddSwitch(sender, k)
+		return m.kr.AddSwitch(sender, k, pub)
 	}
-	return m.kr.Add(sender, k)
+	return m.kr.Add(sender, k, pub)
 }
 
 // installRoomLocked makes k the room key: it seals at once, or (hold > 0 and a
@@ -424,7 +427,7 @@ func (m *member) swapRoomLocked(ns *sealState) {
 	if old := m.room_.Swap(ns); old != nil {
 		old.wipe()
 	}
-	_ = m.krAdd(uint8(m.selfUID.Load()), ns.key) // so our own MusicInfo opens
+	_ = m.krAdd(uint8(m.selfUID.Load()), ns.key, m.self.Ed25519) // so our own MusicInfo opens
 	m.fireRekey = true
 }
 

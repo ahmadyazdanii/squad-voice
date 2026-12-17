@@ -133,8 +133,10 @@ type sealState struct {
 	given map[[32]byte]*pairLink
 }
 
-func newSealState(k e2e.SenderKey) *sealState {
-	return &sealState{s: e2e.NewSealer(k), key: k, epoch: k.Epoch, info: keyInfo(&k)}
+// newSealState makes the seal state of k; every packet it seals is signed with
+// sign, this device's identity key.
+func newSealState(k e2e.SenderKey, sign ed25519.PrivateKey) *sealState {
+	return &sealState{s: e2e.NewSealer(k, sign), key: k, epoch: k.Epoch, info: keyInfo(&k)}
 }
 
 func (s *sealState) wipe() {
@@ -149,6 +151,10 @@ type pendKey struct {
 
 type pendingKey struct {
 	key e2e.SenderKey
+	// from is the device key of the channel the key came over. The key is only
+	// stored once the member list names that very device under the sender's
+	// user ID, and then under its signing key.
+	from [32]byte
 }
 
 // peer is the channel state towards one other member (or, on the host, one
@@ -583,16 +589,21 @@ func (m *member) applyRosterLocked(r *e2e.Roster) {
 	}
 	// Keys that arrived before this list and now qualify.
 	for k, pk := range m.pend {
-		if memberByUID(r, k.uid) == nil {
+		mb := memberByUID(r, k.uid)
+		if mb == nil {
+			continue
+		}
+		if mb.Identity.X25519 != pk.from {
+			delete(m.pend, k) // the user ID is another device now
 			continue
 		}
 		switch {
 		case pk.key.Class == e2e.ClassRoom && pk.key.Epoch == r.Epoch:
-			if m.krAdd(k.uid, pk.key) == nil {
+			if m.krAdd(k.uid, pk.key, mb.Identity.Ed25519) == nil {
 				delete(m.pend, k)
 			}
 		case pk.key.Class == e2e.ClassShare && (pk.key.Epoch <= r.Epoch || e2e.IsAwayEpoch(pk.key.Epoch)):
-			if w := m.watching[k.uid]; w != nil && m.krAdd(k.uid, pk.key) == nil {
+			if w := m.watching[k.uid]; w != nil && m.krAdd(k.uid, pk.key, mb.Identity.Ed25519) == nil {
 				delete(m.pend, k)
 				if !w.keyed {
 					w.keyed = true
@@ -1501,9 +1512,15 @@ func (m *member) acceptKeyLocked(p *peer, k e2e.SenderKey) bool {
 	if k.Class == e2e.ClassRoom && e2e.IsAwayEpoch(k.Epoch) {
 		return false // an away key means nothing while the owner's list is in force
 	}
+	// The key is verified with the signing key the member list holds for this
+	// user ID. The channel proved the X25519 key of that same list entry, and the
+	// entry (signed by the host, who checked the identity binding when the member
+	// joined) ties the two keys together, so a key is never tied to a signing key
+	// that came from the packets themselves.
+	pub := mb.Identity.Ed25519
 	switch {
 	case k.Class == e2e.ClassRoom && k.Epoch > m.roster.Epoch:
-		m.pend[pendKey{p.uid, k.Class}] = pendingKey{k}
+		m.pend[pendKey{p.uid, k.Class}] = pendingKey{k, rs}
 		return false
 	case k.Class == e2e.ClassRoom && k.Epoch < m.roster.Epoch:
 		return false
@@ -1514,10 +1531,10 @@ func (m *member) acceptKeyLocked(p *peer, k e2e.SenderKey) bool {
 			return false
 		}
 		if k.Epoch > m.roster.Epoch && !e2e.IsAwayEpoch(k.Epoch) {
-			m.pend[pendKey{p.uid, k.Class}] = pendingKey{k}
+			m.pend[pendKey{p.uid, k.Class}] = pendingKey{k, rs}
 			return false
 		}
-		if m.krAdd(p.uid, k) != nil {
+		if m.krAdd(p.uid, k, pub) != nil {
 			return false
 		}
 		if !w.keyed {
@@ -1526,7 +1543,7 @@ func (m *member) acceptKeyLocked(p *peer, k e2e.SenderKey) bool {
 		}
 		return false
 	}
-	return m.krAdd(p.uid, k) == nil
+	return m.krAdd(p.uid, k, pub) == nil
 }
 
 // acceptAwayKeyLocked takes a key in a room without its owner: only from a
@@ -1535,12 +1552,15 @@ func (m *member) acceptAwayKeyLocked(p *peer, k e2e.SenderKey) bool {
 	if m.rl.mode != modeAway || !p.ap.verified || p.ch == nil || !e2e.IsAwayEpoch(k.Epoch) || k.KeyID != 0 {
 		return false
 	}
+	// The signing key is the one of the identity the owner's registry or guest
+	// pass verified for this channel (verifyLocked), not one the peer announces.
+	pub := p.ap.vid.Ed25519
 	switch k.Class {
 	case e2e.ClassRoom:
-		return m.krAdd(p.uid, k) == nil
+		return m.krAdd(p.uid, k, pub) == nil
 	case e2e.ClassShare:
 		w := m.watching[p.uid]
-		if w == nil || m.krAdd(p.uid, k) != nil {
+		if w == nil || m.krAdd(p.uid, k, pub) != nil {
 			return false
 		}
 		if !w.keyed {

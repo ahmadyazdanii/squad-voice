@@ -38,7 +38,7 @@ SHARER
   H.264 encoder (hardware MFT, or software fallback)
      |  Annex-B access units
      v
-  Packetizer (fragments <= 1100 bytes, seq, send history ring)
+  Packetizer (fragments <= 1064 bytes, seq, send history ring)
      |
      v
   Client pacer (own goroutine, drains at max(1.5 x target, 500 kbps))
@@ -212,7 +212,7 @@ The server expires a watch 3 s after its last refresh. Watching yourself, or a u
 
 The layouts are in [02-protocol.md](02-protocol.md) section 2.9.2. Video is sealed with the share key (see [07-security.md](07-security.md) section 7.7). Only the key epoch, stream, seq and the retransmit flag are in the clear. The frame number, the fragment index and count, the keyframe flag, the timestamp and the H.264 data are sealed. The server sets the sharer uid in VideoS2C from the session. It never takes the value from the client.
 
-The largest VideoS2C payload is 10 + 23 + 11 + 1100 = 1144 bytes. This fits the 1175-byte plaintext limit in [02-protocol.md](02-protocol.md) section 2.9.1.
+The largest VideoS2C payload is 10 + 87 + 11 + 1064 = 1172 bytes (87 is the seal and the signature). This fits the 1175-byte plaintext limit in [02-protocol.md](02-protocol.md) section 2.9.1.
 
 ### ViewerFeedback (0x0E)
 
@@ -334,7 +334,7 @@ The control limiter must leave room for ping, ShareState, and one Watch per watc
 
 ### Packetizer
 
-The sharer's packetizer splits each access unit into fragments of at most 1100 bytes. It sets the stream, seq, frame, frag, frags, flags, and ts fields. It keeps a send history ring of the last 1024 packets. When the server sends an uplink NACK, the packetizer returns the stored packets with those seqs. Unknown seqs are ignored.
+The sharer's packetizer splits each access unit into fragments of at most 1064 bytes. It sets the stream, seq, frame, frag, frags, flags, and ts fields. It keeps a send history ring of the last 1024 packets. When the server sends an uplink NACK, the packetizer returns the stored packets with those seqs. Unknown seqs are ignored.
 
 ### Assembler
 

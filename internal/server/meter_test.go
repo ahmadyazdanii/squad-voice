@@ -66,7 +66,7 @@ func echoWorks(ip netip.Addr) bool {
 
 // The meter counts what really goes on the wire: payload plus 28 bytes of
 // IPv4 and UDP headers, for the client and the server alike. 50 voice packets
-// of 100 Opus bytes are 156-byte datagrams (the Opus bytes plus 27 bytes of seal and routing header), 184 bytes each on the wire.
+// of 100 Opus bytes are 220-byte datagrams (the Opus bytes plus 120 bytes: transport header 9 and tag 16, routing header 8, seal 23, signature 64), 248 bytes each on the wire.
 func TestMeterCountsWireBytesExactly(t *testing.T) {
 	lan := lanIPv4(t)
 	sm, cm := &udpsock.Meter{}, &udpsock.Meter{}
@@ -94,15 +94,15 @@ func TestMeterCountsWireBytesExactly(t *testing.T) {
 		}
 	}
 	upAfter, _ := cm.Totals()
-	if got := upAfter - upBefore; got != n*184 {
-		t.Fatalf("client counted %d bytes for %d voice packets, want %d", got, n, n*184)
+	if got := upAfter - upBefore; got != n*248 {
+		t.Fatalf("client counted %d bytes for %d voice packets, want %d", got, n, n*248)
 	}
 	eventually(t, 10*time.Second, "server counts the same bytes", func() bool {
 		_, d := sm.Totals()
-		return d-srvDownBefore >= n*184
+		return d-srvDownBefore >= n*248
 	})
 	// Handshake and pings were counted too, and loopback never is.
-	if up, down := cm.Totals(); up < 164+n*184 || down == 0 {
+	if up, down := cm.Totals(); up < 164+n*248 || down == 0 {
 		t.Fatalf("client totals %d/%d", up, down)
 	}
 	if up, _ := sm.Totals(); up == 0 {

@@ -142,10 +142,10 @@ const (
 	// Version is the protocol version: the second byte of every Init and the
 	// Noise prologue. Version 2 is the end-to-end encrypted protocol.
 	Version = 2
-	// SealedOverhead is what sealing adds to a content payload (key ID 1,
-	// counter 6, AEAD tag 16). It equals e2e.SealedOverhead; the client tests
-	// check that.
-	SealedOverhead = 23
+	// SealedOverhead is what sealing adds to a content payload on the wire: key
+	// ID 1, counter 6, AEAD tag 16 and the sender's Ed25519 signature 64. It
+	// equals e2e.SignedOverhead; the client tests check that.
+	SealedOverhead = 87
 	// MaxPairOpaque is the largest opaque pairwise message in one datagram.
 	MaxPairOpaque = MaxPlaintext - 2
 	// UpdateRequiredLen is the size of the update-required datagram.

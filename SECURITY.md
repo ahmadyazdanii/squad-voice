@@ -45,7 +45,7 @@ In scope:
 - `scripts/install-relay.sh`, including the firewall rules it adds on the server.
 - Router port opening (PCP, NAT-PMP, UPnP).
 
-Known limits described in [docs/07-security.md](docs/07-security.md#76-known-limits) are design decisions, not vulnerabilities. Examples include the forwarder or relay operator seeing metadata (who is in the room, who talks, and when), a member together with the forwarder being able to forge another member's media, and participants seeing the host's IP address when the room is hosted on a PC.
+Known limits described in [docs/07-security.md](docs/07-security.md#76-known-limits) are design decisions, not vulnerabilities. Examples include the forwarder or relay operator seeing metadata (who is in the room, who talks, and when), and participants seeing the host's IP address when the room is hosted on a PC.
 
 ## Testing
 

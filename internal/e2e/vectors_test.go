@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -35,6 +36,9 @@ type vectors struct {
 	SealedCt  string `json:"sealed_voice_ctr1_ciphertext"`
 	SealedPkt string `json:"sealed_voice_ctr1_packet"`
 	SealedCt2 string `json:"sealed_sharevideo_ctr2_ciphertext"`
+	SealedSig string `json:"sealed_voice_ctr1_signature_device1"`
+	SealedMsg string `json:"sealed_voice_ctr1_signed_message"`
+	SealedSg2 string `json:"sealed_sharevideo_ctr2_signature_device1"`
 	Safety    string `json:"safety_code_host1_member2"`
 	JoinReq   string `json:"join_request_device2_name_Bob"`
 	SenderMsg string `json:"sender_key_message"`
@@ -74,22 +78,27 @@ func computeVectors(t *testing.T) vectors {
 	room := SenderKey{Class: ClassRoom, Epoch: 4, KeyID: 1, Secret: secret}
 	sub, _ := subkey(&room, StreamVoice)
 	v.Subkey = h(sub)
-	s := NewSealer(room)
+	s := NewSealer(room, d1.sign)
 	pkt, err := s.SealPacket(StreamVoice, []byte("header-1"), []byte("hello voice"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, ctr, ct, _ := ParseSealed(pkt)
+	sealed, sg, err := SplitSigned(pkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ctr, ct, _ := ParseSealed(sealed)
 	if ctr != 1 {
 		t.Fatal("counter")
 	}
-	v.SealedCt, v.SealedPkt = h(ct), h(pkt)
+	v.SealedCt, v.SealedPkt, v.SealedSig = h(ct), h(pkt), h(sg)
+	v.SealedMsg = h(sigMessage(StreamVoice, []byte("header-1"), 1, 1, ct))
 
 	share := SenderKey{Class: ClassShare, Epoch: 2, KeyID: 0, Secret: secret}
-	ss := NewSealer(share)
+	ss := NewSealer(share, d1.sign)
 	ss.Seal(StreamShareVideo, nil, nil) // counter 1
-	_, ct2, _ := ss.Seal(StreamShareVideo, []byte("vh"), []byte("frame bytes"))
-	v.SealedCt2 = h(ct2)
+	_, ct2, sg2, _ := ss.Seal(StreamShareVideo, []byte("vh"), []byte("frame bytes"))
+	v.SealedCt2, v.SealedSg2 = h(ct2), h(sg2)
 
 	v.Safety = SafetyCode(d1.pub(), d2.pub())
 
@@ -160,7 +169,8 @@ func TestVectors(t *testing.T) {
 		secret[i] = byte(0xA0 + i)
 	}
 	r := NewKeyring(newClock().now)
-	r.Add(1, SenderKey{Class: ClassRoom, Epoch: 4, KeyID: 1, Secret: secret})
+	d1 := newTestDevice(t, 1)
+	r.Add(1, SenderKey{Class: ClassRoom, Epoch: 4, KeyID: 1, Secret: secret}, d1.sign.Public().(ed25519.PublicKey))
 	pt, err := r.OpenPacket(1, StreamVoice, 4, []byte("header-1"), pkt)
 	if err != nil || !bytes.Equal(pt, []byte("hello voice")) {
 		t.Fatal("stored packet does not open:", err)
@@ -179,7 +189,26 @@ func TestVectors(t *testing.T) {
 	if pt, err := g.Open(nil, nonce, ct, []byte("header-1")); err != nil || string(pt) != "hello voice" {
 		t.Fatal("independent receiver cannot open the stored packet:", err)
 	}
-	d1 := newTestDevice(t, 1)
+	// ... and the signature: the message written out by hand (label, stream
+	// type, 2 byte header length, header, key ID, 6 byte counter, ciphertext),
+	// plain Ed25519.
+	msg := append([]byte("squadvoice e2e v2 sig"), 0x01, 0, 8)
+	msg = append(msg, "header-1"...)
+	msg = append(msg, 1, 0, 0, 0, 0, 0, 1)
+	msg = append(msg, ct...)
+	sgb, _ := hex.DecodeString(want.SealedSig)
+	if !ed25519.Verify(d1.pub().Ed25519, msg, sgb) || want.SealedMsg != hex.EncodeToString(msg) {
+		t.Fatal("independent verifier rejects the stored signature")
+	}
+	// a signature by another device, or over another stream type, is refused
+	d2 := newTestDevice(t, 2)
+	if ed25519.Verify(d2.pub().Ed25519, msg, sgb) {
+		t.Fatal("signature verifies under another device")
+	}
+	msg[len("squadvoice e2e v2 sig")] = 0x02
+	if ed25519.Verify(d1.pub().Ed25519, msg, sgb) {
+		t.Fatal("signature verifies for another stream type")
+	}
 	// stored owner documents verify and decode
 	for name, check := range map[string]func([]byte) error{
 		"registry": func(b []byte) error { _, err := ParseSignedRegistry(b, d1.pub()); return err },

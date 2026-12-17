@@ -89,10 +89,10 @@ Measured on an i7-13620H:
 ## 1.6 Bandwidth
 
 - Voice stream: Opus CBR at the selected voice quality (Low 20 kbps, Medium 28 kbps by default, High 40 kbps), 50 packets/s.
-- Approximate network use per active stream while talking: 54 kbit/s (Low), 62 kbit/s (Medium), 74 kbit/s (High). Since protocol v2 every voice packet carries 27 more bytes (the 23-byte end-to-end seal and the 4-byte key epoch), which is 10.8 kbit/s more than the 43, 51 and 63 kbit/s of protocol v1.
+- Approximate network use per active stream while talking: 79 kbit/s (Low), 87 kbit/s (Medium), 99 kbit/s (High). Since protocol v2 every voice packet carries 91 more bytes than v1 (23 for the end-to-end seal, 4 for the key epoch, 64 for the sender's signature), which is about 36 kbit/s more than the 43, 51 and 63 kbit/s of protocol v1.
 - Silent users send only pings.
-- Host upload = active speakers x (users - 1) x per-stream rate (62 kbit/s at Medium).
-- Example: 8 users, 2 speaking, Medium: 2 x 7 x 62 kbit/s = 0.87 Mbit/s.
+- Host upload = active speakers x (users - 1) x per-stream rate (87 kbit/s at Medium).
+- Example: 8 users, 2 speaking, Medium: 2 x 7 x 87 kbit/s = 1.22 Mbit/s.
 - Screen sharing video is separate from voice. The host uploads one copy of a share per viewer. See section 1.8 and [08-screen-share.md](08-screen-share.md) section 8.3.
 
 ## 1.7 Threading and buffers
@@ -150,7 +150,7 @@ internal/client  --- Noise, per hop --->  routes by a clear header  --- Noise, p
 ```
 
 - **Transport** (per hop, unchanged from protocol v1): Noise between each member and the forwarder.
-- **Content**: voice, share video and sound, music, track data and names are sealed with AES-256-GCM. A room sender key (one per member and roster epoch) seals voice and music; the sharer's share key seals a share and goes only to its watchers. The clear routing header is the additional data of the seal.
+- **Content**: voice, share video and sound, music, track data and names are sealed with AES-256-GCM and signed with the sender's device key (Ed25519). A room sender key (one per member and roster epoch) seals voice and music; the sharer's share key seals a share and goes only to its watchers. The clear routing header is the additional data of the seal.
 - **Who is in the room**: the host's member client signs the member list (names, device keys). Members accept lists only from the host key pinned by the invite or saved room, and open Noise channels to each other through the forwarder (`internal/client/pair.go`) to exchange keys.
 - **The host's two roles** are separate: the server part forwards, the member client (with the device identity) is the room authority. They talk over loopback like any other client.
 - **Persisted state of the host**: `room.json` (room ID, epoch and version counters), `members.json`, `registry.sig` and `rules.sig` (signed documents), `relays.json` (private relays the owner has claimed) and `portmap.json` (port mappings and the record of what was mapped). Keys are never persisted.

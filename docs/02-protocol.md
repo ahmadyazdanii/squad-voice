@@ -5,7 +5,7 @@ This is protocol **version 2**: the transport of version 1 (Noise per hop) with 
 Layers:
 
 1. **Transport** (this chapter, 2.2 to 2.9): one Noise session per member to the forwarder. It authenticates the member to the forwarder, hides everything from the network and lets the forwarder do admission, rate limits and routing.
-2. **Content** (2.11 and 2.12): inside the transport payload, each message is a small **routing header** in the clear (to the forwarder only) plus a **sealed blob** with AES-256-GCM under a key only the members hold. The routing header is the additional data of the seal.
+2. **Content** (2.11 and 2.12): inside the transport payload, each message is a small **routing header** in the clear (to the forwarder only) plus a **sealed blob** with AES-256-GCM under a key only the members hold, and a 64-byte Ed25519 **signature** by the sender's device key. The routing header is the additional data of the seal.
 3. **Pairwise channels** (2.12): Noise channels between two members' device keys, carried through the forwarder as opaque datagrams. They carry the join request, the signed member list and the keys.
 
 ## 2.1 General rules
@@ -251,9 +251,9 @@ Types `0x1A` and `0x1B` carry the pairwise channels (2.12). In v2 the types that
 | key epoch | 4 (u32) | the epoch of the key that sealed the blob: the roster epoch (2.12) |
 | seq | 2 (u16) | frame sequence number |
 | flags | 1 | bit 0 = last frame of talkspurt |
-| sealed blob | 23 + N | the Opus bytes N (CBR; at the selected quality 50, 70 or 100 bytes per 20 ms frame, 60 to 100 with in-band FEC), sealed (2.11.2) |
+| sealed blob | 87 + N | the Opus bytes N (CBR; at the selected quality 50, 70 or 100 bytes per 20 ms frame, 60 to 100 with in-band FEC), sealed and signed (2.11.2) |
 
-The clear header (type, key epoch, seq, flags) is the additional data of the seal. Datagram size: 33 + 23 + N bytes (156 bytes for a 100-byte Opus packet; v1 was 129). The 33 is the data header (9), the data tag (16) and the voice header (8). At 50 packets a second the seal adds about 9 kbit/s of payload per speaking sender.
+The clear header (type, key epoch, seq, flags) is the additional data of the seal. Datagram size: 33 + 87 + N bytes (220 bytes for a 100-byte Opus packet; v1 was 129). The 33 is the data header (9), the data tag (16) and the voice header (8). The 87 is the seal (key ID 1, counter 6, tag 16) and the signature (64). Against v1 a packet carries 91 more bytes (23 seal, 4 key epoch, 64 signature). At 50 packets a second the seal and the signature add about 35 kbit/s per speaking sender, 25.6 kbit/s of it for the signature.
 
 #### Voice s2c (0x02)
 
@@ -262,7 +262,7 @@ The clear header (type, key epoch, seq, flags) is the additional data of the sea
 | message type | 1 | `0x02` |
 | user ID | 1 (u8) | set by the server from the sender's session; not taken from the client |
 | key epoch, seq, flags | 4 + 2 + 1 | as c2s |
-| sealed blob | 23 + N | unchanged by the server |
+| sealed blob | 87 + N | unchanged by the server |
 
 The receiver selects the key by (user ID, key epoch, key ID) and opens the blob with the c2s header (without the user ID) as additional data. A forwarder that changes the user ID selects another member's key, one that changes any other header field breaks the tag; both only make the packet fail to open.
 
@@ -403,11 +403,11 @@ Sent by the sharer. One fragment of one encoded H.264 access unit (Annex B), sea
 | stream | 1 (u8) | Stream epoch |
 | seq | 2 (u16) | Per-stream packet sequence number. Wraps |
 | flags | 1 | Bit 1 only: retransmit (a repair copy). It is set by whoever repairs (the forwarder's cache, a sharer's resend) and is **not** part of the additional data of the seal. Other bits are malformed |
-| sealed blob | 23 + 11 + N | see below |
+| sealed blob | 87 + 11 + N | see below |
 
-Sealed plaintext (11 + N bytes): frame (u16), frag (u16), frags (u16, 1 to 1024, `frag < frags`), flags (bit 0 keyframe), ts (u32, sharer capture time in ms), then N bytes of Annex-B data, N from 1 to 1100. The forwarder sees only stream, seq and the retransmit flag, which is all its NACK cache, pacer and keyframe-request throttling use; it cannot tell a keyframe from a delta frame. The additional data of the seal is: type, key epoch, stream, seq (8 bytes).
+Sealed plaintext (11 + N bytes): frame (u16), frag (u16), frags (u16, 1 to 1024, `frag < frags`), flags (bit 0 keyframe), ts (u32, sharer capture time in ms), then N bytes of Annex-B data, N from 1 to 1064. The forwarder sees only stream, seq and the retransmit flag, which is all its NACK cache, pacer and keyframe-request throttling use; it cannot tell a keyframe from a delta frame. The additional data of the seal is: type, key epoch, stream, seq (8 bytes).
 
-Payload size: 9 + 23 + 11 + N bytes, at most 1143, inside the 1175-byte limit of 2.9.1 and the 1200-byte datagram. The video packetizer's fragment size is unchanged (1100 bytes of data).
+Payload size: 9 + 87 + 11 + N bytes, at most 1171, inside the 1175-byte limit of 2.9.1 and the 1200-byte datagram. The video packetizer's fragment size is 1064 bytes of data, the largest that still fits with the seal and the signature.
 
 #### VideoS2C (0x0D)
 
@@ -420,7 +420,7 @@ Sent by the server to each watcher of the share: the same, with the sharer's use
 | key epoch, stream, seq, flags | 4 + 1 + 2 + 1 | as c2s; the forwarder sets the retransmit flag on repair copies |
 | sealed blob | as c2s | unchanged by the server |
 
-Payload size: at most 1144 bytes.
+Payload size: at most 1172 bytes (10 + 87 + 11 + 1064).
 
 #### ShareAudioC2S (0x10)
 
@@ -431,13 +431,13 @@ One 20 ms frame of the sound of a share, from the sharer to the server. Stereo O
 | message type | 1 | `0x10` |
 | key epoch | 4 (u32) | the share epoch of the key |
 | stream | 1 (u8) | The stream epoch of the share, the same as in its ShareState and video. Sound of any other epoch is dropped |
-| sealed blob | 23 + 7 + N | |
+| sealed blob | 87 + 7 + N | |
 
 Sealed plaintext (7 + N bytes): seq (u16, counts the frames actually sent; it does not advance while the sender is in DTX, so a pause is not a loss), ts (u32, capture time in ms on the clock of the video `ts`), flags (bit 0: DTX, the last frame before a pause), then N bytes of Opus, N from 1 to 400. The additional data is type, key epoch, stream. There is no retransmission: a viewer conceals loss with Opus FEC and PLC.
 
 #### ShareAudioS2C (0x11)
 
-The same, with the sharer after the message type (set by the server). Payload size: 7 + 23 + 7 + N bytes, at most 437.
+The same, with the sharer after the message type (set by the server). Payload size: 7 + 87 + 7 + N bytes, at most 501.
 
 #### ViewerFeedback c2s (0x0E)
 
@@ -484,7 +484,7 @@ Sent by the player every second while music plays, and three times when it stops
 | epoch | 1 (u8) | stream epoch of this run; audio and track data of any other epoch are dropped |
 | quality | 1 (u8) | `0` low (96 kbit/s), `1` normal (128), `2` high (320). Informative |
 | key epoch | 4 (u32) | the roster epoch of the room key |
-| sealed blob | 23 + N | the app name, N at most 32 bytes |
+| sealed blob | 87 + N | the app name, N at most 32 bytes |
 
 The additional data is type, `MusicActive`, epoch, quality, key epoch: the same bytes whether the player sent them or the forwarder repeats them in a MusicInfo. The server creates the stream from an accepted active state and ends it when no state arrives for 3 s. A refused state (policy, busy, muted, stopped by host) is answered with Caps.
 
@@ -500,7 +500,7 @@ Sent to every admitted user when something changes, every 2 s while music plays,
 | epoch | 1 | |
 | quality | 1 | as MusicState |
 | key epoch | 4 (u32) | of the sealed name below |
-| sealed blob | 23 + N | the player's last sealed app name, repeated unchanged by the forwarder |
+| sealed blob | 87 + N | the player's last sealed app name, repeated unchanged by the forwarder |
 
 The forwarder repeats the **last sealed name** it holds, which the player refreshes every second under its newest key. A repeated copy is a replay for a receiver that already opened it, so a receiver keeps the name it opened last for that player and epoch (the "MusicInfo name fallback").
 
@@ -517,7 +517,7 @@ The track text and the album art, sealed with the room key (stream type 3, "trac
 | kind | 1 | `0` text, `1` art chunk |
 | art chunks | 1 | for text: the number of chunks announced; for a chunk: the count |
 | art index | 1 | for a chunk: its index; for text `0` |
-| sealed blob | 23 + N | |
+| sealed blob | 87 + N | |
 
 Sealed plaintext, kind `0`: title length (1) and title (at most 96 bytes), artist length (1) and artist (at most 64), art length (u16, at most 12288). Kind `1`: the chunk data (1 to 1000 bytes). The art is a JPEG of at most 12 KB, 96 x 96; the receiver checks its length and header before showing it. Texts are sanitized on parse. The additional data is the clear header.
 
@@ -535,15 +535,15 @@ Sealed with the room key (stream type 2). The stream epoch and the sequence numb
 | key epoch | 4 (u32) | |
 | epoch | 1 (u8) | stream epoch |
 | seq | 2 (u16) | frames actually sent; does not advance during DTX |
-| sealed blob | 23 + 5 + N | |
+| sealed blob | 87 + 5 + N | |
 
 Sealed plaintext (5 + N bytes): timestamp (u32, ms since the player started the stream), flags (bit 0 = DTX: the last frame before a pause of the sound), then N bytes of Opus, N from 1 to 1000, stereo, 20 ms.
 
-Payload size: 8 + 23 + 5 + N bytes, at most 1036. The music limit is larger than the 400 bytes of voice and share sound because a frame at 320 kbit/s is about 800 bytes. The largest S2C datagram is 1037 + 9 + 16 = 1062 bytes, inside the 1200-byte limit. A repair copy has the same sealed blob; the receiver accepts it once (the replay window).
+Payload size: 8 + 87 + 5 + N bytes, at most 1100. The music limit is larger than the 400 bytes of voice and share sound because a frame at 320 kbit/s is about 800 bytes. The largest S2C datagram is 1101 + 9 + 16 = 1126 bytes, inside the 1200-byte limit. A repair copy has the same sealed blob; the receiver accepts it once (the replay window).
 
 #### MusicAudioS2C (0x17)
 
-As MusicAudioC2S with the player's user ID after the message type (set by the server). Payload size: 9 + 23 + 5 + N bytes, at most 1037.
+As MusicAudioC2S with the player's user ID after the message type (set by the server). Payload size: 9 + 87 + 5 + N bytes, at most 1101.
 
 #### MusicNack (0x18)
 
@@ -572,7 +572,7 @@ A client keeps reconnecting for `seconds` (clamped to 10 to 180) instead of givi
 - Voice is forwarded to every admitted user except the sender and except deafened users.
 - Voice from a server-muted sender is dropped.
 - Per-user limit: **100 voice packets/s**, with bursts of up to **50 packets** allowed. Packets above the limit are dropped.
-- Voice packets whose sealed blob is larger than **423 bytes** (400 bytes of Opus plus the 23-byte seal) or has no content are dropped. The forwarder cannot look inside the blob.
+- Voice packets whose sealed blob is larger than **487 bytes** (400 bytes of Opus plus the 87 bytes of seal and signature) or has no content are dropped. The forwarder cannot look inside the blob.
 - The server drops a user after **10 s** without received packets.
 - The client reconnects after **5 s** of silence. Backoff starts at 0.5 s, doubles on each attempt, and is capped at 5 s.
 
@@ -729,9 +729,29 @@ nonce  = stream(1) || 0x00 0x00 0x00 || counter(u64 BE)          (12 bytes)
 sealed = keyID(1) || counter(6 BE) || AES-256-GCM(subkey, nonce, plaintext, AAD = clear header)   (counter starts at 1)
 ```
 
-Stream types: `1` voice, `2` music audio, `3` track data, `4` member state (the music app name), `0x11` share video, `0x12` share sound. The sealed blob adds **23 bytes** (key ID, counter, tag). Each stream type has its own subkey and counter, so two kinds of content never share a nonce. A receiver accepts a counter once (a 1024-wide replay window per key and stream, so reordering is fine and a replay is not) and refuses counters above 2^48-1.
+Stream types: `1` voice, `2` music audio, `3` track data, `4` member state (the music app name), `0x11` share video, `0x12` share sound. The sealed blob adds **23 bytes** (key ID, counter, tag), and the packet ends with the **64-byte signature**, so a content packet adds 87 bytes in all (`proto.SealedOverhead`). Each stream type has its own subkey and counter, so two kinds of content never share a nonce. A receiver accepts a counter once (a 1024-wide replay window per key and stream, so reordering is fine and a replay is not) and refuses counters above 2^48-1.
 
 The additional data is the routing header exactly as the sender sent it (its client-to-server form, without the sender's user ID and without the forwarder's retransmit flag). A forwarder that changes any header field, or that swaps the sender's user ID (which selects another member's key), makes the packet fail to open; it never produces other content.
+
+**Signature.** Every content packet is `sealed || sig`, where `sig` is an Ed25519 signature (64 bytes) by the sender's device key over:
+
+```
+"squadvoice e2e v2 sig" || stream(1) || len(header)(2, big-endian) || header || key ID(1) || counter(6, BE) || ciphertext || tag
+```
+
+`header` is the same routing header as the additional data of the seal, so the signed bytes bind the routing fields (epoch, sequence number) to the sender as well as the key.
+
+The verification key is never taken from the packet. It is the Ed25519 key of the sender's entry in the signed member list (hosted mode), or the key of the owner-signed registry entry or guest pass (away mode), in each case the entry whose X25519 key the pairwise channel proved (2.12). A key holder who is not the sender cannot make a packet that verifies as the sender's.
+
+Receiver order, per packet:
+
+1. key lookup by (sender, class, epoch, key ID); unknown key: drop;
+2. replay window, read only: a counter already seen or too old: drop;
+3. AES-GCM open (an outsider or the forwarder fails here, cheaply);
+4. Ed25519 signature check over the signed bytes above: fail, drop, and the plaintext is discarded unread;
+5. only now the replay window records the counter.
+
+So a forged packet never uses up a counter of the real sender. Costs measured on the development machine: sealing with the signature about 15 µs per packet, verifying and opening about 35 µs.
 
 ### 2.11.3 Who has which key
 

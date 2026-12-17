@@ -14,9 +14,9 @@ import (
 
 func TestQualityLines(t *testing.T) {
 	want := []string{
-		"Low: uses the least data, about 54 kbit/s while you talk",
-		"Medium: recommended, about 62 kbit/s while you talk",
-		"High: best sound, about 74 kbit/s while you talk",
+		"Low: uses the least data, about 79 kbit/s while you talk",
+		"Medium: recommended, about 87 kbit/s while you talk",
+		"High: best sound, about 99 kbit/s while you talk",
 	}
 	for i, o := range qualityOptions {
 		if got := qualityLine(o); got != want[i] {

@@ -113,7 +113,7 @@ func FuzzPairMessages(f *testing.F) {
 // FuzzSealed: the packet header parser and the keyring's Open on hostile input.
 func FuzzSealed(f *testing.F) {
 	k, _ := NewSenderKey(ClassRoom, 1, 1)
-	p, _ := NewSealer(k).SealPacket(StreamVoice, []byte("h"), []byte("data"))
+	p, _ := NewSealer(k, testSign).SealPacket(StreamVoice, []byte("h"), []byte("data"))
 	f.Add(p, []byte("h"), uint8(StreamVoice))
 	f.Add([]byte{}, []byte{}, uint8(0))
 	f.Fuzz(func(t *testing.T, packet, header []byte, stream uint8) {
@@ -124,7 +124,7 @@ func FuzzSealed(f *testing.F) {
 			}
 		}
 		r := NewKeyring(newClock().now)
-		r.Add(1, k)
+		r.Add(1, k, testPub)
 		if pt, err := r.OpenPacket(1, StreamType(stream), 1, header, packet); err == nil {
 			// only the genuine packet (or an equal one) may open
 			if !bytes.Equal(packet, p) || string(pt) != "data" {

@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"net"
 	"net/netip"
 	"testing"
@@ -104,7 +105,7 @@ func TestForwarderCannotOpenVoice(t *testing.T) {
 	// A key made up by the forwarder (or derived from its own static key) fails
 	// authentication.
 	fake, _ := e2e.NewSenderKey(e2e.ClassRoom, r.host.s.E2EStats().Epoch, 0)
-	kr.Add(r.host.uid(), fake)
+	kr.Add(r.host.uid(), fake, make(ed25519.PublicKey, ed25519.PublicKeySize))
 	for _, p := range pkts {
 		uid, v, _ := proto.ParseVoiceS2C(p)
 		_ = uid

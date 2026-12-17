@@ -37,7 +37,7 @@ The phases below are the v1 build. Later work is recorded in its own chapters: s
 - [x] `internal/members`: `members.json` storage (public key, name, date, Ed25519 key); remove member
 - [x] `internal/server`: room lock; reconnects of admitted users only while locked
 - [x] `internal/server`: kick with key ban until restart; kick forgets remembered device
-- [x] `internal/server`: relay rules ([02-protocol.md](02-protocol.md) section 2.9.3), server-set sender user ID, 100 packets/s per user, 400-byte Opus limit (423 sealed)
+- [x] `internal/server`: relay rules ([02-protocol.md](02-protocol.md) section 2.9.3), server-set sender user ID, 100 packets/s per user, 400-byte Opus limit (487 sealed, with the 64-byte signature)
 - [x] `internal/server`: 10 s silence timeout, roster snapshots, Pong replies, Bye handling
 - [x] `internal/client`: Init retransmit (250 ms, 5 s give-up), ping, roster and status handling
 - [x] `internal/client`: reconnect after 5 s silence with backoff 0.5 s to 5 s; no reconnect after denied or kicked

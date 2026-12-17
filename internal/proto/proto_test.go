@@ -454,11 +454,11 @@ func TestVoicePathNoAlloc(t *testing.T) {
 		t.Fatalf("seal allocates %v", n)
 	}
 	// 100 byte opus: the c2s datagram is 29+N in protocol v1 (129) and 27 bytes
-	// more in v2 (epoch 4, seal 23)
-	if d, _ := p.client.AppendData(nil, AppendVoiceC2S(nil, Voice{Sealed: opus})); len(d) != 129+27 {
+	// more in v2 (epoch 4, seal 23), and 64 more for the sender signature
+	if d, _ := p.client.AppendData(nil, AppendVoiceC2S(nil, Voice{Sealed: opus})); len(d) != 129+27+64 {
 		t.Fatal(len(d))
 	}
-	if d, _ := p.client.AppendData(nil, AppendVoiceS2C(nil, 1, Voice{Seq: 1, Sealed: opus})); len(d) != 130+27 {
+	if d, _ := p.client.AppendData(nil, AppendVoiceS2C(nil, 1, Voice{Seq: 1, Sealed: opus})); len(d) != 130+27+64 {
 		t.Fatal(len(d))
 	}
 	ds := make([][]byte, 300)

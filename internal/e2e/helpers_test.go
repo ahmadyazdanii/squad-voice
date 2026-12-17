@@ -69,3 +69,10 @@ func sortRegistry(r *Registry) {
 		return bytes.Compare(r.Entries[i].Identity.X25519[:], r.Entries[j].Identity.X25519[:]) < 0
 	})
 }
+
+// testSign is the device signing key the content tests seal with, and testPub
+// the key the keyring is told to verify with.
+var (
+	testSign = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x5A}, 32))
+	testPub  = testSign.Public().(ed25519.PublicKey)
+)

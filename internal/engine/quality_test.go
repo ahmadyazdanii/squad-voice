@@ -173,13 +173,14 @@ func TestActivityIncludesDataAndThresholdOnlyInDetail(t *testing.T) {
 }
 
 // The wire size is what the sender's meter counts per voice packet. Protocol v2
-// seals the Opus bytes: 27 bytes more than v1 (107, 127 and 157) per packet.
+// seals the Opus bytes: 27 bytes more than v1 (107, 127 and 157) per packet, and
+// 64 more for the sender signature.
 func TestVoiceWireSizes(t *testing.T) {
 	for _, c := range []struct {
 		q     codec.Quality
 		bytes int
 		kbps  float64
-	}{{codec.QualityLow, 134, 53.6}, {codec.QualityMedium, 154, 61.6}, {codec.QualityHigh, 184, 73.6}} {
+	}{{codec.QualityLow, 198, 79.2}, {codec.QualityMedium, 218, 87.2}, {codec.QualityHigh, 248, 99.2}} {
 		if got := VoiceWireBytes(c.q); got != c.bytes {
 			t.Errorf("%v: %d bytes, want %d", c.q, got, c.bytes)
 		}

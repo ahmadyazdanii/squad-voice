@@ -15,7 +15,7 @@ func TestKeyInfoDoesNotChangeWhenTheKeyIsWiped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ss := newSealState(k)
+	ss := newSealState(k, nil)
 	before := infoOf(ss)
 	if before.Fingerprint == 0 || before.Epoch != 7 || before.KeyID != 0 {
 		t.Fatalf("bad key info %+v", before)

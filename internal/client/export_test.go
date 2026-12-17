@@ -20,7 +20,7 @@ func (s *Session) TestSealVoice(seq uint16, flags byte, opus []byte) ([]byte, er
 }
 
 // TestSealedOverhead is what sealing adds, as e2e defines it.
-const TestSealedOverhead = e2e.SealedOverhead
+const TestSealedOverhead = e2e.SignedOverhead
 
 // OpenVideoWith opens a server-to-client video payload with kr.
 func OpenVideoWith(kr *e2e.Keyring, pl []byte) (sharer uint8, ok bool) {
