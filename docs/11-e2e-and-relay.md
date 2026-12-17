@@ -1,6 +1,6 @@
 # 11. End-to-end encryption and the private relay (design)
 
-Status: **design; phases 1 to 5 are implemented, and phase 6 (hardening) is described in 11.17** (see "Implemented in phase 2" to "5" and "6" at the end). This document is the phase 0 deliverable of the roadmap in section 11.12. The wire layouts of what is implemented are in [02-protocol.md](02-protocol.md) (protocol v2); where this design and that chapter differ, the chapter is right and the difference is listed in the note below.
+Status: phases 1 to 6 are implemented (11.13 to 11.17); phase 7 is the release of v2.0.0. This document is the phase 0 deliverable of the roadmap in section 11.12. The wire layouts of what is implemented are in [02-protocol.md](02-protocol.md) (protocol v2); where this design and that chapter differ, the chapter is right and the difference is listed in the note below.
 
 ## 11.1 Goals
 
@@ -58,6 +58,8 @@ The forwarder code is shared: the host app's server and the relay use the same b
 
 ## 11.5 Keys
 
+Labels and sizes in this chapter are design values; chapter 2 (2.9.2, 2.11) has the exact wire formats.
+
 All primitives are already in use or in the Go standard library: X25519 and Noise (`flynn/noise`), Ed25519 (`crypto/ed25519`), AES-256-GCM, SHA-256, HKDF-SHA256 (`crypto/hkdf`). No key agreement is hand-written: pairwise channels use Noise too.
 
 | Key | Owner | Lifetime | Purpose |
@@ -71,7 +73,7 @@ All primitives are already in use or in the Go standard library: X25519 and Nois
 
 The host's member client now uses the **device** keys (not a fresh random key per run, as in v1), because invites and saved rooms pin the host's Ed25519 key. The forwarder in local mode keeps its own transport key.
 
-Binding the two keys of a device: a device proves its Ed25519 key by sending it inside its Noise-authenticated join message, signed: `Sign(ed25519, "squadvoice id" || x25519_pub)`. Whoever checks it knows the same device holds both.
+Binding the two keys of a device: a device proves its Ed25519 key by sending it inside its Noise-authenticated join message, signed: `Sign(ed25519, "squadvoice e2e v2 id" || x25519_pub)`. Whoever checks it knows the same device holds both.
 
 ## 11.6 The member list (signed roster) and epochs
 
@@ -88,7 +90,7 @@ Binding the two keys of a device: a device proves its Ed25519 key by sending it 
 1. On the server: `squadvoice-relay init`. It creates the relay key and prints two things:
    - the **relay address** `SQR1-…` (Crockford base32: relay X25519 public key, the public address and port, checksum);
    - a **claim code**: 16 Crockford characters (80 random bits), valid for **10 minutes**, usable once.
-2. In the app: **Settings → Hosting → Add relay**, paste both. The app does a Noise handshake with the relay (pinned from the address) using a PSK derived from the claim code. The relay stores the device's X25519 and Ed25519 keys as **owner** and deletes the claim code.
+2. In the app: **Host a room → Add a relay** (or **Settings → Hosting → Add a relay**), paste both. The app does a Noise handshake with the relay (pinned from the address) using a PSK derived from the claim code. The relay stores the device's X25519 and Ed25519 keys as **owner** and deletes the claim code.
 3. From then on the relay accepts the owner only by its static key (Noise `IK`, PSK zero, static key must equal the owner key).
 4. Lost device or new Windows install: `squadvoice-relay reset-owner` over SSH prints a new claim code. The old owner is forgotten.
 
@@ -107,8 +109,8 @@ Binding the two keys of a device: a device proves its Ed25519 key by sending it 
 - **One room per relay, always open** for remembered members (section 11.7.1). When the owner disconnects or restarts for an update, the room simply continues; the owner takes over again on return.
 - **Stored on the relay** (`/var/lib/squadvoice-relay`, mode 0700): relay key, owner keys, remembered members, active invites, room rules. Never content, never names.
 - **Limits:** handshakes per IP and global (as v1), unconfirmed sessions, members per room (default 16), total forwarding bandwidth (configurable), per-member packet rates (as v1). Invalid packets are dropped before any expensive work.
-- **Logs:** start, stop, owner claimed, room opened and closed, counts. No names, no content, no IP addresses unless debug logging is turned on.
-- **Platforms:** a Linux `amd64` binary and a Docker image, built by the release workflow. The binary is listed in `SHA256SUMS.txt` and has a build provenance attestation; the Docker image is pushed for stable releases only. No ARM build (owner's decision, 2026-12-16; the code is portable) and no Windows build.
+- **Logs:** start, stop, owner claimed, room opened and closed, counts. No names, no content, no IP addresses unless the operator starts the relay with `--log-ips`.
+- **Platforms:** a Linux `amd64` binary and a Docker image, built by the release workflow. The binary is listed in `SHA256SUMS.txt` and has a build provenance attestation; the Docker image is pushed for stable releases only. The one-command installer `install-relay.sh` is published with each release (12.2), listed in `SHA256SUMS.txt` and attested. No ARM build (owner's decision, 2026-12-16; the code is portable) and no Windows build.
 
 ### 11.7.1 The room without its owner (relay mode)
 
@@ -153,10 +155,10 @@ v1 apps cannot read `SQ2` codes and say the code is invalid. A v2 host or relay 
 ### Room content (voice, music, track data, member state)
 
 - Sealed with the sender's room sender key for the current epoch.
-- Per-packet key and nonce: `key = HKDF(sender key, "squadvoice content" || stream type)`, `nonce = stream type || 64-bit packet counter` (the counter never repeats for one key; a new epoch gives a new key).
+- Per-packet key and nonce: `key = HKDF(sender key, "squadvoice e2e v2 content" || stream || epoch || key ID)`, `nonce = stream type || 64-bit packet counter` (the counter never repeats for one key; a new epoch gives a new key).
 - **AAD = the routing header**, so the forwarder cannot change it without the receiver noticing.
 - Routing header (in the clear to the forwarder only; the transport layer hides it from the network): message type, sender user ID (set by the forwarder, checked against the key the receiver uses), epoch, key ID, stream epoch, sequence number, and the few flags the forwarder needs (end of talkspurt, retransmit, keyframe request routing).
-- Overhead per packet: about **20 bytes** (key ID, counter, 16-byte tag). For voice at 50 packets/s this is about 8 kbit/s, roughly 15 to 20% more than v1. Negligible for video.
+- Overhead per packet: **23 bytes** of seal (key ID 1, counter 6, 16-byte tag), plus the 4-byte epoch in the clear header. For voice at 50 packets/s this is about 9 kbit/s (about 11 kbit/s with the epoch), roughly 15 to 20% more than v1. Negligible for video.
 
 ### Screen shares
 
@@ -179,7 +181,7 @@ NACK caches, retransmits, pacing, keyframe request throttling, rate limits, serv
 ## 11.11 Known limits
 
 - **Metadata:** the forwarder (and so the relay operator) sees IP addresses, timing and sizes, so who talks when, and when shares and music run. Hiding this needs padding and cover traffic, out of scope.
-- **Members can forge each other's media.** Room content uses shared symmetric sender keys (as SFrame and Discord's DAVE do). Every member who can read a sender's packets could also make packets that look like that sender's. Per-packet signatures would cost 64 bytes per voice packet; not planned. The forwarder and outsiders cannot forge.
+- **Members can forge each other's media.** Room content uses shared symmetric sender keys (as SFrame and Discord's DAVE do). Every member who can read a sender's packets could also make packets that look like that sender's; since a receiver picks the key by the sender the forwarder names, this needs the forwarder's help (the host in local mode, the relay operator with a member in relay mode). Per-packet signatures would cost 64 bytes per voice packet; not planned. The forwarder alone and outsiders cannot forge.
 - **Availability:** a relay or host can drop traffic; encryption cannot prevent that.
 - **Trust in the host for identities:** members trust the host's signed list for who is who (verified once by safety code). A malicious host could add a member, but that member is visible in the list to everyone.
 - **What a member already received** stays readable to that member after removal.
@@ -206,12 +208,12 @@ Each phase is one pull request with tests; none is merged without the owner's ap
 | 6 | Hardening: security review of phases 1 to 4, beta release (`v2.0.0-beta.N`, installed by hand; the updater ignores prereleases), test with friends in local mode, and in relay mode once a server exists | Issues fixed |
 | 7 | Release `v2.0.0` | Everyone updated |
 
-Decisions taken (owner, 2026-12-13): the relay forwards for everyone (SFU); in local mode a room lives only while the host is connected, and in relay mode the room is always open to remembered members (owner's change, same day); v1 apps cannot join v2 rooms; a beta round before the release; relay builds for Linux only; one owner per relay, others only by invite; remembered v1 members move over without approval; no co-hosts; allow once lasts until the person leaves, with no time limit, in both modes; no independent external review. No relay server exists yet: phases 3 and 4 are tested with a local Linux container, and a VPS is needed only for the real-world test in phase 6.
+Decisions taken (owner, 2026-12-13): the relay forwards for everyone (SFU); in local mode a room lives only while the host is connected, and in relay mode the room is always open to remembered members (owner's change, same day); v1 apps cannot join v2 rooms; a beta round before the release; relay builds for Linux only; one owner per relay, others only by invite; remembered v1 members move over without approval; no co-hosts; allow once lasts until the person leaves, with no time limit, in both modes; no independent external review. At the time of these decisions, no relay server exists yet: phases 3 and 4 are tested with a local Linux container, and a VPS is needed only for the real-world test in phase 6.
 
 
 ## 11.13 Implemented in phase 2 (local mode)
 
-Phase 2 is done: protocol v2 in local mode, content end to end, `SQ2` invites, watcher-only share keys, update restart and resume, migration of v1 remembered members and saved rooms. The relay (phases 3 to 5) does not exist yet, so the signed registry and rules are only maintained, not used. The wire formats are in [02-protocol.md](02-protocol.md), the threat model in [07-security.md](07-security.md). Deviations from the design above:
+Phase 2 is done: protocol v2 in local mode, content end to end, `SQ2` invites, watcher-only share keys, update restart and resume, migration of v1 remembered members and saved rooms. The relay (phases 3 to 5) did not exist yet at this phase, so the signed registry and rules are only maintained, not used. The wire formats are in [02-protocol.md](02-protocol.md), the threat model in [07-security.md](07-security.md). Deviations from the design above:
 
 - **Share keys use the share class and the sharer's own epoch counter.** A share key (`ClassShare`) is a separate key per sharer, seals video and share sound, and is named by the roster epoch at the moment it was made plus a key ID that counts up with each replacement. It goes only to members who sent a `WatchRequest`; the sharer replaces it when a watcher stops (`WatchStop`, sent three times), has not asked for 6 s (a lost stop), or leaves the member list, at most every 400 ms, and forces a keyframe. A watcher takes a share key only from a sharer it asked, and a new watcher also asks the viewer for a keyframe when the key arrives. Before phase 2's step B the sharer gave the key to everyone on the list and replaced it on every epoch.
 - **Room keys have key ID 0 and a new random key on every epoch**, also when only a name changed or a member restarted (the host starts a new epoch when a listed member opens a new pairwise channel to it, because a restarted member has new keys). No key is stored; a restart never reuses one.
@@ -221,7 +223,7 @@ Phase 2 is done: protocol v2 in local mode, content end to end, `SQ2` invites, w
 - **Names only in the signed list.** The forwarder's roster carries no names; the Init payload's name field is reserved and zero.
 - **Pairwise datagrams** are limited to 100 a second (burst 100) per session, not the 50 of the first plan, because a join sends a handful of handshakes and keys to every member.
 - **v1 saved rooms.** The member opens a bootstrap channel (Noise IK with an empty room ID, since a v1 room has no room ID), the host answers a `HelloRequest` with a `HostHello` (its Ed25519 key, the binding to its device key, the room ID), the member checks the binding against the pinned device key, pins both, and the room is saved with them. Nothing else is accepted on a bootstrap channel.
-- **Registry and rules** are kept by the host (`hostdocs`): the registry holds remembered members that have a known signing key (the newest 64), a name (`Member` if empty) and the flag "can join without the owner" (on by default, stored inverted in `members.json`); the rules mirror the share and music policies, the video limit and the lock. Versions come from counters in `room.json` that are stored ahead of use, so a crash or a lost file cannot repeat a version; the signed documents are in `registry.sig` and `rules.sig` and travel in the resume file. Guest passes are not made yet.
+- **Registry and rules** are kept by the host (`hostdocs`): the registry holds remembered members that have a known signing key (the newest 64), a name (`Member` if empty) and the flag "can join without the owner" (on by default, stored inverted in `members.json`); the rules mirror the share and music policies, the video limit and the lock. Versions come from counters in `room.json` that are stored ahead of use, so a crash or a lost file cannot repeat a version; the signed documents are in `registry.sig` and `rules.sig` and travel in the resume file. Guest passes came with phase 4 (2.15.6).
 - **No UI for the per-member "can join without the owner" switch** yet (it matters only with a relay). The switch came with phase 5 (11.16).
 
 

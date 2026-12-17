@@ -253,7 +253,7 @@ Types `0x1A` and `0x1B` carry the pairwise channels (2.12). In v2 the types that
 | flags | 1 | bit 0 = last frame of talkspurt |
 | sealed blob | 23 + N | the Opus bytes N (CBR; at the selected quality 50, 70 or 100 bytes per 20 ms frame, 60 to 100 with in-band FEC), sealed (2.11.2) |
 
-The clear header (type, key epoch, seq, flags) is the additional data of the seal. Datagram size: 29 + 23 + N bytes (152 bytes for a 100-byte Opus packet; v1 was 129). At 50 packets a second the seal adds about 9 kbit/s of payload per speaking sender.
+The clear header (type, key epoch, seq, flags) is the additional data of the seal. Datagram size: 33 + 23 + N bytes (156 bytes for a 100-byte Opus packet; v1 was 129). The 33 is the data header (9), the data tag (16) and the voice header (8). At 50 packets a second the seal adds about 9 kbit/s of payload per speaking sender.
 
 #### Voice s2c (0x02)
 
@@ -360,7 +360,7 @@ Sent after every roster send to that user, and at once when that user's permissi
 | caps | 4 (u32) | Bit 0: the server supports screen sharing. Bit 1: this user may start a share now |
 | reason | 1 (u8) | Why bit 1 is clear: `0` ok, `1` not allowed by host policy, `2` room busy (two sharers already), `3` stopped by host (until the user sends an inactive ShareState), `4` server-muted |
 
-Payload size: 6 bytes. A client that never receives Caps treats screen sharing as unsupported. This is the case for an old server.
+Payload size: 6 bytes. A client that never receives Caps treats screen sharing as unsupported.
 
 The music player uses the upper bits of `caps`, so the message keeps its 6 bytes and old clients read only the lower bits: bit 8 the server supports the music player, bit 9 this user may start music now, bits 10 to 12 the reason bit 9 is clear (`0` ok, `1` not allowed by host policy, `2` somebody else already plays, `3` stopped by host until the user sends an inactive MusicState, `4` server-muted). A host from before the music player never sets bit 8, and the client then disables the music action.
 
@@ -662,7 +662,7 @@ Candidate:
 | IP address | 4 or 16 | |
 | port | 2 (u16) | big endian |
 
-Derived sizes: an IPv4 candidate is 7 bytes and an IPv6 candidate is 19 bytes. The raw length is 139 + the sum of candidate sizes (v1: 67). The base32 length is ceil(raw bytes x 8 / 5) characters.
+Derived sizes: an IPv4 candidate is 7 bytes and an IPv6 candidate is 19 bytes. The raw length is 140 + the sum of candidate sizes (the 138 fixed bytes, then a 2-byte checksum; v1: 67). The base32 length is ceil(raw bytes x 8 / 5) characters.
 
 **Old codes.** A code that starts with `SQ1-` is recognised and refused with a clear message ("That invite is from an older version of SquadVoice. Ask the host to update the app and send you a new invite."); it is not treated as garbage. A v1 app reading an `SQ2-` code says it is invalid.
 
@@ -821,13 +821,13 @@ At most 32 members, strictly ascending user IDs, canonical names. A member accep
 
 A v1 saved room pins only the host's device key; the member does not know the host's Ed25519 key or the room ID, and the room ID is part of the pairwise prologue. The member therefore opens a **bootstrap channel**: an IK channel with the empty room ID. The host accepts a handshake that fails with its room ID once more with the empty ID, and keeps such a channel apart. On it the host answers **only** a HelloRequest, with a **HostHello**: its Ed25519 key, the binding of that key to its device key, and the room ID. The member checks the binding (`VerifyBinding`) against the pinned device key, and that the channel's peer key is that device key, then pins both, drops the bootstrap channel, opens the real one and saves the room with the new pins. The binding alone proves nothing (anyone can sign one over a public key); it is the Noise channel to the pinned device key that makes it trustworthy, which is the same trust the v1 room had.
 
-## 2.13 Update restart and resume
+## 2.12.6 Update restart and resume
 
 Keys are **never persisted**. When the app restarts for an update (docs/10-updates.md) every member makes new sender and share keys and opens its channels again. A host's resume file (encrypted, short-lived) carries, besides the forwarder state of v1 (lock, admitted keys, bans, mutes, policies, invites): the **room ID**, the last roster epoch (so the room continues with a higher one), the signed member **registry** and **rules**, and the signing keys of the people allowed once who are still present (they must show the same key when they come back). The member list itself is made again from the people who return. A guest's restart reports a Bye `restart`.
 
 ## 2.14 Signed registry and rules (host documents)
 
-In local mode the host only maintains them; the relay phases will hand them to members. Both are signed with the host's Ed25519 key under their own label and carry the room ID and a **version** that only goes up (the counters are persisted in `room.json`, ahead of use, so a crash cannot repeat a version; the signed documents are stored in `registry.sig` and `rules.sig`).
+The host signs them; in local mode it keeps them, and in relay mode the owner pushes them to the relay (2.13.3) and members exchange them (2.15.4). Both are signed with the host's Ed25519 key under their own label and carry the room ID and a **version** that only goes up (the counters are persisted in `room.json`, ahead of use, so a crash cannot repeat a version; the signed documents are stored in `registry.sig` and `rules.sig`).
 
 - **Registry** (`"squadvoice e2e v2 registry"`): the remembered members that have a known signing key (at most 64, the newest): X25519, Ed25519, name, and the flag "can join without the owner" (bit 0, on by default; `members.json` stores it inverted as `needsOwner`). A v1 member without a signing key joins the registry the first time it joins with v2.
 - **Rules** (`"squadvoice e2e v2 rules"`): who may share (everyone, only the owner, nobody), who may play music, the video upload limit and the lock.
@@ -841,7 +841,7 @@ In local mode the host only maintains them; the relay phases will hand them to m
 
 A new version is signed only when the content or the list of ended passes changes.
 
-## 2.13 Private relay additions (phase 3)
+## 2.13 Private relay additions
 
 The private relay `squadvoice-relay` is the same forwarder as the host's own (2.9.3 relay rules, 2.8 limits), with these additions. The design is in [11-e2e-and-relay.md](11-e2e-and-relay.md), the operation in [12-relay.md](12-relay.md).
 
@@ -905,7 +905,7 @@ The relay verifies every signed document with the owner's Ed25519 key stored at 
 
 The bytes without the checksum (at most 186) are what a signed relay move (2.12) carries. Relay invites (2.10) use mode `1` and put the relay key, the relay's candidates, and the owner's signing and device keys and room ID.
 
-## 2.15 The room without its owner (relay mode, phase 4)
+## 2.15 The room without its owner
 
 A relay room goes on while the owner is away (docs/11 11.7.1). Then nobody signs a member list, so who is in the room and which keys exist have to be decided by the members themselves, from the documents only the owner can sign. This section is the whole rule set. It applies only to a session of a room that lives on a relay; in local mode the host is always the authority and nothing here is used.
 

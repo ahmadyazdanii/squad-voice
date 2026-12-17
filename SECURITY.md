@@ -2,7 +2,12 @@
 
 ## Supported versions
 
-Only the latest release of SquadVoice receives security fixes. Please check that you are on the latest release (see the [Releases page](https://github.com/ahmadyazdanii/squad-voice/releases)) before you report.
+| Version | Supported |
+|---------|-----------|
+| 2.x (latest release) | Yes |
+| 1.x | No. Version 1 cannot talk to version 2 rooms, so everyone in the room should update. |
+
+Only the latest 2.x release receives security fixes. The private relay (`squadvoice-relay`) and its installer (`scripts/install-relay.sh`) are supported at the same version as the app. Please check that you are on the latest release (see the [Releases page](https://github.com/ahmadyazdanii/squad-voice/releases)) before you report.
 
 ## Reporting a vulnerability
 
@@ -36,8 +41,11 @@ In scope:
 - Crashes or code execution caused by network data.
 - Leaks of keys or IP addresses.
 - The release pipeline.
+- The private relay and its claim (the claim code and the relay address).
+- `scripts/install-relay.sh`, including the firewall rules it adds on the server.
+- Router port opening (PCP, NAT-PMP, UPnP).
 
-Known limits described in [docs/07-security.md](docs/07-security.md#76-known-limits) are design decisions, not vulnerabilities. Examples include the host being able to hear all audio and participants seeing the host's IP address.
+Known limits described in [docs/07-security.md](docs/07-security.md#76-known-limits) are design decisions, not vulnerabilities. Examples include the forwarder or relay operator seeing metadata (who is in the room, who talks, and when), a member together with the forwarder being able to forge another member's media, and participants seeing the host's IP address when the room is hosted on a PC.
 
 ## Testing
 

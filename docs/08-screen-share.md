@@ -11,13 +11,13 @@ This document describes the design of screen sharing in SquadVoice: goals, data 
 - Sharing must not hurt the game. Capture and conversion run on the GPU. A hardware encoder is used when present. All video is paced, so bursts never queue in front of voice.
 - The feature works on weak or unstable home internet. The bitrate, frame rate, and resolution adapt. Lost packets are repaired. Viewers can ask for a keyframe.
 - Viewers opt in. Nothing is decoded unless the user chooses to watch.
-- Everything runs inside the existing Noise and AES-GCM session. The host decides who may share.
-- The feature is wire-compatible with v1.0 and v1.1. Old peers ignore the new payload types.
+- Everything runs inside the existing Noise session. The picture and the sound are also sealed end to end with a share key that only the watchers hold (see [07-security.md](07-security.md) section 7.7). The host decides who may share.
+- Screen sharing is part of protocol v2. Video and share sound are sealed end to end with the sharer's share key. Apps of protocol v1 cannot join a v2 room.
 
 ### Non-goals
 
 - Sound that is not asked for. Sound is an option (off by default), described in 8.12.
-- Echo cancellation of the share sound, or end-to-end encryption of it (it rides the same session as voice).
+- Echo cancellation of the share sound.
 - Simulcast, or a different quality for each viewer.
 - 60 fps.
 - Remote control of the shared screen.
@@ -25,7 +25,7 @@ This document describes the design of screen sharing in SquadVoice: goals, data 
 
 ## 8.2 Overview
 
-A sharer captures a window or a monitor. The frames are converted and encoded on the sharer's PC. The encoded video is split into packets and sent to the host. The host relays the packets to each viewer. Each viewer rebuilds the frames and decodes them.
+A sharer captures a window or a monitor. The frames are converted and encoded on the sharer's PC. The encoded video is split into packets and sent to the host. The host (or the private relay, see [12-relay.md](12-relay.md)) relays the packets to each viewer. Each viewer rebuilds the frames and decodes them.
 
 ```
 SHARER
@@ -44,7 +44,7 @@ SHARER
   Client pacer (own goroutine, drains at max(1.5 x target, 500 kbps))
      |  VideoC2S, inside the existing AEAD session
      v
-HOST (server relay)
+HOST (server relay, or the private relay)
   Uplink: seq gap detection, uplink NACKs
   Cache: last 1024 VideoS2C packets per stream
      |
@@ -142,12 +142,12 @@ The new payload types are carried inside Data (0x10) messages, like the existing
 | 0x09 | Caps | server to client | exact 6 |
 | 0x0A | ShareState | client to server | exact 9 |
 | 0x0B | Watch | client to server | exact 3 |
-| 0x0C | VideoC2S | client to server | minimum 15, plus at least 1 data byte |
-| 0x0D | VideoS2C | server to client | minimum 16, plus at least 1 data byte |
+| 0x0C | VideoC2S | client to server | minimum 44 (see 02-protocol.md 2.9.2) |
+| 0x0D | VideoS2C | server to client | minimum 45 (see 02-protocol.md 2.9.2) |
 | 0x0E | ViewerFeedback | client to server | 8 + 2 x n |
 | 0x0F | SharerFeedback | server to client | 8 + 2 x n |
-| 0x10 | ShareAudioC2S | client to server | minimum 9, plus at least 1 Opus byte (see 8.12) |
-| 0x11 | ShareAudioS2C | server to client | minimum 10, plus at least 1 Opus byte (see 8.12) |
+| 0x10 | ShareAudioC2S | client to server | minimum 37 (see 8.12) |
+| 0x11 | ShareAudioS2C | server to client | minimum 38 (see 8.12) |
 
 ### Roster flags
 
@@ -172,7 +172,7 @@ Server to client. Sent to an admitted user after every roster send to that user.
 | caps | 4 (u32) | Bit 0 `CapScreenShare`: the server supports screen sharing. Bit 1 `CapMayShare`: this user may start sharing now |
 | shareReason | 1 (u8) | `0` ok, `1` not allowed by host policy, `2` room busy (maximum sharers already), `3` stopped by host (sticky until the user stops and starts again), `4` server-muted |
 
-A client that never receives Caps must treat screen share as unsupported. This is the case for an old server.
+A client that never receives Caps must treat screen share as unsupported.
 
 ### ShareState (0x0A)
 
@@ -208,33 +208,11 @@ Client to server. Sent every 1 s while watching.
 
 The server expires a watch 3 s after its last refresh. Watching yourself, or a user who is not sharing, is ignored. When a new watcher appears for a stream, the server asks the sharer for a keyframe. That request is rate-limited (see 8.5).
 
-### VideoC2S (0x0C)
+### VideoC2S (0x0C) and VideoS2C (0x0D)
 
-Client to server. One fragment of one encoded access unit.
+The layouts are in [02-protocol.md](02-protocol.md) section 2.9.2. Video is sealed with the share key (see [07-security.md](07-security.md) section 7.7). Only the key epoch, stream, seq and the retransmit flag are in the clear. The frame number, the fragment index and count, the keyframe flag, the timestamp and the H.264 data are sealed. The server sets the sharer uid in VideoS2C from the session. It never takes the value from the client.
 
-| Field | Size | Notes |
-|-------|------|-------|
-| message type | 1 | `0x0C` |
-| stream | 1 (u8) | Stream epoch |
-| seq | 2 (u16) | Per-stream packet sequence number. Wraps |
-| frame | 2 (u16) | Per-stream frame number. Wraps |
-| frag | 2 (u16) | Index of this fragment in the frame |
-| frags | 2 (u16) | Number of fragments in the frame. 1 to 1024. `frag < frags` |
-| flags | 1 (u8) | Bit 0 keyframe (set on every fragment of an IDR frame). Bit 1 retransmit |
-| ts | 4 (u32) | Sharer capture time in ms (mod 2^32). Used for playout and latency statistics |
-| data | 1 to 1100 | Annex-B H.264 access unit bytes |
-
-### VideoS2C (0x0D)
-
-Server to client. Same as VideoC2S, with one extra field after the message type. The server sets the sharer uid from the session. It never takes the value from the client. The header is 16 bytes.
-
-| Field | Size | Notes |
-|-------|------|-------|
-| message type | 1 | `0x0D` |
-| sharer uid | 1 (u8) | Set by the server from the session |
-| stream through data | as VideoC2S | Same layout as VideoC2S |
-
-The largest VideoS2C payload is 16 + 1100 = 1116 bytes. This fits the 1175-byte plaintext limit in [02-protocol.md](02-protocol.md) section 2.9.1.
+The largest VideoS2C payload is 10 + 23 + 11 + 1100 = 1144 bytes. This fits the 1175-byte plaintext limit in [02-protocol.md](02-protocol.md) section 2.9.1.
 
 ### ViewerFeedback (0x0E)
 
@@ -270,16 +248,15 @@ Server to client. Sent every 500 ms to an active sharer. Also sent at once for k
 
 | Pair | Result |
 |------|--------|
-| New client, old server (v1.0 or v1.1) | The server ignores the new types. No Caps arrives, so the client treats screen share as unsupported and shows it dimmed. Voice works as before |
-| Old client, new server | The old client ignores Caps, the video types, and the new roster bits. Voice works as before |
-| Share with sound, old viewer or old server | The sound packets and bit 2 of the ShareState flags and bit 7 of the roster flags are unknown and ignored. The picture is unaffected. The ShareState keeps its exact length of 9, which old servers require |
+| v1 app, v2 room | Cannot join. The host answers "update required" |
 | New client, new server | Full feature |
+| v2 peer that predates share sound | Ignores the sound packets, ShareState bit 2 and roster bit 7. The picture is unaffected. ShareState keeps its exact length of 9 bytes |
 
 Old peers ignore payload types they do not know. The voice path does not change.
 
 ## 8.5 Relay behaviour
 
-This section covers the server (in `internal/server`). The host's own client is a normal session that connects over loopback. It has no special case.
+This section covers the server (in `internal/server`), which runs on the host or on the private relay. In local mode the host's own client is a normal session that connects over loopback. It has no special case.
 
 ### Share state and policy
 
@@ -306,7 +283,7 @@ Each watch is a pair of (viewer, sharer) with a 3 s expiry. Video is forwarded o
 ### Forwarding and the cache
 
 - For each VideoC2S from an active, allowed sharer with the matching stream, the server sends a VideoS2C to each current watcher. The send goes through the video pacer.
-- The server keeps a ring cache of the last 1024 VideoS2C payloads for each stream, indexed by seq. The cache stores plaintext. The memory bound is about 1.2 MB per sharer.
+- The server keeps a ring cache of the last 1024 VideoS2C payloads for each stream, indexed by seq. The cache stores the sealed payloads exactly as relayed; the server cannot read them. The memory bound is about 1.2 MB per sharer.
 - A viewer's NACK is served from the cache. The resent packet has flags bit 1 set. It is sent only to that viewer.
 - A NACK for a seq that is not in the cache is ignored. The uplink NACK path brings the packet back from the sharer. The server then forwards it to everyone in the normal way.
 
@@ -325,7 +302,7 @@ A keyframe is requested in three cases: a viewer sets the request flag, a new wa
 
 The video pacer is one goroutine that owns one queue per viewer.
 
-- Each viewer drains at `max(1.5 x the stream's observed input rate, 600 kbps)`.
+- Each viewer drains at 1.25 x the stream's peak input rate of the last second, between 600 kbit/s and 7.5 Mbit/s (`internal/server/pacer.go`).
 - If an upload limit is set, the total of all video sends is also capped by that limit.
 - The tick is about 2 ms. The burst per tick is at most 5 ms of data.
 - Packets are sealed when they are sent, so the counter order matches the send order.
@@ -476,7 +453,7 @@ The encoder is an H.264 Media Foundation transform (MFT).
 
 ## 8.8 Security and privacy
 
-- **No new keys, ports, or handshakes.** Video uses the existing AEAD session. The replay window and counters do not change. The uid is always set by the server. Clients cannot pick it.
+- **No new ports or handshakes.** Video and sound use the existing session for the hop and are sealed with the sharer's share key, which only the watchers get (see [07-security.md](07-security.md) section 7.7). The forwarder never holds it. The uid is always set by the server.
 - **The host controls who may share.** The host can change the policy, and can stop anyone's share at any time. A server-muted user cannot share.
 - **Viewing is opt-in.** A viewer decodes nothing unless the user chose to watch. This limits the decoder's attack surface to explicit user actions. The Microsoft decoder is patched by the OS. The output size is bounded (see 8.7).
 - **Bounds everywhere.** Fragment counts, frame bytes, frames in flight, cache sizes, NACK counts, and keyframe rates all have limits (see 8.5 and 8.6).
@@ -586,7 +563,7 @@ A share can carry sound. It is an option the sharer chooses before sharing (`sha
 
 Capture is **process loopback**: `ActivateAudioInterfaceAsync` on the virtual device `VAD\Process_Loopback` with an `AUDIOCLIENT_ACTIVATION_PARAMS` of type `PROCESS_LOOPBACK` and mode `INCLUDE_TARGET_PROCESS_TREE` (window) or `EXCLUDE_TARGET_PROCESS_TREE` with our own PID (screen). It needs Windows 10 version 2004 (build 19041) or newer. Below that the option is disabled in the UI with the reason "Needs Windows 10 version 2004 or newer.", and a share that was started anyway runs without sound and the status panel says why. A sound that cannot be started never stops the video.
 
-The code is the standalone package `internal/appaudio` (no dependency on the rest of the app; a music player is meant to reuse it):
+The code is the standalone package `internal/appaudio` (no dependency on the rest of the app; the music player (chapter 9) reuses it):
 
 - `Supported()` checks the Windows build and that the API exists.
 - `Start(Config{PID, Mode, OnFrame, OnState})` opens the capture on a dedicated, OS-thread-locked goroutine in the COM MTA with MMCSS "Pro Audio" priority, like the voice audio threads. It returns once Windows accepted the activation.

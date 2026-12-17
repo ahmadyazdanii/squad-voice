@@ -10,6 +10,11 @@
 ## 6.2 Layout
 
 - `cmd/squadvoice`: main package
+- `cmd/squadvoice-relay`: the private relay server (Linux)
+- `scripts/install-relay.sh`: the relay installer (systemd or Docker)
+- `Dockerfile`: the relay image
+- `tools/signrelease`: signs update manifests and makes signing keys
+- `.github/release-notes/`: release notes, one file per version (`vX.Y.Z.md`)
 - `internal/...`: all other packages, as listed in [01-architecture.md](01-architecture.md)
 - `docs/`: documentation
 - `bin/`: build output (`bin/SquadVoice.exe`)
@@ -20,6 +25,12 @@ Build script: `build.ps1`, which runs:
 
 ```
 go build -trimpath -ldflags "-H windowsgui -s -w" -o bin/SquadVoice.exe ./cmd/squadvoice
+```
+
+The private relay is built for Linux (x86_64) with no cgo:
+
+```
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=X" -o squadvoice-relay ./cmd/squadvoice-relay
 ```
 
 - `-H windowsgui` builds a GUI executable with no console window.
@@ -33,7 +44,13 @@ go test ./...
 govulncheck ./...
 ```
 
-- `govulncheck ./...` runs before each release.
+CI (`.github/workflows/ci.yml`) runs these jobs:
+
+- **test** (Windows): `gofmt`, `go mod verify`, `go mod tidy -diff`, `go vet`, `go test -count=1`, and the build (`build.ps1`).
+- **Relay (Linux)**: vet and tests of the relay packages, the amd64 relay build, the Docker image build and a smoke test, `shellcheck` on `scripts/install-relay.sh`, and installer tests (install, status, update, reset-owner, uninstall) with systemd and with Docker.
+- **vuln**: `govulncheck`.
+
+- `govulncheck ./...` runs in CI and before each release.
 - Every parser in `internal/proto` and `internal/invite` has a fuzz test (Go native fuzzing).
 - Test scope per phase is in [04-implementation-plan.md](04-implementation-plan.md). Phase 2 requires loopback tests on `127.0.0.1`, including simulated packet loss.
 - Security review items are in [07-security.md](07-security.md).
@@ -46,9 +63,10 @@ Use only the libraries listed in [01-architecture.md](01-architecture.md):
 - `github.com/flynn/noise` v1.1.0 (Noise handshake)
 - `golang.org/x/crypto` (current)
 - Go standard library
-- `github.com/moutend/go-wca` (WASAPI), or direct COM vtable calls where the library falls short
+- Direct COM vtable calls for WASAPI (`internal/audio`); no WASAPI library
 - `gioui.org` (UI)
 - `github.com/huin/goupnp` (UPnP)
+- `golang.org/x/sys`, `golang.org/x/text`, and `golang.org/x/exp/shiny` (see `go.mod`)
 - Windows DPAPI (`CryptProtectData`) for the identity file
 
 RNNoise v0.1.1 is not an external module. It is ported in-tree as `internal/rnnoise` (pure Go, weights embedded, no cgo), so do not add it to `go.mod`.
@@ -97,9 +115,9 @@ Steps:
 
 GitHub Actions (`.github/workflows/release.yml`) runs five jobs on a tag:
 
-- **build**: checks that the tag is a semantic version and that the tagged commit is on `main`; then vet, the tests, `govulncheck`, the build of `SquadVoice.exe` on Windows, the zip archive, and the Linux `amd64` build of the private relay (`squadvoice-relay-linux-amd64`). This job never sees the signing key.
-- **sign** (its own job, on a fresh runner): builds `tools/signrelease` in a step without the secret, then **signs the update manifest** (`update.json`, `update.json.sig`) in a step with the secret, for stable releases only. It writes `SHA256SUMS.txt` over all the files.
-- **attest**: a build provenance attestation of `SHA256SUMS.txt` (in a public repository). It covers every file listed there, the relay binary included.
+- **build**: checks that the tag is a semantic version and that the tagged commit is on `main`; then vet, the tests, `govulncheck`, the build of `SquadVoice.exe` on Windows, the zip archive, and the Linux `amd64` build of the private relay (`squadvoice-relay-linux-amd64`). This job never sees the signing key. The installer `scripts/install-relay.sh` is copied into the release as `install-relay.sh`. Renaming the asset `squadvoice-relay-linux-amd64` breaks the installer, which downloads it by that name.
+- **sign** (its own job, on a fresh runner): builds `tools/signrelease` in a step without the secret, then **signs the update manifest** (`update.json`, `update.json.sig`) in a step with the secret, for stable releases only. It writes `SHA256SUMS.txt` over all the files, `install-relay.sh` included.
+- **attest**: a build provenance attestation of `SHA256SUMS.txt` (in a public repository). It covers every file listed there, the relay binary and `install-relay.sh` included.
 - **publish**: creates the GitHub release as a draft, uploads the files, and publishes it, so nobody sees a release without its files. Prereleases are marked as such.
 - **relay-image**: stable releases only. Builds the relay's Docker image, smoke tests it, and pushes the version tag and `latest` to the GitHub container registry.
 
@@ -109,6 +127,7 @@ Every action in the workflows is pinned to a commit, and the relay image's base 
 
 Rules:
 
+- Release notes for each version can be written in `.github/release-notes/vX.Y.Z.md`; if the file exists, the release uses it as its notes.
 - Changes reach `main` only through pull requests.
 - Only admins can create `v*` tags. A tag must point to a commit on `main`.
 - Published tags cannot be moved or deleted, so never reuse one. Release a new patch version instead.
