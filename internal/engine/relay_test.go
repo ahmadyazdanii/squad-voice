@@ -1365,3 +1365,62 @@ func TestRelayGuestPassesComeBackOnceAfterARestartAndOnAnotherRelay(t *testing.T
 	}
 	_ = rv
 }
+
+// dirState lists every file under dir with its size and time, to tell whether
+// anything was written into it.
+func dirState(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "%s %d %d\n", p, fi.Size(), fi.ModTime().UnixNano())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// A guest who leaves says so (passEnded), and the owner ends its pass on a
+// goroutine of its own: that writes the pass list and the registry into the data folder. Close
+// must wait for it. Otherwise a write can land after Close returned, and the
+// folder cannot be removed ("directory is not empty") or, in the app, the file is
+// written while the next run starts.
+func TestRelayCloseWaitsForAGuestPassEnding(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	alice := newNode(t, "Alice", nil)
+	dave := newNode(t, "Dave", nil)
+	claimAndHost(t, r, alice)
+	joinRelay(t, alice, dave, false)
+	dir := alice.e.opt.DataDir
+	before := dirState(t, dir)
+
+	// The pass ending is slowed down, so it is still running when Close is called.
+	var started atomic.Int32
+	slow := func() {
+		started.Add(1)
+		time.Sleep(500 * time.Millisecond)
+	}
+	endPassHook.Store(&slow)
+	t.Cleanup(func() { endPassHook.Store(nil) })
+	// What the owner does when the guest says it leaves, without the network in between.
+	key := dave.e.identKey()
+	alice.e.rh.mu.Lock()
+	id := alice.e.rh.guests[key].id
+	alice.e.rh.mu.Unlock()
+	alice.e.rh.passEnded(id, key)
+	waitFor(t, "the pass ending starts", func() bool { return started.Load() > 0 })
+
+	alice.e.Close()
+	closed := dirState(t, dir)
+	time.Sleep(900 * time.Millisecond)
+	if later := dirState(t, dir); later != closed {
+		t.Fatalf("the data folder changed after Close returned:\n%s\nthen:\n%s", closed, later)
+	}
+	if closed == before {
+		t.Fatal("the pass ending wrote nothing, so the test proves nothing")
+	}
+}

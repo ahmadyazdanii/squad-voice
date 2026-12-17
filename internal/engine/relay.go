@@ -392,6 +392,15 @@ type relayHost struct {
 	kick chan struct{}
 	stop chan struct{}
 	done chan struct{}
+
+	// Work that runs on its own goroutine (a guest pass ending) is counted in bg
+	// and cut short through base, so stopRelayHost can wait for all of it: none of
+	// it may write into the data folder after the engine was closed. ending is
+	// set under mu, and nothing starts after it.
+	bg         sync.WaitGroup
+	base       context.Context
+	cancelBase context.CancelFunc
+	ending     bool
 }
 
 func (rh *relayHost) wake() {
@@ -477,7 +486,7 @@ func (rh *relayHost) pushDocs() bool {
 	if !snap.HaveStatus || time.Since(snap.Updated) > 6*time.Second || rh.sess.State() != client.StateConnected {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(rh.base, 4*time.Second)
 	defer cancel()
 	ok := true
 	if signed, r := rh.docs.Registry(); r != nil && snap.Status.RegistryVersion < r.Version {
@@ -508,7 +517,7 @@ func (rh *relayHost) pushNow() error {
 	if _, err := rh.docs.UpdateRules(rh.rules()); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(rh.base, 6*time.Second)
 	defer cancel()
 	snap := rh.ctl.Snapshot()
 	if signed, r := rh.docs.Registry(); r != nil && snap.Status.RegistryVersion < r.Version {
@@ -651,12 +660,12 @@ func (rh *relayHost) passEnded(id e2e.PassID, device [32]byte) {
 		return
 	}
 	rh.sess.RevokePass(device)
-	go func() {
+	rh.spawn(func() {
 		if err := rh.endPass(id); err != nil {
 			rh.e.log.Warn("ending a guest pass failed", "err", err)
 			rh.wake()
 		}
-	}()
+	})
 }
 
 // HostOnRelay hosts the room on a saved relay: the owner's member client
@@ -704,6 +713,7 @@ func (e *Engine) hostRelay(id string, carry *hostCarry) error {
 		id:     e2e.PublicIdentity{X25519: ident.X25519.Public, Ed25519: ident.SignPublic()},
 		guests: map[[32]byte]*guestInfo{}, codes: map[[8]byte]string{},
 		kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
+	rh.base, rh.cancelBase = context.WithCancel(context.Background())
 	rh.sign = ident.Sign
 	if _, r := docs.Rules(); r != nil {
 		rh.locked = r.Locked // the lock is part of the signed rules and survives a restart
@@ -760,8 +770,37 @@ func (e *Engine) stopRelayHost(rh *relayHost) {
 		return
 	}
 	e.rhw.CompareAndSwap(rh, nil)
+	rh.mu.Lock()
+	rh.ending = true
+	rh.mu.Unlock()
 	close(rh.stop)
+	rh.cancelBase() // a call that waits for the relay gives up now
 	<-rh.done
+	rh.bg.Wait()
+}
+
+// endPassHook, when set, runs first in every background job of a relay host
+// (tests slow it down to catch one that outlives the engine).
+var endPassHook atomic.Pointer[func()]
+
+// spawn runs f on its own goroutine, which stopRelayHost waits for. After the
+// host was stopped it does nothing: the pass that was to end is ended by the
+// usual rule (guestGoneAfter) when the room is hosted again.
+func (rh *relayHost) spawn(f func()) {
+	rh.mu.Lock()
+	if rh.ending {
+		rh.mu.Unlock()
+		return
+	}
+	rh.bg.Add(1)
+	rh.mu.Unlock()
+	go func() {
+		defer rh.bg.Done()
+		if h := endPassHook.Load(); h != nil {
+			(*h)()
+		}
+		f()
+	}()
 }
 
 // relayHostOf returns the relay host of the running session.
@@ -777,7 +816,7 @@ func (e *Engine) relayHostOf() (*relayHost, error) {
 // ---- what the host does, through the relay -----------------------------------
 
 func (rh *relayHost) ctx() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), 6*time.Second)
+	return context.WithTimeout(rh.base, 6*time.Second)
 }
 
 func (rh *relayHost) createInvite(expiry time.Duration, uses int) (string, error) {
@@ -921,7 +960,7 @@ func (rh *relayHost) allow(id uint32, remember bool) error {
 		delete(rh.guests, pi.Key)
 		rh.mu.Unlock()
 		rh.sess.RevokePass(pi.Key)
-		go rh.endPassLater(pid) // the pass was never used, and must not keep the minimum down
+		rh.spawn(func() { rh.endPassLater(pid) }) // the pass was never used, and must not keep the minimum down
 		return relayErr(err)
 	}
 	return nil
