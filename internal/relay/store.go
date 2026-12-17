@@ -171,7 +171,7 @@ func (s *Store) writeFile(name string, data []byte, durable bool) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path(name)); err != nil {
+	if err := replaceFile(tmp, s.path(name)); err != nil {
 		return err
 	}
 	ok = true
@@ -179,6 +179,20 @@ func (s *Store) writeFile(name string, data []byte, durable bool) error {
 		return s.sys.SyncDir(s.dir)
 	}
 	return nil
+}
+
+// replaceFile renames tmp over dst. On Windows a file that another reader has
+// open (the running relay reads the claim file every second) cannot be
+// replaced and the rename fails with "Access is denied" until the reader closes
+// it, so the rename is tried again for a short while there. On Linux, where the
+// relay runs, a rename always replaces the file at once.
+func replaceFile(tmp, dst string) error {
+	err := os.Rename(tmp, dst)
+	for i := 0; err != nil && runtime.GOOS == "windows" && errors.Is(err, fs.ErrPermission) && i < 40; i++ {
+		time.Sleep(25 * time.Millisecond)
+		err = os.Rename(tmp, dst)
+	}
+	return err
 }
 
 // handOver gives a file that root wrote to the owner and group of the data
