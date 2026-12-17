@@ -85,9 +85,23 @@ func TestManagementUnderChurn(t *testing.T) {
 	eventually(t, 10*time.Second, "settled", func() bool {
 		return len(h.srv.Users()) == 1 && len(h.srv.Pending()) == 0
 	})
-	h.srv.mu.RLock()
-	defer h.srv.mu.RUnlock()
-	if len(h.srv.sessions) != 1 || len(h.srv.byInit) != 1 || len(h.srv.byKey) != 1 {
-		t.Fatalf("leaked state: sessions=%d byInit=%d byKey=%d", len(h.srv.sessions), len(h.srv.byInit), len(h.srv.byKey))
+	// A peer that closed in the middle of its handshake, or whose goodbye was
+	// lost, leaves a session that is in neither list: expire drops it after
+	// UnconfirmedTTL or SilenceTimeout. Only one that outlives both is a leak.
+	leaked := func() (int, int, int) {
+		h.srv.mu.RLock()
+		defer h.srv.mu.RUnlock()
+		return len(h.srv.sessions), len(h.srv.byInit), len(h.srv.byKey)
+	}
+	deadline := time.Now().Add(h.srv.tm.UnconfirmedTTL + h.srv.tm.SilenceTimeout + time.Second)
+	for {
+		ns, ni, nk := leaked()
+		if ns == 1 && ni == 1 && nk == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("leaked state: sessions=%d byInit=%d byKey=%d", ns, ni, nk)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
