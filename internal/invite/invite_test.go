@@ -59,7 +59,18 @@ func TestRoundTripAndSize(t *testing.T) {
 }
 
 func TestStrictDecode(t *testing.T) {
+	// A fixed invite, not a random one: the checksum has 16 bits, so one random
+	// invite in a few hundred has a single-character substitution whose checksum
+	// still matches (each changed body matches with probability 2^-16). That is
+	// what a typo check of 16 bits gives; the keys, not the checksum, are what
+	// authenticate the host. With fixed bytes the result is the same every run.
 	i := sample()
+	for k := range i.HostKey {
+		i.HostKey[k], i.HostSign[k], i.HostDevice[k], i.Secret[k] = byte(k+1), byte(3*k+7), byte(5*k+11), byte(7*k+13)
+	}
+	for k := range i.Room {
+		i.Room[k] = byte(11*k + 17)
+	}
 	code, _ := i.Encode()
 	body := code[len(Prefix):]
 	bad := []string{"", "SQ1-", "SQ3-" + body, body, Prefix + body[:len(body)-1], Prefix + body + "00", Prefix + "U" + body[1:]}
