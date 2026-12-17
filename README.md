@@ -119,6 +119,16 @@ A secondary feature. Share one window or monitor with the room.
 3. Compare the **safety code** on your screen with the host's over another channel.
 4. Wait for the host to allow you.
 
+### Run your own relay
+
+On a Linux (x86_64) server you control, run the installer as root:
+
+```sh
+curl -fsSL https://github.com/ahmadyazdanii/squad-voice/releases/latest/download/install-relay.sh | sudo bash
+```
+
+The relay runs as a systemd service (recommended) or in a Docker container; the script asks which one you want. Then paste the relay address and claim code in the app (**Host a room → Add a relay**). Details are in [docs/12-relay.md](docs/12-relay.md).
+
 ## 🔧 Connection problems
 
 | Problem | What to do |

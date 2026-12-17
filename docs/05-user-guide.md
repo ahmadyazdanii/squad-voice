@@ -59,7 +59,7 @@ The **Network** card of the host panel tells what happened: the router opened th
 
 A relay is a small server program (`squadvoice-relay`, see [12-relay.md](12-relay.md)) that you or a friend run on a VPS. You claim it once, then host on it.
 
-1. Set up the relay (12.2 or 12.3). It prints its **address** (starts with `SQR1-`) and a **claim code**.
+1. Set up the relay (12.2, or by hand: 12.3 or 12.4). It prints its **address** (starts with `SQR1-`) and a **claim code**.
 2. In SquadVoice, open **Where should the room live?** and click **Add a relay** (or **Settings → Hosting → Add a relay**).
 3. Paste the **Relay address** and the **Claim code** (the **Paste** buttons read your clipboard), and give it a **Name** if you like. Both fields show dots, because the address holds the relay's IP address. Click **Claim**. It can take up to 20 seconds.
 
@@ -193,7 +193,7 @@ The mic test lets you hear your own microphone through your output device so you
 |---------|-------|--------|
 | Friends cannot connect | UDP port 7788 is not reachable | Look at the **Network** card of the host panel: it says whether the router opened the port. If you answered **Not now**, or the router refused, forward UDP 7788 on the router to the host PC (or allow the port in **Settings → Hosting**). Allow SquadVoice through Windows Firewall. |
 | Port forwarding impossible | Behind CGNAT (common with some mobile and ISP connections); the **Network** card says so | Host on a private relay (5.2.3), use IPv6 if available, or use a VPN such as Tailscale, ZeroTier, or Radmin VPN. The VPN address is included in the invite automatically. |
-| "The relay did not answer" when adding a relay | Wrong address or claim code, a used or expired code (10 minutes), or the relay is not running or not reachable | Check the address and the code, and that the UDP port of the relay is open. `squadvoice-relay reset-owner` makes a new code (12.4). |
+| "The relay did not answer" when adding a relay | Wrong address or claim code, a used or expired code (10 minutes), or the relay is not running or not reachable | Check the address and the code, and that the UDP port of the relay is open. `squadvoice-relay reset-owner` makes a new code (12.5). |
 | "Host unreachable" or invite rejected | No response within 5 s; invite expired, used up, or revoked | Ask the host for a new invite. Check the connectivity items above. |
 | Safety codes differ | Interception or a stolen invite | Deny. Ask the host for a new invite over a private channel. |
 | Hotkeys do not work in the game | Game runs as administrator | Run SquadVoice as administrator. |

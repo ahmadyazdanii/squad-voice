@@ -260,7 +260,7 @@ Phase 4 is done: the Windows app claims a relay, hosts its room on it, joins rel
 
 ## 11.16 Implemented in phase 5 (the screens, and a safer way to open the port)
 
-Phase 5 is done: no protocol change. The user guide is [05-user-guide.md](05-user-guide.md) (5.2), the security checklist 7.11, the app side of claiming 12.4.
+Phase 5 is done: no protocol change. The user guide is [05-user-guide.md](05-user-guide.md) (5.2), the security checklist 7.11, the app side of claiming 12.5.
 
 **Part A, the router port (`internal/nat`, `internal/server`, config).**
 
@@ -285,7 +285,7 @@ Deviations from the design and the phase text:
 
 ## 11.17 Implemented in phase 6 (hardening)
 
-Phase 6 is the security review of phases 1 to 5, with the fixes, and the hardening of the release and the relay. The review and what stays accepted are in 7.13. The wire changes are in [02-protocol.md](02-protocol.md) (2.4.5, 2.5.3, 2.9.2, 2.9.7, 2.12.3, 2.13.3, 2.14, 2.15), and the checklists in 7.5, 7.9, 7.10 and 7.11. The protocol version stays 2, but the formats of the registry and of the guest pass changed. An app of phase 5 and a relay of phase 6, or the other way round, cannot read each other's registry or guest passes, and a relay claimed by a build from before phase 6 must be reset and claimed again (12.5, 12.9). Deviations from the design above and from the earlier phases:
+Phase 6 is the security review of phases 1 to 5, with the fixes, and the hardening of the release and the relay. The review and what stays accepted are in 7.13. The wire changes are in [02-protocol.md](02-protocol.md) (2.4.5, 2.5.3, 2.9.2, 2.9.7, 2.12.3, 2.13.3, 2.14, 2.15), and the checklists in 7.5, 7.9, 7.10 and 7.11. The protocol version stays 2, but the formats of the registry and of the guest pass changed. An app of phase 5 and a relay of phase 6, or the other way round, cannot read each other's registry or guest passes, and a relay claimed by a build from before phase 6 must be reset and claimed again (12.6, 12.10). Deviations from the design above and from the earlier phases:
 
 - **Cookies against handshake floods.** The host answers a busy stranger with a cookie and does no curve work for it until the stranger proves its address (2.5.3). This was not in the design.
 - **Roaming token.** A session that moves to a new address gets no bulk data (screen share video and sound, music) until it proves the address with a token (2.9.7).
@@ -297,7 +297,7 @@ Phase 6 is the security review of phases 1 to 5, with the fixes, and the hardeni
 - **Video size guard** is applied to every SPS before the decoder sees the access unit. A refused access unit does not rebuild the decoder (7.7, docs/08).
 - **Release.** The signing key is used only in the **sign** job, which is a job of its own (the build job never sees it). The release workflow pins its actions by commit and the relay image's base images by digest, and Dependabot checks the Docker image as well as Go modules and the actions (6.9, 7.9).
 - **UPnP** requests are confined to this PC's networks and to the same host as the device description; the time and lease limits are bounded (7.11).
-- **reset-owner** fails closed: while the relay has an owner, an unreadable claim file closes the room (12.5).
+- **reset-owner** fails closed: while the relay has an owner, an unreadable claim file closes the room (12.6).
 - **Oversized datagrams** are read with a buffer that takes any size, so a stranger cannot stop a receive loop (2.1, 7.5).
 - **Roaming of a screen share** cannot be used to send it to a third party (2.9.7).
 - **A new document transfer** on the relay replaces an unfinished one of the same kind (2.13.3).

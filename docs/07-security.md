@@ -234,7 +234,7 @@ The relay is documented in [12-relay.md](12-relay.md); its threat model is 11.3.
 - [ ] Logs hold no names, keys, content or IP addresses (unless `--log-ips`).
 - [ ] The Docker image runs as an unprivileged user and holds only the static binary. Its base images are pinned by digest, and the release workflow's actions are pinned by commit.
 - [ ] `reset-owner` fails closed: while the relay has an owner, a claim file it cannot read closes the room (the relay cannot tell whether it was told to forget its owner). `reset-owner` waits up to 5 s for a running relay to confirm that it has no owner, and exits with code 3 and a warning if it does not.
-- [ ] The relay binary is built in the build job of the release workflow, listed in `SHA256SUMS.txt` and covered by a build provenance attestation (12.2). A checksum from the same release page does not help if that page is compromised; the attestation does not depend on it.
+- [ ] The relay binary is built in the build job of the release workflow, listed in `SHA256SUMS.txt` and covered by a build provenance attestation (12.3). A checksum from the same release page does not help if that page is compromised; the attestation does not depend on it.
 
 Known limits specific to the relay: the owner's invites are stored on the relay (they only open the waiting room); bans from a kick last until the relay restarts; a relay operator sees metadata (11.3); handshake attempts by someone who has the relay address are bounded by the handshake limits, not free of cost.
 
