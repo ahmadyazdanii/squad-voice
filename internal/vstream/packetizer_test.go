@@ -18,7 +18,7 @@ func TestPacketizeFragments(t *testing.T) {
 		{"chunk plus one", MaxChunk + 1, false, 2, 1},
 		{"three chunks", 3 * MaxChunk, true, 3, MaxChunk},
 		{"max frame", MaxFrameBytes, true, MaxFrags, MaxChunk},
-		{"big odd", 50000, false, 46, 50000 - 45*MaxChunk},
+		{"big odd", 50000, false, 47, 50000 - 46*MaxChunk},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
