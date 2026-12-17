@@ -6,8 +6,16 @@ import (
 	"net/netip"
 )
 
-// BufferSize is the socket buffer size requested for both directions.
-const BufferSize = 256 << 10
+// Socket buffer sizes requested.
+//
+// The receive buffer is what is left of a room while the receive loop waits for
+// a processor, which on a PC that runs a game can take 10 to 20 ms. With 256 KiB
+// a stranger's flood of 9000 byte datagrams filled it in that time and pushed out
+// a third of the voice; it is empty otherwise, so its size adds no delay.
+const (
+	ReadBufferSize  = 1 << 20
+	WriteBufferSize = 256 << 10
+)
 
 // Listen opens a UDP socket (network is "udp4" or "udp6"). On Windows it
 // disables SIO_UDP_CONNRESET so that an ICMP port-unreachable caused by one
@@ -17,8 +25,8 @@ func Listen(network string, addr netip.AddrPort) (*net.UDPConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = c.SetReadBuffer(BufferSize)
-	_ = c.SetWriteBuffer(BufferSize)
+	_ = c.SetReadBuffer(ReadBufferSize)
+	_ = c.SetWriteBuffer(WriteBufferSize)
 	if err := disableConnReset(c); err != nil {
 		c.Close()
 		return nil, err

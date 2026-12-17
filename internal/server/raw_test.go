@@ -35,7 +35,7 @@ func rawSocket(t testing.TB) *net.UDPConn {
 	}
 	// The app's buffer size: with the small system default, a test client that
 	// is not scheduled for a moment loses packets a real client would keep.
-	_ = c.SetReadBuffer(udpsock.BufferSize)
+	_ = c.SetReadBuffer(udpsock.ReadBufferSize)
 	t.Cleanup(func() { c.Close() })
 	return c
 }

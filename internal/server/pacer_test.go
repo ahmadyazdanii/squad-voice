@@ -207,7 +207,7 @@ func TestVideoBurstIsSpreadAndVoiceIsNotDelayed(t *testing.T) {
 	w.clear()
 
 	// 200 kB at the 7.5 Mbit/s cap takes about 220 ms. The whole burst fits the
-	// socket buffers (256 KiB), so a slow machine cannot lose part of it: the
+	// socket buffers (256 KiB to send), so a slow machine cannot lose part of it: the
 	// raw clients here do not ask for repairs as the app does.
 	const packets = 200
 	burst := time.Now()

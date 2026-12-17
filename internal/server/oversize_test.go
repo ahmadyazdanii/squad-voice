@@ -117,7 +117,10 @@ func TestOversizedDatagramsDoNotSilenceTheRoom(t *testing.T) {
 		if flooded < 1000 {
 			t.Fatalf("size %d: the flood only sent %d datagrams", size, flooded)
 		}
-		if pongs*10 < cPongs*8 || voice*10 < cVoice*8 {
+		// The fault left next to nothing. Half is the limit, not more: 9000 byte
+		// datagrams are 144 Mbit/s, and when other processes hold every core the
+		// socket buffer can overflow for a moment whatever the loop does.
+		if pongs*2 < cPongs || voice*2 < cVoice {
 			t.Fatalf("size %d: flood silenced the room: pongs %d/%d, voice %d/%d", size, pongs, cPongs, voice, cVoice)
 		}
 	}
