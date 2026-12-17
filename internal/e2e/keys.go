@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"bytes"
 	"crypto/cipher"
+	"crypto/ed25519"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
@@ -52,6 +54,12 @@ const (
 	// SealedOverhead is what Pack adds to a plaintext: key ID (1), counter (6)
 	// and the GCM tag (16).
 	SealedOverhead = 1 + sealedCounterLen + gcmTagLen
+	// SignatureLen is the Ed25519 signature that follows every sealed packet.
+	SignatureLen = ed25519.SignatureSize
+	// SignedOverhead is what a content packet adds to its plaintext on the
+	// wire: SealedOverhead plus the signature. Every size check of content
+	// uses it.
+	SignedOverhead = SealedOverhead + SignatureLen
 	// MaxPlaintext bounds one sealed payload.
 	MaxPlaintext = 1 << 16
 	// MaxHeader bounds the caller's routing header (the AAD).
@@ -162,14 +170,40 @@ func contentNonce(stream StreamType, ctr uint64) [12]byte {
 	return n
 }
 
+// ErrBadSigner means the signing key given to a sealer or the verification key
+// given to a keyring is not an Ed25519 key.
+var ErrBadSigner = errors.New("e2e: bad signing key")
+
+// sigMessage is what a content signature covers:
+//
+//	"squadvoice e2e v2 sig" || stream(1) || header || key ID(1) || counter(6) || ct
+//
+// header is the exact AAD of the seal, and the tail is the packed sealed form.
+// The stream type is in front so the same bytes never verify as another kind of
+// content, and the header so the forwarder's routing fields (epoch, sequence)
+// are bound to the sender as well as to the key.
+func sigMessage(stream StreamType, header []byte, keyID uint8, ctr uint64, ct []byte) []byte {
+	m := make([]byte, 0, len(LabelSig)+1+len(header)+1+sealedCounterLen+len(ct))
+	m = append(m, LabelSig...)
+	m = append(m, byte(stream))
+	m = append(m, header...)
+	m = append(m, keyID, byte(ctr>>40), byte(ctr>>32), byte(ctr>>24), byte(ctr>>16), byte(ctr>>8), byte(ctr))
+	return append(m, ct...)
+}
+
 // Sealer seals the content of one SenderKey. It owns the packet counters: they
 // start at 1, never repeat for a (key, stream) pair, and the sealer refuses to
 // go past 2^48-1 so the caller must make a new key. Never build a second Sealer
 // for a key that has already sealed packets: it would reuse nonces. It is safe
 // for concurrent use.
+//
+// Every packet is signed with the sender's device key, so holding a sender key
+// (which every receiver does) is not enough to make packets that open as the
+// sender's.
 type Sealer struct {
 	mu   sync.Mutex
 	key  SenderKey
+	sign ed25519.PrivateKey
 	subs map[StreamType]*sealSub
 }
 
@@ -178,9 +212,10 @@ type sealSub struct {
 	ctr  uint64
 }
 
-// NewSealer returns a sealer for k.
-func NewSealer(k SenderKey) *Sealer {
-	return &Sealer{key: k, subs: make(map[StreamType]*sealSub)}
+// NewSealer returns a sealer for k that signs with sign, the device key of the
+// member who owns k. The caller keeps ownership of sign (Wipe does not touch it).
+func NewSealer(k SenderKey, sign ed25519.PrivateKey) *Sealer {
+	return &Sealer{key: k, sign: sign, subs: make(map[StreamType]*sealSub)}
 }
 
 // Key returns the key's public identity (without the secret).
@@ -190,43 +225,53 @@ func (s *Sealer) Key() (class Class, epoch uint32, keyID uint8) {
 
 // Seal encrypts plaintext for stream. header is authenticated, not encrypted
 // (the caller's routing header, so the forwarder cannot alter it). It returns
-// the packet counter used and ciphertext||tag.
-func (s *Sealer) Seal(stream StreamType, header, plaintext []byte) (ctr uint64, ct []byte, err error) {
+// the packet counter used, ciphertext||tag and the signature (SignatureLen
+// bytes) over the stream type, header and packed sealed form (see sigMessage).
+func (s *Sealer) Seal(stream StreamType, header, plaintext []byte) (ctr uint64, ct, sig []byte, err error) {
 	if c, ok := stream.Class(); !ok || c != s.key.Class {
-		return 0, nil, ErrStream
+		return 0, nil, nil, ErrStream
 	}
 	if len(header) > MaxHeader || len(plaintext) > MaxPlaintext {
-		return 0, nil, ErrTooLarge
+		return 0, nil, nil, ErrTooLarge
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.sign) != ed25519.PrivateKeySize {
+		return 0, nil, nil, ErrBadSigner
+	}
 	sub := s.subs[stream]
 	if sub == nil {
 		if s.key.Secret == [32]byte{} {
-			return 0, nil, ErrOpen // wiped
+			return 0, nil, nil, ErrOpen // wiped
 		}
 		a, err := streamAEAD(&s.key, stream)
 		if err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
 		sub = &sealSub{aead: a}
 		s.subs[stream] = sub
 	}
 	if sub.ctr >= maxCounter {
-		return 0, nil, ErrRekey
+		return 0, nil, nil, ErrRekey
 	}
 	sub.ctr++
 	n := contentNonce(stream, sub.ctr)
-	return sub.ctr, sub.aead.Seal(nil, n[:], plaintext, header), nil
+	ct = sub.aead.Seal(nil, n[:], plaintext, header)
+	return sub.ctr, ct, ed25519.Sign(s.sign, sigMessage(stream, header, s.key.KeyID, sub.ctr, ct)), nil
 }
 
-// SealPacket is Seal followed by PackSealed: keyID || counter(6) || ct.
+// SealPacket is Seal followed by PackSealed and the signature:
+// keyID || counter(6) || ct || sig.
 func (s *Sealer) SealPacket(stream StreamType, header, plaintext []byte) ([]byte, error) {
-	ctr, ct, err := s.Seal(stream, header, plaintext)
+	ctr, ct, sig, err := s.Seal(stream, header, plaintext)
 	if err != nil {
 		return nil, err
 	}
-	return PackSealed(s.key.KeyID, ctr, ct)
+	p, err := PackSealed(s.key.KeyID, ctr, ct)
+	if err != nil {
+		return nil, err
+	}
+	return append(p, sig...), nil
 }
 
 // Wipe zeroes the secret and forgets the derived keys. Further Seal calls fail.
@@ -234,6 +279,7 @@ func (s *Sealer) Wipe() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.key.Wipe()
+	s.sign = nil // the device key belongs to the caller
 	clear(s.subs)
 }
 
@@ -248,7 +294,17 @@ func PackSealed(keyID uint8, ctr uint64, ct []byte) ([]byte, error) {
 	return append(b, ct...), nil
 }
 
-// ParseSealed splits a sealed payload. ct aliases b.
+// SplitSigned splits a signed content packet into its sealed part and the
+// signature. Both alias b.
+func SplitSigned(b []byte) (sealed, sig []byte, err error) {
+	if len(b) < SignedOverhead || len(b) > 1+sealedCounterLen+MaxPlaintext+gcmTagLen+SignatureLen {
+		return nil, nil, ErrMalformed
+	}
+	n := len(b) - SignatureLen
+	return b[:n], b[n:], nil
+}
+
+// ParseSealed splits a sealed payload (without its signature). ct aliases b.
 func ParseSealed(b []byte) (keyID uint8, ctr uint64, ct []byte, err error) {
 	if len(b) < SealedOverhead || len(b) > 1+sealedCounterLen+MaxPlaintext+gcmTagLen {
 		return 0, 0, nil, ErrMalformed
@@ -278,12 +334,14 @@ type recvSub struct {
 
 type keyEntry struct {
 	key     SenderKey
-	retired time.Time // zero while this is the current key of its (sender, class)
+	pub     ed25519.PublicKey // the device key that signs the packets of this key
+	retired time.Time         // zero while this is the current key of its (sender, class)
 	subs    map[StreamType]*recvSub
 }
 
 func (e *keyEntry) wipe() {
 	e.key.Wipe()
+	e.pub = nil
 	clear(e.subs)
 	e.subs = nil
 }
@@ -327,11 +385,16 @@ func (r *Keyring) purge() {
 	}
 }
 
-// Add stores key as sender's key of key.Class. A key that is not newer than the
+// Add stores key as sender's key of key.Class; pub is the Ed25519 key of the
+// device that made it, from an authenticated source (the member list entry
+// whose identity the key's channel proved), never from a packet. Packets of key
+// open only when signed by pub. A key that is not newer than the
 // sender's current one is refused (ErrStaleKey), except an exact repeat, which
 // is accepted and ignored. The previous current key is retired and wiped after
 // KeyGrace.
-func (r *Keyring) Add(sender uint8, key SenderKey) error { return r.add(sender, key, false) }
+func (r *Keyring) Add(sender uint8, key SenderKey, pub ed25519.PublicKey) error {
+	return r.add(sender, key, pub, false)
+}
 
 // AddSwitch is Add for the change between the two epoch spaces (host epochs and
 // away epochs, see AwayEpochBit): when the sender's current key is in the other
@@ -339,9 +402,14 @@ func (r *Keyring) Add(sender uint8, key SenderKey) error { return r.add(sender, 
 // old one stays usable for KeyGrace. Within one space it behaves exactly like
 // Add. Callers use it only for keys they have already checked belong to the
 // space their current mode accepts.
-func (r *Keyring) AddSwitch(sender uint8, key SenderKey) error { return r.add(sender, key, true) }
+func (r *Keyring) AddSwitch(sender uint8, key SenderKey, pub ed25519.PublicKey) error {
+	return r.add(sender, key, pub, true)
+}
 
-func (r *Keyring) add(sender uint8, key SenderKey, crossOK bool) error {
+func (r *Keyring) add(sender uint8, key SenderKey, pub ed25519.PublicKey, crossOK bool) error {
+	if len(pub) != ed25519.PublicKeySize {
+		return ErrBadSigner
+	}
 	if key.Class != ClassRoom && key.Class != ClassShare {
 		return ErrStream
 	}
@@ -354,6 +422,9 @@ func (r *Keyring) add(sender uint8, key SenderKey, crossOK bool) error {
 	ref := keyRef{sender, key.Class, key.Epoch, key.KeyID}
 	if e, ok := r.entries[ref]; ok {
 		if subtle.ConstantTimeCompare(e.key.Secret[:], key.Secret[:]) == 1 {
+			if !e.pub.Equal(pub) {
+				return ErrKeyConflict // the same key from another device
+			}
 			return nil
 		}
 		return ErrKeyConflict
@@ -379,7 +450,7 @@ func (r *Keyring) add(sender uint8, key SenderKey, crossOK bool) error {
 	if cur != nil {
 		cur.retired = r.now()
 	}
-	r.entries[ref] = &keyEntry{key: key, subs: make(map[StreamType]*recvSub)}
+	r.entries[ref] = &keyEntry{key: key, pub: bytes.Clone(pub), subs: make(map[StreamType]*recvSub)}
 	// Bound the retired keys kept for this stream: drop the oldest retired.
 	for count+1 > maxKeysPerStream {
 		var oldest keyRef
@@ -404,17 +475,21 @@ func (r *Keyring) add(sender uint8, key SenderKey, crossOK bool) error {
 }
 
 // Open decrypts one packet from sender. epoch is the epoch the caller read from
-// the (authenticated) header, keyID and ctr come from ParseSealed, and header
-// is the exact AAD the sender used. A packet is accepted once: replays and
-// counters more than 1024 behind the newest are refused. Every failure to
-// open returns ErrOpen; an unknown key returns ErrNoKey.
-func (r *Keyring) Open(sender uint8, stream StreamType, epoch uint32, keyID uint8, ctr uint64, header, ct []byte) ([]byte, error) {
+// the (authenticated) header, keyID and ctr come from ParseSealed, header is the
+// exact AAD the sender used, and sig is the packet's signature. The order is:
+// find the key, check the replay window (no change), verify the signature with
+// the device key stored for that key, decrypt, and only then record the
+// counter, so a packet that is not the sender's never touches the window and
+// never gets decrypted. A packet is accepted once: replays and counters more
+// than 1024 behind the newest are refused. Every failure to open returns
+// ErrOpen; an unknown key returns ErrNoKey.
+func (r *Keyring) Open(sender uint8, stream StreamType, epoch uint32, keyID uint8, ctr uint64, header, ct, sig []byte) ([]byte, error) {
 	class, ok := stream.Class()
 	if !ok {
 		return nil, ErrStream
 	}
 	if len(header) > MaxHeader || len(ct) < gcmTagLen || len(ct) > MaxPlaintext+gcmTagLen ||
-		ctr == 0 || ctr > maxCounter {
+		ctr == 0 || ctr > maxCounter || len(sig) != SignatureLen {
 		return nil, ErrOpen
 	}
 	r.mu.Lock()
@@ -436,6 +511,9 @@ func (r *Keyring) Open(sender uint8, stream StreamType, epoch uint32, keyID uint
 	if !sub.win.check(ctr) {
 		return nil, ErrOpen
 	}
+	if !ed25519.Verify(e.pub, sigMessage(stream, header, keyID, ctr, ct), sig) {
+		return nil, ErrOpen
+	}
 	n := contentNonce(stream, ctr)
 	pt, err := sub.aead.Open(nil, n[:], ct, header)
 	if err != nil || !sub.win.commit(ctr) {
@@ -444,13 +522,17 @@ func (r *Keyring) Open(sender uint8, stream StreamType, epoch uint32, keyID uint
 	return pt, nil
 }
 
-// OpenPacket is ParseSealed followed by Open.
+// OpenPacket is SplitSigned and ParseSealed followed by Open.
 func (r *Keyring) OpenPacket(sender uint8, stream StreamType, epoch uint32, header, packet []byte) ([]byte, error) {
-	keyID, ctr, ct, err := ParseSealed(packet)
+	sealed, sig, err := SplitSigned(packet)
 	if err != nil {
 		return nil, ErrOpen
 	}
-	return r.Open(sender, stream, epoch, keyID, ctr, header, ct)
+	keyID, ctr, ct, err := ParseSealed(sealed)
+	if err != nil {
+		return nil, ErrOpen
+	}
+	return r.Open(sender, stream, epoch, keyID, ctr, header, ct, sig)
 }
 
 // RemoveSender wipes every key (room and share) held for sender, at once, with

@@ -25,6 +25,8 @@ const (
 	LabelBinding = "squadvoice e2e v2 id"
 	// LabelRoster prefixes the signed member list.
 	LabelRoster = "squadvoice e2e v2 roster"
+	// LabelSig prefixes what a sender signs on every sealed content packet.
+	LabelSig = "squadvoice e2e v2 sig"
 	// LabelContent is the HKDF info prefix for per-stream content subkeys.
 	LabelContent = "squadvoice e2e v2 content"
 	// LabelSafety prefixes the safety code hash.

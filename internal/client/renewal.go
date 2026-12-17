@@ -39,7 +39,7 @@ type bumpMark struct {
 
 // newSealLocked makes the seal state of a new key and numbers it.
 func (m *member) newSealLocked(k e2e.SenderKey) *sealState {
-	ns := newSealState(k)
+	ns := newSealState(k, m.sign)
 	m.keyGen++
 	ns.gen = m.keyGen
 	return ns

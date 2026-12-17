@@ -29,7 +29,7 @@ func TestMemberWhoNeedsTheOwnerIsNotPlayedAfterTheOwnerLeaves(t *testing.T) {
 	l.setOwner(0)
 	l.run(500 * time.Millisecond)
 	// A modified Xan goes on sealing with the key of the owner's list.
-	s := e2e.NewSealer(key)
+	s := e2e.NewSealer(key, xan.m.sign)
 	for i := 0; i < 2000; i++ { // counters that were used already
 		s.Seal(e2e.StreamVoice, nil, []byte("x"))
 	}

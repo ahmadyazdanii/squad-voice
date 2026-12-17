@@ -28,7 +28,8 @@ const (
 	MusicAudioInnerLen = 5
 )
 
-// Sealed blob bounds. A blob is SealedOverhead bytes longer than its plaintext.
+// Sealed blob bounds. A blob is SealedOverhead bytes longer than its plaintext:
+// the sealed packet (key ID, counter, tag) and the sender's signature.
 const (
 	minVideoSealed = SealedOverhead + VideoInnerLen + 1
 	maxVideoSealed = SealedOverhead + VideoInnerLen + MaxVideoChunk
@@ -43,6 +44,17 @@ const (
 	// artLen(2); the sealed art chunk is its data.
 	maxMetaTextInner = 1 + MaxMusicTitle + 1 + MaxMusicArtist + 2
 	minMetaTextInner = 1 + 1 + 2
+)
+
+// The largest message of every sealed kind, in its server-to-client form, must
+// fit one datagram: a negative constant does not compile.
+const (
+	_ = uint(MaxPlaintext - (VoiceS2CHeaderLen + SealedOverhead + MaxOpus))
+	_ = uint(MaxPlaintext - (VideoWireS2CHeaderLen + maxVideoSealed))
+	_ = uint(MaxPlaintext - (ShareAudioWireS2CHeaderLen + maxShareAudioSealed))
+	_ = uint(MaxPlaintext - (MusicAudioWireS2CHeaderLen + maxMusicAudioSealed))
+	_ = uint(MaxPlaintext - (MusicMetaWireS2CHeaderLen + SealedOverhead + MusicArtChunk))
+	_ = uint(MaxPlaintext - (MusicInfoWireLen + SealedOverhead + MaxMusicApp))
 )
 
 // ---- video -----------------------------------------------------------------

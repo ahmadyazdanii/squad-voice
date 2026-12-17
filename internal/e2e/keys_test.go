@@ -20,19 +20,19 @@ func roomKey(t testing.TB, epoch uint32, id uint8) SenderKey {
 func TestSealOpenRoundTrip(t *testing.T) {
 	clk := newClock()
 	k := roomKey(t, 4, 1)
-	s := NewSealer(k)
+	s := NewSealer(k, testSign)
 	r := NewKeyring(clk.now)
-	if err := r.Add(3, k); err != nil {
+	if err := r.Add(3, k, testPub); err != nil {
 		t.Fatal(err)
 	}
 	hdr := []byte("routing header")
 	for _, st := range []StreamType{StreamVoice, StreamMusic, StreamTrackData, StreamState} {
 		for n := uint64(1); n <= 3; n++ {
-			ctr, ct, err := s.Seal(st, hdr, []byte("payload"))
+			ctr, ct, ctSig, err := s.Seal(st, hdr, []byte("payload"))
 			if err != nil || ctr != n {
 				t.Fatal("counter", ctr, n, err)
 			}
-			pt, err := r.Open(3, st, 4, 1, ctr, hdr, ct)
+			pt, err := r.Open(3, st, 4, 1, ctr, hdr, ct, ctSig)
 			if err != nil || string(pt) != "payload" {
 				t.Fatal(err)
 			}
@@ -40,7 +40,7 @@ func TestSealOpenRoundTrip(t *testing.T) {
 	}
 	// packet helpers
 	p, err := s.SealPacket(StreamVoice, hdr, []byte("hi"))
-	if err != nil || len(p) != 2+SealedOverhead {
+	if err != nil || len(p) != 2+SignedOverhead {
 		t.Fatal(err, len(p))
 	}
 	if pt, err := r.OpenPacket(3, StreamVoice, 4, hdr, p); err != nil || string(pt) != "hi" {
@@ -56,14 +56,14 @@ func TestSealOpenRoundTrip(t *testing.T) {
 func TestSealAttacks(t *testing.T) {
 	clk := newClock()
 	k := roomKey(t, 4, 1)
-	s := NewSealer(k)
+	s := NewSealer(k, testSign)
 	r := NewKeyring(clk.now)
-	r.Add(3, k)
+	r.Add(3, k, testPub)
 	hdr := []byte("hdr")
-	ctr, ct, _ := s.Seal(StreamVoice, hdr, []byte("secret voice"))
+	ctr, ct, ctSig, _ := s.Seal(StreamVoice, hdr, []byte("secret voice"))
 
 	open := func(sender uint8, st StreamType, epoch uint32, id uint8, ctr uint64, h, c []byte) error {
-		_, err := r.Open(sender, st, epoch, id, ctr, h, c)
+		_, err := r.Open(sender, st, epoch, id, ctr, h, c, ctSig)
 		return err
 	}
 	// each of these must fail, and none may burn the genuine counter
@@ -108,8 +108,8 @@ func TestSealAttacks(t *testing.T) {
 	other := k
 	other.Secret[0] ^= 1
 	r2 := NewKeyring(clk.now)
-	r2.Add(3, other)
-	if _, err := r2.Open(3, StreamVoice, 4, 1, ctr, hdr, ct); !errors.Is(err, ErrOpen) {
+	r2.Add(3, other, testPub)
+	if _, err := r2.Open(3, StreamVoice, 4, 1, ctr, hdr, ct, ctSig); !errors.Is(err, ErrOpen) {
 		t.Fatal("opened with the wrong key")
 	}
 	// genuine packet still opens, exactly once
@@ -123,25 +123,25 @@ func TestSealAttacks(t *testing.T) {
 
 func TestSealReplayWindow(t *testing.T) {
 	k := roomKey(t, 1, 0)
-	s := NewSealer(k)
+	s := NewSealer(k, testSign)
 	r := NewKeyring(newClock().now)
-	r.Add(1, k)
+	r.Add(1, k, testPub)
 	type pkt struct {
-		ctr uint64
-		ct  []byte
+		ctr    uint64
+		ct, sg []byte
 	}
 	var pk []pkt
 	for i := 0; i < replayWindowSize+10; i++ {
-		c, ct, _ := s.Seal(StreamVoice, nil, []byte{byte(i)})
-		pk = append(pk, pkt{c, ct})
+		c, ct, ctSig, _ := s.Seal(StreamVoice, nil, []byte{byte(i)})
+		pk = append(pk, pkt{c, ct, ctSig})
 	}
 	// newest first, then the rest in reverse (reordering within the window)
 	last := pk[len(pk)-1]
-	if _, err := r.Open(1, StreamVoice, 1, 0, last.ctr, nil, last.ct); err != nil {
+	if _, err := r.Open(1, StreamVoice, 1, 0, last.ctr, nil, last.ct, last.sg); err != nil {
 		t.Fatal(err)
 	}
 	for i := len(pk) - 2; i >= 0; i-- {
-		_, err := r.Open(1, StreamVoice, 1, 0, pk[i].ctr, nil, pk[i].ct)
+		_, err := r.Open(1, StreamVoice, 1, 0, pk[i].ctr, nil, pk[i].ct, pk[i].sg)
 		tooOld := last.ctr-pk[i].ctr >= replayWindowSize
 		if tooOld && err == nil {
 			t.Fatalf("counter %d (too old) accepted", pk[i].ctr)
@@ -151,30 +151,30 @@ func TestSealReplayWindow(t *testing.T) {
 		}
 	}
 	// streams have independent windows and counters
-	c, ct, _ := s.Seal(StreamMusic, nil, []byte("m"))
+	c, ct, ctSig, _ := s.Seal(StreamMusic, nil, []byte("m"))
 	if c != 1 {
 		t.Fatal("music counter is not independent")
 	}
-	if _, err := r.Open(1, StreamMusic, 1, 0, c, nil, ct); err != nil {
+	if _, err := r.Open(1, StreamMusic, 1, 0, c, nil, ct, ctSig); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestCounterExhaustion(t *testing.T) {
 	k := roomKey(t, 1, 0)
-	s := NewSealer(k)
-	if _, _, err := s.Seal(StreamVoice, nil, nil); err != nil {
+	s := NewSealer(k, testSign)
+	if _, _, _, err := s.Seal(StreamVoice, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	s.subs[StreamVoice].ctr = maxCounter - 1
-	if c, _, err := s.Seal(StreamVoice, nil, nil); err != nil || c != maxCounter {
+	if c, _, _, err := s.Seal(StreamVoice, nil, nil); err != nil || c != maxCounter {
 		t.Fatal(err, c)
 	}
-	if _, _, err := s.Seal(StreamVoice, nil, nil); !errors.Is(err, ErrRekey) {
+	if _, _, _, err := s.Seal(StreamVoice, nil, nil); !errors.Is(err, ErrRekey) {
 		t.Fatal("sealed past 2^48-1:", err)
 	}
 	// other streams are unaffected
-	if _, _, err := s.Seal(StreamMusic, nil, nil); err != nil {
+	if _, _, _, err := s.Seal(StreamMusic, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -182,22 +182,22 @@ func TestCounterExhaustion(t *testing.T) {
 func TestSealerRules(t *testing.T) {
 	room := roomKey(t, 1, 0)
 	share, _ := NewSenderKey(ClassShare, 1, 0)
-	if _, _, err := NewSealer(room).Seal(StreamShareVideo, nil, nil); !errors.Is(err, ErrStream) {
+	if _, _, _, err := NewSealer(room, testSign).Seal(StreamShareVideo, nil, nil); !errors.Is(err, ErrStream) {
 		t.Fatal("room key sealed a share stream")
 	}
-	if _, _, err := NewSealer(share).Seal(StreamVoice, nil, nil); !errors.Is(err, ErrStream) {
+	if _, _, _, err := NewSealer(share, testSign).Seal(StreamVoice, nil, nil); !errors.Is(err, ErrStream) {
 		t.Fatal("share key sealed a room stream")
 	}
-	if _, _, err := NewSealer(room).Seal(StreamVoice, make([]byte, MaxHeader+1), nil); !errors.Is(err, ErrTooLarge) {
+	if _, _, _, err := NewSealer(room, testSign).Seal(StreamVoice, make([]byte, MaxHeader+1), nil); !errors.Is(err, ErrTooLarge) {
 		t.Fatal("oversize header")
 	}
-	if _, _, err := NewSealer(room).Seal(StreamVoice, nil, make([]byte, MaxPlaintext+1)); !errors.Is(err, ErrTooLarge) {
+	if _, _, _, err := NewSealer(room, testSign).Seal(StreamVoice, nil, make([]byte, MaxPlaintext+1)); !errors.Is(err, ErrTooLarge) {
 		t.Fatal("oversize plaintext")
 	}
-	s := NewSealer(room)
+	s := NewSealer(room, testSign)
 	s.Seal(StreamVoice, nil, nil)
 	s.Wipe()
-	if _, _, err := s.Seal(StreamVoice, nil, nil); err == nil {
+	if _, _, _, err := s.Seal(StreamVoice, nil, nil); err == nil {
 		t.Fatal("wiped sealer still seals")
 	}
 	if _, err := NewSenderKey(Class(7), 1, 1); err == nil {
@@ -208,34 +208,34 @@ func TestSealerRules(t *testing.T) {
 func TestShareKeysAreSeparate(t *testing.T) {
 	clk := newClock()
 	share, _ := NewSenderKey(ClassShare, 2, 0)
-	s := NewSealer(share)
+	s := NewSealer(share, testSign)
 	r := NewKeyring(clk.now)
-	if err := r.Add(5, share); err != nil {
+	if err := r.Add(5, share, testPub); err != nil {
 		t.Fatal(err)
 	}
-	c, ct, err := s.Seal(StreamShareVideo, []byte("h"), []byte("frame"))
+	c, ct, ctSig, err := s.Seal(StreamShareVideo, []byte("h"), []byte("frame"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pt, err := r.Open(5, StreamShareVideo, 2, 0, c, []byte("h"), ct); err != nil || string(pt) != "frame" {
+	if pt, err := r.Open(5, StreamShareVideo, 2, 0, c, []byte("h"), ct, ctSig); err != nil || string(pt) != "frame" {
 		t.Fatal(err)
 	}
 	// a room key and a share key of the same sender coexist
 	room := roomKey(t, 2, 0)
-	if err := r.Add(5, room); err != nil {
+	if err := r.Add(5, room, testPub); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Open(5, StreamShareAudio, 2, 0, 1, nil, make([]byte, 20)); !errors.Is(err, ErrOpen) {
+	if _, err := r.Open(5, StreamShareAudio, 2, 0, 1, nil, make([]byte, 20), make([]byte, 64)); !errors.Is(err, ErrOpen) {
 		t.Fatal(err)
 	}
 	// a non-watcher (no share key) cannot open
 	empty := NewKeyring(clk.now)
-	if _, err := empty.Open(5, StreamShareVideo, 2, 0, c, []byte("h"), ct); !errors.Is(err, ErrNoKey) {
+	if _, err := empty.Open(5, StreamShareVideo, 2, 0, c, []byte("h"), ct, ctSig); !errors.Is(err, ErrNoKey) {
 		t.Fatal("opened without a share key")
 	}
 	// stop watching: the share keys go, the room key stays
 	r.RemoveShare(5)
-	if _, err := r.Open(5, StreamShareVideo, 2, 0, c+1, []byte("h"), ct); !errors.Is(err, ErrNoKey) {
+	if _, err := r.Open(5, StreamShareVideo, 2, 0, c+1, []byte("h"), ct, ctSig); !errors.Is(err, ErrNoKey) {
 		t.Fatal("share key survived RemoveShare")
 	}
 	if r.Len() != 1 {
@@ -247,13 +247,13 @@ func TestRemovedMemberAndGrace(t *testing.T) {
 	clk := newClock()
 	r := NewKeyring(clk.now)
 	k1 := roomKey(t, 1, 0)
-	s1 := NewSealer(k1)
-	r.Add(2, k1)
-	c1, ct1, _ := s1.Seal(StreamVoice, nil, []byte("one"))
+	s1 := NewSealer(k1, testSign)
+	r.Add(2, k1, testPub)
+	c1, ct1, ct1Sig, _ := s1.Seal(StreamVoice, nil, []byte("one"))
 
 	// removal wipes at once, no grace
 	r.RemoveSender(2)
-	if _, err := r.Open(2, StreamVoice, 1, 0, c1, nil, ct1); !errors.Is(err, ErrNoKey) {
+	if _, err := r.Open(2, StreamVoice, 1, 0, c1, nil, ct1, ct1Sig); !errors.Is(err, ErrNoKey) {
 		t.Fatal("removed member's key still opens:", err)
 	}
 	if r.Len() != 0 {
@@ -261,23 +261,23 @@ func TestRemovedMemberAndGrace(t *testing.T) {
 	}
 
 	// rekey: the old key survives exactly the grace period
-	r.Add(2, k1)
+	r.Add(2, k1, testPub)
 	k2, _ := k1.Next(2)
-	s2 := NewSealer(k2)
-	if err := r.Add(2, k2); err != nil {
+	s2 := NewSealer(k2, testSign)
+	if err := r.Add(2, k2, testPub); err != nil {
 		t.Fatal(err)
 	}
-	c2, ct2, _ := s2.Seal(StreamVoice, nil, []byte("two"))
+	c2, ct2, ct2Sig, _ := s2.Seal(StreamVoice, nil, []byte("two"))
 	clk.advance(KeyGrace - 1)
-	if _, err := r.Open(2, StreamVoice, 1, 0, c1, nil, ct1); err != nil {
+	if _, err := r.Open(2, StreamVoice, 1, 0, c1, nil, ct1, ct1Sig); err != nil {
 		t.Fatal("old key refused inside the grace period:", err)
 	}
-	if _, err := r.Open(2, StreamVoice, 2, 1, c2, nil, ct2); err != nil {
+	if _, err := r.Open(2, StreamVoice, 2, 1, c2, nil, ct2, ct2Sig); err != nil {
 		t.Fatal(err)
 	}
 	clk.advance(1)
-	c1b, ct1b, _ := s1.Seal(StreamVoice, nil, []byte("late"))
-	if _, err := r.Open(2, StreamVoice, 1, 0, c1b, nil, ct1b); !errors.Is(err, ErrNoKey) {
+	c1b, ct1b, ct1bSig, _ := s1.Seal(StreamVoice, nil, []byte("late"))
+	if _, err := r.Open(2, StreamVoice, 1, 0, c1b, nil, ct1b, ct1bSig); !errors.Is(err, ErrNoKey) {
 		t.Fatal("old-epoch key still opens after the grace period:", err)
 	}
 	if r.Len() != 1 {
@@ -285,8 +285,8 @@ func TestRemovedMemberAndGrace(t *testing.T) {
 	}
 	// the current key never expires
 	clk.advance(24 * 3600 * 1e9)
-	c2b, ct2b, _ := s2.Seal(StreamVoice, nil, []byte("later"))
-	if _, err := r.Open(2, StreamVoice, 2, 1, c2b, nil, ct2b); err != nil {
+	c2b, ct2b, ct2bSig, _ := s2.Seal(StreamVoice, nil, []byte("later"))
+	if _, err := r.Open(2, StreamVoice, 2, 1, c2b, nil, ct2b, ct2bSig); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -295,42 +295,42 @@ func TestKeyringAddRules(t *testing.T) {
 	clk := newClock()
 	r := NewKeyring(clk.now)
 	k5 := roomKey(t, 5, 3)
-	if err := r.Add(1, k5); err != nil {
+	if err := r.Add(1, k5, testPub); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Add(1, k5); err != nil {
+	if err := r.Add(1, k5, testPub); err != nil {
 		t.Fatal("exact repeat refused:", err)
 	}
 	conflict := k5
 	conflict.Secret[5] ^= 1
-	if err := r.Add(1, conflict); !errors.Is(err, ErrKeyConflict) {
+	if err := r.Add(1, conflict, testPub); !errors.Is(err, ErrKeyConflict) {
 		t.Fatal("conflicting key accepted:", err)
 	}
-	if err := r.Add(1, roomKey(t, 4, 9)); !errors.Is(err, ErrStaleKey) {
+	if err := r.Add(1, roomKey(t, 4, 9), testPub); !errors.Is(err, ErrStaleKey) {
 		t.Fatal("older epoch accepted:", err)
 	}
-	if err := r.Add(1, roomKey(t, 5, 2)); !errors.Is(err, ErrStaleKey) {
+	if err := r.Add(1, roomKey(t, 5, 2), testPub); !errors.Is(err, ErrStaleKey) {
 		t.Fatal("older key ID accepted:", err)
 	}
-	if err := r.Add(1, SenderKey{Class: ClassRoom, Epoch: 9}); err == nil {
+	if err := r.Add(1, SenderKey{Class: ClassRoom, Epoch: 9}, testPub); err == nil {
 		t.Fatal("zero key accepted")
 	}
-	if err := r.Add(1, SenderKey{Class: 0, Epoch: 9, Secret: [32]byte{1}}); err == nil {
+	if err := r.Add(1, SenderKey{Class: 0, Epoch: 9, Secret: [32]byte{1}}, testPub); err == nil {
 		t.Fatal("bad class accepted")
 	}
 	// key IDs wrap: 255 -> 0 in the same epoch is newer
 	r2 := NewKeyring(clk.now)
-	if err := r2.Add(1, roomKey(t, 1, 255)); err != nil {
+	if err := r2.Add(1, roomKey(t, 1, 255), testPub); err != nil {
 		t.Fatal(err)
 	}
-	if err := r2.Add(1, roomKey(t, 1, 0)); err != nil {
+	if err := r2.Add(1, roomKey(t, 1, 0), testPub); err != nil {
 		t.Fatal("wrapped key ID refused:", err)
 	}
-	if err := r2.Add(1, roomKey(t, 1, 255)); !errors.Is(err, ErrStaleKey) && !errors.Is(err, ErrKeyConflict) {
+	if err := r2.Add(1, roomKey(t, 1, 255), testPub); !errors.Is(err, ErrStaleKey) && !errors.Is(err, ErrKeyConflict) {
 		t.Fatal("pre-wrap key accepted after the wrap:", err)
 	}
 	// senders are independent
-	if err := r.Add(2, roomKey(t, 1, 0)); err != nil {
+	if err := r.Add(2, roomKey(t, 1, 0), testPub); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -340,10 +340,10 @@ func TestKeyringBounds(t *testing.T) {
 	r := NewKeyring(clk.now)
 	// many rekeys in one instant: at most maxKeysPerStream entries per stream
 	k := roomKey(t, 1, 0)
-	r.Add(1, k)
+	r.Add(1, k, testPub)
 	for i := 0; i < 20; i++ {
 		k, _ = k.Next(uint32(2 + i))
-		if err := r.Add(1, k); err != nil {
+		if err := r.Add(1, k, testPub); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -351,9 +351,9 @@ func TestKeyringBounds(t *testing.T) {
 		t.Fatal("per-stream bound exceeded:", r.Len())
 	}
 	// the current key is always kept
-	s := NewSealer(k)
-	c, ct, _ := s.Seal(StreamVoice, nil, []byte("x"))
-	if _, err := r.Open(1, StreamVoice, k.Epoch, k.KeyID, c, nil, ct); err != nil {
+	s := NewSealer(k, testSign)
+	c, ct, ctSig, _ := s.Seal(StreamVoice, nil, []byte("x"))
+	if _, err := r.Open(1, StreamVoice, k.Epoch, k.KeyID, c, nil, ct, ctSig); err != nil {
 		t.Fatal(err)
 	}
 	// global bound: 256 senders x 3 epochs would be 768 keys
@@ -361,7 +361,7 @@ func TestKeyringBounds(t *testing.T) {
 	full := false
 	for epoch := uint32(1); epoch <= 3; epoch++ {
 		for sender := 0; sender < 256; sender++ {
-			if err := g.Add(uint8(sender), roomKey(t, epoch, 0)); errors.Is(err, ErrKeyringFull) {
+			if err := g.Add(uint8(sender), roomKey(t, epoch, 0), testPub); errors.Is(err, ErrKeyringFull) {
 				full = true
 			} else if err != nil {
 				t.Fatal(err)
@@ -446,5 +446,131 @@ func TestSubkeyMatchesRFC5869(t *testing.T) {
 			t.Fatal("subkey did not change with an input")
 		}
 		seen[string(d)] = true
+	}
+}
+
+// A member who holds Ann's sender key can seal packets, but not sign them as
+// Ann: the packet is refused, and it does not move the replay window, so Ann's
+// real packet with the same counter still opens.
+func TestForgedSignatureRefused(t *testing.T) {
+	ann := newTestDevice(t, 1)
+	mallory := newTestDevice(t, 2)
+	k := roomKey(t, 4, 1)
+	annS := NewSealer(k, ann.sign)
+	forger := NewSealer(k, mallory.sign) // holds Ann's sender key, signs as itself
+	r := NewKeyring(newClock().now)
+	if err := r.Add(3, k, ann.pub().Ed25519); err != nil {
+		t.Fatal(err)
+	}
+	hdr := []byte("hdr")
+	for _, st := range []StreamType{StreamVoice, StreamMusic, StreamTrackData, StreamState} {
+		forged, err := forger.SealPacket(st, hdr, []byte("fake"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		genuine, err := annS.SealPacket(st, hdr, []byte("real")) // same counter (1) as the forgery
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.OpenPacket(3, st, 4, hdr, forged); !errors.Is(err, ErrOpen) {
+			t.Fatalf("stream %d: packet signed by another device opened: %v", st, err)
+		}
+		if pt, err := r.OpenPacket(3, st, 4, hdr, genuine); err != nil || string(pt) != "real" {
+			t.Fatalf("stream %d: genuine packet refused after the forgery: %v", st, err)
+		}
+		if _, err := r.OpenPacket(3, st, 4, hdr, genuine); !errors.Is(err, ErrOpen) {
+			t.Fatalf("stream %d: replay accepted", st)
+		}
+	}
+	// A forgery with a far higher counter must not move the window either: the
+	// genuine low counters still open afterwards.
+	for i := 0; i < 5; i++ {
+		forger.Seal(StreamVoice, hdr, nil)
+	}
+	far, _ := forger.SealPacket(StreamVoice, hdr, []byte("far"))
+	if _, err := r.OpenPacket(3, StreamVoice, 4, hdr, far); !errors.Is(err, ErrOpen) {
+		t.Fatal("forged packet with a high counter opened")
+	}
+	if _, err := annS.SealPacket(StreamVoice, hdr, nil); err != nil {
+		t.Fatal(err)
+	}
+	next, _ := annS.SealPacket(StreamVoice, hdr, []byte("n"))
+	if _, err := r.OpenPacket(3, StreamVoice, 4, hdr, next); err != nil {
+		t.Fatal("window moved by a forged packet:", err)
+	}
+	// the signing key must be a real key
+	if err := r.Add(4, roomKey(t, 1, 0), nil); !errors.Is(err, ErrBadSigner) {
+		t.Fatal("empty signer key accepted:", err)
+	}
+	if _, err := NewSealer(k, nil).SealPacket(StreamVoice, hdr, nil); !errors.Is(err, ErrBadSigner) {
+		t.Fatal("sealer without a signing key sealed:", err)
+	}
+	// the same sender key from another device is a conflict, not a second signer
+	if err := r.Add(3, k, mallory.pub().Ed25519); !errors.Is(err, ErrKeyConflict) {
+		t.Fatal("same key under another signer accepted:", err)
+	}
+}
+
+// Every byte of the header, the sealed part and the signature is covered.
+func TestSignedPacketTamper(t *testing.T) {
+	k := roomKey(t, 4, 1)
+	s := NewSealer(k, testSign)
+	hdr := []byte("routing header")
+	pkt, err := s.SealPacket(StreamVoice, hdr, []byte("voice bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := func() *Keyring {
+		r := NewKeyring(newClock().now)
+		r.Add(3, k, testPub)
+		return r
+	}
+	for i := range pkt {
+		bad := bytes.Clone(pkt)
+		bad[i] ^= 0x80
+		_, err := fresh().OpenPacket(3, StreamVoice, 4, hdr, bad)
+		// a changed key ID byte is an unknown key; everything else fails to open
+		if err == nil || (!errors.Is(err, ErrOpen) && !(i == 0 && errors.Is(err, ErrNoKey))) {
+			t.Fatalf("byte %d of the packet: %v", i, err)
+		}
+	}
+	for i := range hdr {
+		bad := bytes.Clone(hdr)
+		bad[i] ^= 1
+		if _, err := fresh().OpenPacket(3, StreamVoice, 4, bad, pkt); !errors.Is(err, ErrOpen) {
+			t.Fatalf("byte %d of the header: %v", i, err)
+		}
+	}
+	// cut-off and unsigned packets
+	for _, n := range []int{0, SealedOverhead, SignedOverhead - 1, len(pkt) - 1} {
+		if _, err := fresh().OpenPacket(3, StreamVoice, 4, hdr, pkt[:n]); !errors.Is(err, ErrOpen) {
+			t.Fatalf("packet cut to %d bytes: %v", n, err)
+		}
+	}
+	// the unsigned form (what v2 builds before this change sent) is refused
+	if _, err := fresh().OpenPacket(3, StreamVoice, 4, hdr, pkt[:len(pkt)-SignatureLen]); !errors.Is(err, ErrOpen) {
+		t.Fatal("unsigned packet opened")
+	}
+	// the signature is bound to the stream type: the same bytes as another stream
+	if _, err := fresh().OpenPacket(3, StreamMusic, 4, hdr, pkt); !errors.Is(err, ErrOpen) {
+		t.Fatal("packet opened as another stream type")
+	}
+	// the correct packet opens
+	if pt, err := fresh().OpenPacket(3, StreamVoice, 4, hdr, pkt); err != nil || string(pt) != "voice bytes" {
+		t.Fatal(err)
+	}
+}
+
+func TestSplitSigned(t *testing.T) {
+	b := make([]byte, SignedOverhead+5)
+	sealed, sig, err := SplitSigned(b)
+	if err != nil || len(sealed) != SealedOverhead+5 || len(sig) != SignatureLen {
+		t.Fatal(err, len(sealed), len(sig))
+	}
+	if _, _, err := SplitSigned(b[:SignedOverhead-1]); err == nil {
+		t.Fatal("short packet split")
+	}
+	if _, _, err := SplitSigned(make([]byte, 1+sealedCounterLen+MaxPlaintext+gcmTagLen+SignatureLen+1)); err == nil {
+		t.Fatal("oversize packet split")
 	}
 }

@@ -211,7 +211,7 @@ func TestSenderKeyBoundToChannelPeer(t *testing.T) {
 	ring := NewKeyring(newClock().now)
 	plain, _ := r.Open(sealed)
 	if sk, err := DecodeSenderKey(plain, 9); err == nil {
-		ring.Add(9, sk)
+		ring.Add(9, sk, testPub)
 	}
 	if ring.Len() != 0 {
 		t.Fatal("key stored under the wrong sender")

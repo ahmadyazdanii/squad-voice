@@ -2,8 +2,10 @@ package vstream
 
 // Transport limits shared by the packetizer and the assembler.
 const (
-	// MaxChunk is the largest number of payload bytes in one packet.
-	MaxChunk = 1100
+	// MaxChunk is the largest number of payload bytes in one packet. It equals
+	// proto.MaxVideoChunk (the sealed, signed fragment must fit one datagram;
+	// vstream does not import proto, a test in internal/client checks it).
+	MaxChunk = 1064
 	// MaxFrags is the largest number of fragments in one frame.
 	MaxFrags = 1024
 	// MaxFrameBytes is the largest encoded frame that can be packetized.

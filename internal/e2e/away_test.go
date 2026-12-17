@@ -22,15 +22,15 @@ func TestKeyringAddSwitch(t *testing.T) {
 	now := time.Unix(1000, 0)
 	kr := NewKeyring(func() time.Time { return now })
 	host, _ := NewSenderKey(ClassRoom, 7, 0)
-	if err := kr.AddSwitch(3, host); err != nil {
+	if err := kr.AddSwitch(3, host, testPub); err != nil {
 		t.Fatal(err)
 	}
 	away, _ := NewSenderKey(ClassRoom, AwayEpoch(1), 0)
-	if err := kr.AddSwitch(3, away); err != nil {
+	if err := kr.AddSwitch(3, away, testPub); err != nil {
 		t.Fatal(err)
 	}
 	// the host key stays readable for the grace period
-	s := NewSealer(host)
+	s := NewSealer(host, testSign)
 	pkt, err := s.SealPacket(StreamVoice, []byte("h"), []byte("x"))
 	if err != nil {
 		t.Fatal(err)
@@ -40,27 +40,27 @@ func TestKeyringAddSwitch(t *testing.T) {
 	}
 	// back to the host space: the away key is replaced the same way
 	host2, _ := NewSenderKey(ClassRoom, 9, 0)
-	if err := kr.AddSwitch(3, host2); err != nil {
+	if err := kr.AddSwitch(3, host2, testPub); err != nil {
 		t.Fatal(err)
 	}
 	// within the away space the order is enforced
 	away2, _ := NewSenderKey(ClassRoom, AwayEpoch(3), 0)
-	if err := kr.AddSwitch(3, away2); err != nil {
+	if err := kr.AddSwitch(3, away2, testPub); err != nil {
 		t.Fatal(err)
 	}
 	away1b, _ := NewSenderKey(ClassRoom, AwayEpoch(2), 0)
-	if err := kr.AddSwitch(3, away1b); !errors.Is(err, ErrStaleKey) {
+	if err := kr.AddSwitch(3, away1b, testPub); !errors.Is(err, ErrStaleKey) {
 		t.Fatalf("an older away key was accepted: %v", err)
 	}
 	// plain Add never crosses
 	host3, _ := NewSenderKey(ClassRoom, 11, 0)
-	if err := kr.Add(3, host3); !errors.Is(err, ErrStaleKey) {
+	if err := kr.Add(3, host3, testPub); !errors.Is(err, ErrStaleKey) {
 		t.Fatalf("Add crossed the spaces: %v", err)
 	}
 	// the same name with another secret is a conflict, never a replacement
 	dup := away2
 	dup.Secret[0] ^= 1
-	if err := kr.AddSwitch(3, dup); !errors.Is(err, ErrKeyConflict) {
+	if err := kr.AddSwitch(3, dup, testPub); !errors.Is(err, ErrKeyConflict) {
 		t.Fatalf("conflicting key: %v", err)
 	}
 	now = now.Add(KeyGrace + time.Second)

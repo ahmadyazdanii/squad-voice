@@ -38,7 +38,11 @@ const (
 
 // Video and feedback limits.
 const (
-	MaxVideoChunk = 1100 // payload bytes of one fragment
+	// MaxVideoChunk is the most H.264 bytes of one fragment: the largest
+	// server-to-client fragment (VideoWireS2CHeaderLen, SealedOverhead with the
+	// signature, VideoInnerLen and the chunk) must fit MaxPlaintext. A test
+	// checks that vstream.MaxChunk equals it.
+	MaxVideoChunk = 1064
 	MaxVideoFrags = 1024 // fragments of one frame
 	MaxNacks      = 64   // sequence numbers in one feedback message
 
