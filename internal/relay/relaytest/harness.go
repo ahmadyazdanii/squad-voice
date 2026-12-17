@@ -42,13 +42,16 @@ type Options struct {
 	Listen string
 }
 
-// Timings are the short timers harness relays use.
+// Timings are the short timers harness relays use. UnconfirmedTTL is the
+// product default, not a short one: a client has to send its first packet
+// within it after the handshake, and on a loaded test machine (a CI runner) a
+// client can be paused for much longer than a second between the two.
 func Timings(window time.Duration) server.Timings {
 	if window <= 0 {
 		window = 1500 * time.Millisecond
 	}
 	return server.Timings{
-		UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: 1500 * time.Millisecond,
+		UnconfirmedTTL: 5 * time.Second, SilenceTimeout: 1500 * time.Millisecond,
 		WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,
 		StatusInterval: 100 * time.Millisecond, Tick: 20 * time.Millisecond,
 		LinkStatsInterval: 100 * time.Millisecond, ReconnectWindow: window,
