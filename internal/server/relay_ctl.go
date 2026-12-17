@@ -378,6 +378,14 @@ func (s *Server) relayPushDoc(oc *ownerCtl, m relaywire.PushDoc) byte {
 		x = nil
 	}
 	if x == nil {
+		// A new transfer of a kind replaces an unfinished one of the same kind: the
+		// owner sends one document of a kind at a time, so what is left of an earlier
+		// one (a crash, a lost chunk) must not keep a slot.
+		for other := range oc.xfers {
+			if other.kind == m.Kind {
+				delete(oc.xfers, other)
+			}
+		}
 		if len(oc.xfers) >= maxRelayXfers {
 			oc.mu.Unlock()
 			return relaywire.AckFull

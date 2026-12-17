@@ -1025,3 +1025,26 @@ func TestRegistryMinPassEndsEveryLowerPass(t *testing.T) {
 	}
 	g.refused(old)
 }
+
+// Chunks of documents that are never finished must not keep the transfer slots
+// of the relay: the next document of a kind replaces what is left of an earlier
+// one, so the owner can always push.
+func TestUnfinishedTransfersDoNotBlockLaterOnes(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, relaytest.Options{})
+	for i := 0; i < 6; i++ {
+		kind := byte(relaywire.DocRegistry)
+		if i%2 == 1 {
+			kind = relaywire.DocRules
+		}
+		// the first of three chunks, and nothing after it
+		err := g.oc.SendPayload(relaywire.AppendPushDoc(nil, relaywire.PushDoc{
+			Seq: uint16(50000 + i), Kind: kind, Xfer: byte(200 + i), Index: 0, Count: 3, Chunk: []byte{1, 2, 3}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	g.pushRegistry(1)
+	g.pushRules(1, 0, 0, 0, false)
+}

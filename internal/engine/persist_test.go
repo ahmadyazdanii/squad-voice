@@ -1,7 +1,12 @@
 package engine
 
 import (
+	"os"
+	"strconv"
+	"strings"
+
 	"path/filepath"
+	"squadvoice/internal/proto"
 	"testing"
 	"time"
 )
@@ -123,5 +128,35 @@ func TestStaleReconcileAfterLeaveCreatesNothing(t *testing.T) {
 	g.e.rmu.Unlock()
 	if n != 0 {
 		t.Fatalf("%d remotes created by a stale notification", n)
+	}
+}
+
+// The last Init timestamp of the device is kept in its data directory (a small
+// file of its own, never config.json) and is read again by the next run, so a
+// clock that went back cannot lock the device out of the rooms it joined.
+func TestInitStampIsKeptInTheDataDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dev")
+	n := newNodeAt(t, "Hosty", dir, true, nil, false)
+	if err := n.e.Host(); err != nil {
+		t.Fatal(err)
+	}
+	n.waitPhase(PhaseConnected)
+	b, err := os.ReadFile(filepath.Join(dir, "init-stamp"))
+	if err != nil {
+		t.Fatalf("no stamp file: %v", err)
+	}
+	v, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || v < uint64(time.Now().Add(-time.Minute).UnixMilli()) {
+		t.Fatalf("stamp file %q", b)
+	}
+	if cfg, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil && strings.Contains(string(cfg), "stamp") {
+		t.Fatal("the stamp is in config.json")
+	}
+	n.e.Close()
+	n.cfg.Close()
+	// the next run starts from the stored value even when its clock is a day back
+	st := proto.NewStamper(proto.FileStamps{Path: filepath.Join(dir, "init-stamp")}, func() time.Time { return time.Now().Add(-24 * time.Hour) })
+	if got := st.Next(); got <= v {
+		t.Fatalf("a restarted device stamps %d, not above %d", got, v)
 	}
 }

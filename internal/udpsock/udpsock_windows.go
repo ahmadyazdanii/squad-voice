@@ -3,6 +3,7 @@
 package udpsock
 
 import (
+	"errors"
 	"net"
 
 	"golang.org/x/sys/windows"
@@ -27,4 +28,8 @@ func disableConnReset(c *net.UDPConn) error {
 		return err
 	}
 	return ioErr
+}
+
+func remoteCaused(err error) bool {
+	return errors.Is(err, windows.WSAECONNRESET) || errors.Is(err, windows.WSAECONNREFUSED) || errors.Is(err, windows.WSAEMSGSIZE)
 }

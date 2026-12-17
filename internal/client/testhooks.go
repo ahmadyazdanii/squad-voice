@@ -1,6 +1,9 @@
 package client
 
 import (
+	"net"
+	"net/netip"
+
 	"squadvoice/internal/e2e"
 	"squadvoice/internal/proto"
 )
@@ -31,4 +34,16 @@ func OpenVoiceWith(kr *e2e.Keyring, pl []byte) (uid uint8, opus []byte, err erro
 	}
 	opus, err = kr.OpenPacket(uid, e2e.StreamVoice, v.Epoch, aadVoice(v.Epoch, v.Seq, v.Flags), v.Sealed)
 	return uid, opus, err
+}
+
+// TestLocalAddr returns the loopback address of the session's first UDP
+// socket (the port a stranger would have to find to send to it), or the zero
+// value when it has no link.
+func (s *Session) TestLocalAddr() netip.AddrPort {
+	l := s.link.Load()
+	if l == nil || len(l.socks) == 0 {
+		return netip.AddrPort{}
+	}
+	a := l.socks[0].conn.LocalAddr().(*net.UDPAddr).AddrPort()
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), a.Port())
 }

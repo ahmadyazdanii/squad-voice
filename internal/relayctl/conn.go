@@ -3,6 +3,7 @@ package relayctl
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
@@ -13,24 +14,36 @@ import (
 	"squadvoice/internal/e2e"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/relaywire"
+	"squadvoice/internal/udpsock"
 )
 
-var lastTS atomic.Uint64
+// cookies are what relays gave this process for mac2 of an Init (docs/02 2.5.3).
+var cookies proto.CookieJar
 
-// nextTimestamp returns an Init timestamp that is greater than every one this
-// process used before (a relay refuses an Init that is not newer than the
-// last from the same key).
-func nextTimestamp() uint64 {
-	for {
-		now := uint64(time.Now().UnixMilli())
-		old := lastTS.Load()
-		if now <= old {
-			now = old + 1
-		}
-		if lastTS.CompareAndSwap(old, now) {
-			return now
+func localPort(c *net.UDPConn) uint16 {
+	if a, ok := c.LocalAddr().(*net.UDPAddr); ok {
+		return uint16(a.Port)
+	}
+	return 0
+}
+
+func isCandidate(cands []netip.AddrPort, a netip.AddrPort) bool {
+	for _, c := range cands {
+		if c == a {
+			return true
 		}
 	}
+	return false
+}
+
+// sendInit sends the Init to a relay candidate, with the cookie that candidate
+// gave this socket, if it is still valid.
+func sendInit(sock *net.UDPConn, in *proto.Initiator, to netip.AddrPort) {
+	d := in.Datagram()
+	if ck, ok := cookies.Get(to, localPort(sock), time.Now()); ok {
+		d = in.DatagramWithCookie(ck)
+	}
+	_, _ = sock.WriteToUDPAddrPort(d, to)
 }
 
 // Errors of Dial and Claim.
@@ -49,6 +62,11 @@ type DialConfig struct {
 	HandshakeTimeout time.Duration
 	// PingEvery keeps the session alive (default 1 s).
 	PingEvery time.Duration
+	// Stamper hands out the Init timestamps (a relay refuses an Init that is not
+	// newer than the last from the same key). The app gives the one its sessions
+	// use, so that the numbers go up across them and across restarts; nil uses a
+	// Stamper of this process.
+	Stamper *proto.Stamper
 }
 
 // Conn is one transport session to a relay with a Controller on it. It does
@@ -61,6 +79,7 @@ type Conn struct {
 	ctl  *Controller
 
 	remote atomic.Pointer[netip.AddrPort]
+	token  atomic.Uint64 // the newest roaming token a Pong carried; Pings echo it
 	done   chan struct{}
 	once   sync.Once
 	err    error
@@ -84,7 +103,11 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 	if cfg.PingEvery <= 0 {
 		cfg.PingEvery = time.Second
 	}
-	p.TimestampMs = nextTimestamp()
+	if cfg.Stamper != nil {
+		p.TimestampMs = cfg.Stamper.Next()
+	} else {
+		p.TimestampMs = proto.DefaultStamper.Next()
+	}
 	in, err := proto.NewInitiator(cfg.Key, cfg.Relay.Key, psk, p)
 	if err != nil {
 		return nil, err
@@ -94,7 +117,7 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 		return nil, err
 	}
 	deadline := time.Now().Add(cfg.HandshakeTimeout)
-	buf := make([]byte, 2048)
+	buf := make([]byte, udpsock.ReadBufSize)
 	var ps *proto.Session
 	var uid uint8
 	var from netip.AddrPort
@@ -110,13 +133,24 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 		default:
 		}
 		for _, c := range cfg.Relay.Candidates {
-			_, _ = sock.WriteToUDPAddrPort(in.Datagram(), c)
+			sendInit(sock, in, c)
 		}
 		_ = sock.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
 		for {
 			n, a, err := sock.ReadFromUDPAddrPort(buf)
 			if err != nil {
 				break
+			}
+			if n > 0 && buf[0] == proto.TypeCookieReply {
+				// The relay is busy and wants proof that we can receive where we send
+				// from: only its answer to our own Init, from a candidate we sent to.
+				// One resend per new cookie, so replies cannot make us loop.
+				a = netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
+				if ck, ok := in.AcceptCookieReply(buf[:n]); ok && isCandidate(cfg.Relay.Candidates, a) &&
+					cookies.Put(a, localPort(sock), ck, time.Now()) {
+					sendInit(sock, in, a)
+				}
+				continue
 			}
 			if in.IsUpdateRequired(buf[:n]) {
 				sock.Close()
@@ -289,7 +323,9 @@ func (c *Conn) SendPayload(pl []byte) error {
 }
 
 func (c *Conn) sendPing() {
-	_ = c.SendPayload(proto.AppendPing(nil, proto.Ping{TimestampMs: uint64(time.Now().UnixMilli())}))
+	p := proto.Ping{TimestampMs: uint64(time.Now().UnixMilli())}
+	binary.BigEndian.PutUint64(p.Echo[:], c.token.Load())
+	_ = c.SendPayload(proto.AppendPing(nil, p))
 }
 
 func (c *Conn) pingLoop() {
@@ -306,13 +342,18 @@ func (c *Conn) pingLoop() {
 }
 
 func (c *Conn) readLoop() {
-	buf := make([]byte, 2048)
+	buf := make([]byte, udpsock.ReadBufSize) // an oversized datagram is an ordinary drop
+	var re udpsock.ReadErrors
 	for {
 		n, _, err := c.sock.ReadFromUDPAddrPort(buf)
 		if err != nil {
-			c.end(nil)
-			return
+			if re.Handle(err) {
+				c.end(nil)
+				return
+			}
+			continue
 		}
+		re.OK()
 		pl, _, err := c.ps.Open(nil, buf[:n])
 		if err != nil || len(pl) == 0 {
 			continue
@@ -331,6 +372,12 @@ func (c *Conn) readLoop() {
 			c.end(ErrEnded)
 			return
 		case proto.MsgPong:
+			// A new roaming token: show the relay that we receive here, at once.
+			if _, tok, err := proto.ParsePong(pl); err == nil {
+				if old := c.token.Swap(binary.BigEndian.Uint64(tok[:])); old != binary.BigEndian.Uint64(tok[:]) {
+					c.sendPing()
+				}
+			}
 		default:
 			c.mu.Lock()
 			f := c.other
@@ -372,4 +419,11 @@ func (c *Conn) Close() {
 func (c *Conn) Abandon() {
 	c.end(nil)
 	c.wg.Wait()
+}
+
+// TestLocalAddr is the loopback address of the session's socket: what a test
+// needs to play a stranger who found the port.
+func (c *Conn) TestLocalAddr() netip.AddrPort {
+	a := c.sock.LocalAddr().(*net.UDPAddr).AddrPort()
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), a.Port())
 }

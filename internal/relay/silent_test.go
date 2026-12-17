@@ -29,6 +29,26 @@ func newProbe(t *testing.T, to netip.AddrPort) *probe {
 	return &probe{t: t, conn: c, to: to}
 }
 
+// onlyCookies asserts that everything that comes back within d is a cookie reply
+// (the answer to a busy relay, smaller than the Init it answers), and returns how many.
+func (p *probe) onlyCookies(d time.Duration, what string) int {
+	p.t.Helper()
+	buf := make([]byte, 2000)
+	n := 0
+	for end := time.Now().Add(d); time.Now().Before(end); {
+		p.conn.SetReadDeadline(end)
+		m, _, err := p.conn.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			break
+		}
+		if m != proto.CookieReplyLen || buf[0] != proto.TypeCookieReply {
+			p.t.Fatalf("%s: the relay answered with %d bytes: % x", what, m, buf[:min(m, 16)])
+		}
+		n++
+	}
+	return n
+}
+
 func (p *probe) send(b []byte) { p.conn.WriteToUDPAddrPort(b, p.to) }
 
 // silent asserts that nothing at all comes back within d.
@@ -45,8 +65,8 @@ func (p *probe) silent(d time.Duration, what string) {
 func mac1(key [32]byte, d []byte) {
 	k := proto.MAC1Key(key)
 	m := hmac.New(sha256.New, k[:])
-	m.Write(d[:proto.InitLen-16])
-	copy(d[proto.InitLen-16:], m.Sum(nil)[:16])
+	m.Write(d[:proto.InitNoiseEnd])
+	copy(d[proto.InitNoiseEnd:proto.InitBodyLen], m.Sum(nil)[:16])
 }
 
 func TestRelayIsSilentToEveryoneWithoutACredential(t *testing.T) {
@@ -162,7 +182,11 @@ func TestHandshakeFloodStaysWithinLimits(t *testing.T) {
 	if sent < 200 {
 		t.Fatalf("only %d sent", sent)
 	}
-	p.silent(500*time.Millisecond, "the flood")
+	// The relay may say that it is busy (a cookie reply, never more than one small
+	// datagram per Init it received), and nothing else.
+	if n := p.onlyCookies(500*time.Millisecond, "the flood"); n > sent {
+		t.Fatalf("%d replies to %d Inits", n, sent)
+	}
 	// the per-IP limit refills (5/s) and the owner can still connect
 	time.Sleep(1500 * time.Millisecond)
 	c := g.r.DialOwner(g.owner)

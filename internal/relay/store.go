@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"time"
 
-	"squadvoice/internal/atomicfile"
 	"squadvoice/internal/e2e"
 	"squadvoice/internal/invite"
 	"squadvoice/internal/proto"
@@ -52,13 +51,50 @@ var ErrNotInitialized = errors.New("relay: not initialised (run `squadvoice-rela
 var ErrCorrupt = errors.New("relay: saved state is damaged")
 
 // Store is the state directory. It implements server.RelayStore.
-type Store struct{ dir string }
+type Store struct {
+	dir string
+	sys System
+	// ro is a store opened to look only: it creates nothing, changes no mode and
+	// writes no file (the status and address commands).
+	ro bool
+}
 
 // OpenDir prepares dir (created with mode 0700; an existing one must not be
-// accessible to others) and returns the store. It reads nothing.
-func OpenDir(dir string) (*Store, error) {
+// accessible to others) and returns the store, for a command that writes. It
+// reads nothing. A user who is neither root nor the owner of an existing
+// directory is refused (ErrNotDirOwner); what root writes is handed to the
+// directory's owner.
+func OpenDir(dir string) (*Store, error) { return OpenDirWith(dir, DefaultSystem) }
+
+// DefaultSystem is what OpenDir and the commands use. Tests of the rules for
+// root and for the wrong user replace it (and restore it).
+var DefaultSystem System = realSystem{}
+
+// OpenDirReadOnly opens an existing directory to read it. It never creates or
+// changes anything: no directory, no file, no mode.
+func OpenDirReadOnly(dir string) (*Store, error) {
 	if dir == "" {
 		return nil, errors.New("relay: no data directory")
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("relay: %s is not a directory", dir)
+	}
+	return &Store{dir: dir, sys: DefaultSystem, ro: true}, nil
+}
+
+// OpenDirWith is OpenDir with the system calls given (tests).
+func OpenDirWith(dir string, sys System) (*Store, error) {
+	if dir == "" {
+		return nil, errors.New("relay: no data directory")
+	}
+	if _, err := os.Stat(dir); err == nil {
+		if err := checkWriter(sys, dir); err != nil {
+			return nil, err
+		}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -66,7 +102,7 @@ func OpenDir(dir string) (*Store, error) {
 	if err := tighten(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir}, nil
+	return &Store{dir: dir, sys: sys}, nil
 }
 
 // tighten makes sure path is not accessible to group and others (Unix only).
@@ -97,13 +133,77 @@ func (s *Store) write(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(s.path(name), append(b, '\n'), 0o600)
+	return s.writeFile(name, append(b, '\n'), true)
+}
+
+// writeFile replaces name with data so that a crash never leaves a torn file:
+// a temporary file in the directory, handed to the directory's owner when root
+// writes it (a file of root in a directory of the service user would not be
+// readable by the relay), synced, renamed, and then the directory synced
+// (durable) so that the rename itself survives a power loss. The status file,
+// which is written every few seconds and is worth nothing after a crash, skips
+// the last step.
+func (s *Store) writeFile(name string, data []byte, durable bool) error {
+	if s.ro {
+		return errors.New("relay: the data directory was opened read-only")
+	}
+	f, err := os.CreateTemp(s.dir, name+".tmp*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			f.Close()
+			os.Remove(tmp)
+		}
+	}()
+	if err := s.handOver(tmp); err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.path(name)); err != nil {
+		return err
+	}
+	ok = true
+	if durable {
+		return s.sys.SyncDir(s.dir)
+	}
+	return nil
+}
+
+// handOver gives a file that root wrote to the owner and group of the data
+// directory. Files of any other user already belong to the right one.
+func (s *Store) handOver(path string) error {
+	if s.sys.Euid() != 0 {
+		return nil
+	}
+	uid, gid, ok := s.sys.DirOwner(s.dir)
+	if !ok || (uid == 0 && gid == 0) {
+		return nil
+	}
+	return s.sys.Chown(path, uid, gid)
 }
 
 func (s *Store) remove(name string) error {
+	if s.ro {
+		return errors.New("relay: the data directory was opened read-only")
+	}
 	err := os.Remove(s.path(name))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	if err == nil {
+		return s.sys.SyncDir(s.dir) // the removal must survive a power loss too
 	}
 	return nil
 }
@@ -120,8 +220,10 @@ func (s *Store) readFile(name string) (b []byte, ok bool, err error) {
 		return nil, false, err
 	}
 	defer f.Close()
-	if err := tighten(p, 0o600); err != nil {
-		return nil, false, err
+	if !s.ro {
+		if err := tighten(p, 0o600); err != nil {
+			return nil, false, err
+		}
 	}
 	b, err = io.ReadAll(io.LimitReader(f, maxFileSize+1))
 	if err != nil {
@@ -325,10 +427,10 @@ func NewClaim(now time.Time, reset bool) (code string, rec *server.ClaimRecord, 
 // -------------------------------------------------------------- documents
 
 // SaveRegistry implements server.RelayStore.
-func (s *Store) SaveRegistry(b []byte) error { return atomicfile.Write(s.path(RegistryFile), b, 0o600) }
+func (s *Store) SaveRegistry(b []byte) error { return s.writeFile(RegistryFile, b, true) }
 
 // SaveRules implements server.RelayStore.
-func (s *Store) SaveRules(b []byte) error { return atomicfile.Write(s.path(RulesFile), b, 0o600) }
+func (s *Store) SaveRules(b []byte) error { return s.writeFile(RulesFile, b, true) }
 
 func (s *Store) loadDoc(name string, max int) ([]byte, error) {
 	b, ok, err := s.readFile(name)
@@ -455,6 +557,14 @@ func (s *Store) ClearOwnerState() error {
 
 // ------------------------------------------------------------------- load
 
+// StaleReset reports whether a claim record that carries the reset flag is older
+// than the owner's claim: the reset it records was applied before this owner
+// claimed (a reset that is still to be applied is made after the owner's claim).
+// Both times are kept to the second.
+func StaleReset(c *server.ClaimRecord, o *server.OwnerRecord) bool {
+	return c.Created.Before(o.Claimed.Truncate(time.Second))
+}
+
 // State is everything a relay loads at start.
 type State struct {
 	Key      proto.Keypair
@@ -470,8 +580,15 @@ type State struct {
 
 // Load reads and checks the whole directory. Any damaged or inconsistent file
 // is an error wrapping ErrCorrupt; nothing is ever repaired or reset here,
-// except the completion of a reset-owner that was interrupted.
-func (s *Store) Load() (*State, error) {
+// except the completion of a reset-owner that was interrupted and the removal
+// of a claim record that is out of date.
+func (s *Store) Load() (*State, error) { return s.load(!s.ro) }
+
+// LoadReadOnly is Load that changes nothing on disk (the status command): it
+// shows the state as Load would leave it.
+func (s *Store) LoadReadOnly() (*State, error) { return s.load(false) }
+
+func (s *Store) load(repair bool) (*State, error) {
 	k, err := s.LoadKey()
 	if err != nil {
 		return nil, err
@@ -488,28 +605,54 @@ func (s *Store) Load() (*State, error) {
 	if st.Owner, err = s.LoadOwner(); err != nil {
 		return nil, err
 	}
+	skipOwnerState := false
 	if st.Claim != nil && st.Claim.Reset && st.Owner != nil {
-		// reset-owner was interrupted after it wrote the new claim: finish it.
-		if err := s.ClearOwnerState(); err != nil {
-			return nil, err
+		if StaleReset(st.Claim, st.Owner) {
+			// The owner claimed after this reset was made: the record is what is left of
+			// a reset that has long been applied, and must not wipe the owner who
+			// claimed since.
+			st.Claim = nil
+			if repair {
+				_ = s.SaveClaim(nil)
+			}
+		} else {
+			// reset-owner was interrupted after it wrote the new claim: finish it.
+			if repair {
+				if err := s.ClearOwnerState(); err != nil {
+					return nil, err
+				}
+			}
+			st.Owner = nil
+			skipOwnerState = !repair // what a read-only look sees is the state after the reset
 		}
-		st.Owner = nil
 	}
 	if st.Owner != nil {
 		st.Claim = nil // a claim file left behind by an interrupted claim
-		_ = s.SaveClaim(nil)
+		if repair {
+			_ = s.SaveClaim(nil)
+		}
 	}
-	if st.Registry, err = s.loadDoc(RegistryFile, e2e.MaxSignedRegistry); err != nil {
-		return nil, err
+	if st.Claim != nil && st.Claim.Reset && st.Owner == nil && repair {
+		// The reset is done: the flag has nothing left to say, and would only wait
+		// for the next owner's claim to be mistaken for an interrupted reset.
+		st.Claim.Reset = false
+		if err := s.SaveClaim(st.Claim); err != nil {
+			return nil, err
+		}
 	}
-	if st.Rules, err = s.loadDoc(RulesFile, e2e.SignedRulesLen); err != nil {
-		return nil, err
-	}
-	if st.Invites, err = s.LoadInvites(); err != nil {
-		return nil, err
-	}
-	if st.Passes, err = s.LoadPasses(); err != nil {
-		return nil, err
+	if !skipOwnerState {
+		if st.Registry, err = s.loadDoc(RegistryFile, e2e.MaxSignedRegistry); err != nil {
+			return nil, err
+		}
+		if st.Rules, err = s.loadDoc(RulesFile, e2e.SignedRulesLen); err != nil {
+			return nil, err
+		}
+		if st.Invites, err = s.LoadInvites(); err != nil {
+			return nil, err
+		}
+		if st.Passes, err = s.LoadPasses(); err != nil {
+			return nil, err
+		}
 	}
 	if st.Owner == nil && (st.Registry != nil || st.Rules != nil || len(st.Invites) > 0 || len(st.Passes.Active) > 0) {
 		return nil, fmt.Errorf("%w: owner state without an owner (run `reset-owner` to start over)", ErrCorrupt)

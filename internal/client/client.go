@@ -168,6 +168,11 @@ type Config struct {
 	Timings Timings
 	// Bind4 is the local address of the IPv4 socket (default 0.0.0.0:0).
 	Bind4 string
+	// Stamper hands out the timestamps of Init messages: greater than every one
+	// the device used before, also after a restart and when the clock went back
+	// (docs/02 2.7). The app gives all of a device's sessions one Stamper that keeps
+	// its value in a file; nil uses one that lives in this process.
+	Stamper *proto.Stamper
 	// OnVoice is called on the receive goroutine for each relayed voice
 	// frame. opus is only valid during the call and must be copied if kept.
 	// The callback must not block.
@@ -322,8 +327,8 @@ type Session struct {
 	uid         uint8
 	rosterRev   uint32
 	haveRoster  bool
-	admittedOne bool // reconnect in member mode from now on
-	lastTS      uint64
+	admittedOne bool            // reconnect in member mode from now on
+	cookies     proto.CookieJar // what hosts gave this session for mac2 (docs/02 2.5.3)
 
 	// restartUntil is when the wait for a restarting host ends (unix nanos; 0 none).
 	restartUntil atomic.Int64

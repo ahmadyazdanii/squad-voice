@@ -2,13 +2,13 @@ package server
 
 import (
 	"encoding/binary"
-	"errors"
 	"net"
 	"net/netip"
 	"time"
 
 	"squadvoice/internal/proto"
 	"squadvoice/internal/relaywire"
+	"squadvoice/internal/udpsock"
 )
 
 // reader owns one socket's receive loop and the scratch buffers used to
@@ -21,22 +21,17 @@ type reader struct {
 }
 
 func (r *reader) loop() {
-	buf := make([]byte, 1500)
-	fails := 0
+	buf := make([]byte, udpsock.ReadBufSize) // an oversized datagram is an ordinary drop, never a read error
+	var re udpsock.ReadErrors
 	for {
 		n, from, err := r.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
-			if r.s.stopped.Load() || errors.Is(err, net.ErrClosed) {
+			if r.s.stopped.Load() || re.Handle(err) {
 				return
-			}
-			// Transient (ICMP-induced reset, oversize datagram): keep reading,
-			// but do not spin if the error persists.
-			if fails++; fails > 8 {
-				time.Sleep(5 * time.Millisecond)
 			}
 			continue
 		}
-		fails = 0
+		re.OK()
 		r.s.meter.Received(from.Addr(), n)
 		r.handle(buf[:n], from)
 	}
@@ -66,11 +61,13 @@ func (r *reader) handle(d []byte, from netip.AddrPort) {
 
 func (r *reader) init(d []byte, from netip.AddrPort) {
 	s := r.s
+	now := time.Now()
 	if !proto.CheckInitMAC1(&s.mac1, d) {
 		// An app of another protocol version that knows this host's key (its mac1
 		// is valid) is told to update, with one datagram far smaller than its
-		// Init. Anything else gets no answer at all.
-		if proto.CheckOtherVersionInit(&s.mac1, d) && s.lim.allow(from.Addr(), time.Now()) {
+		// Init. It has no cookie to show, so it is charged to the bucket of Inits
+		// that did not prove their address. Anything else gets no answer at all.
+		if proto.CheckOtherVersionInit(&s.mac1, d) && s.lim.unprovenAllow(now) {
 			var b [proto.UpdateRequiredLen]byte
 			if out := proto.AppendUpdateRequired(b[:0], d); len(out) == proto.UpdateRequiredLen {
 				if _, err := r.conn.WriteToUDPAddrPort(out, from); err == nil {
@@ -80,7 +77,24 @@ func (r *reader) init(d []byte, from netip.AddrPort) {
 		}
 		return
 	}
-	if !s.lim.allow(from.Addr(), time.Now()) {
+	// The sender knows the host's key. Whether it can also receive at the address
+	// it sends from is what mac2 shows. Everything below costs a few hashes at
+	// most, no curve work, and keeps no state per source address.
+	if s.cookies.CheckInitMAC2(from, d, now) {
+		if !s.lim.allow(from.Addr(), now) {
+			return
+		}
+	} else if !s.lim.unprovenAllow(now) {
+		// Too many Inits from senders that did not prove their address: say so
+		// with one small datagram (it carries the cookie to answer with), unless
+		// the host has sent enough of these already.
+		if s.lim.replyAllow(now) {
+			var b [proto.CookieReplyLen]byte
+			out := proto.AppendCookieReply(b[:0], proto.InitMAC1(d), s.cookies.Cookie(from, now))
+			if _, err := r.conn.WriteToUDPAddrPort(out, from); err == nil {
+				s.meter.Sent(from.Addr(), len(out))
+			}
+		}
 		return
 	}
 	var job initJob
@@ -110,7 +124,8 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	sc.lastRecv.Store(now)
 	if newest {
 		if ep := sc.loc.Load(); ep.addr != from || ep.conn != r.conn {
-			sc.loc.Store(&endpoint{addr: from, conn: r.conn})
+			sc.roamed(&endpoint{addr: from, conn: r.conn})
+			r.roamNotice(sc, now)
 			s.qosNotify(sc)
 		}
 	}
@@ -118,6 +133,7 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 		if !s.confirm(sc) {
 			return
 		}
+		sc.confirmedAt(from)
 	}
 	if len(pl) == 0 {
 		return
@@ -135,7 +151,7 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	case proto.MsgVoiceC2S:
 		r.voice(sc, pl, now)
 	case proto.MsgPing:
-		r.ping(sc, pl)
+		r.ping(sc, pl, from)
 	case proto.MsgShareState:
 		r.shareState(sc, pl, now)
 	case proto.MsgWatch:
@@ -207,11 +223,12 @@ func (r *reader) voice(sc *sess, pl []byte, now int64) {
 	}
 }
 
-func (r *reader) ping(sc *sess, pl []byte) {
+func (r *reader) ping(sc *sess, pl []byte, from netip.AddrPort) {
 	p, err := proto.ParsePing(pl)
 	if err != nil {
 		return
 	}
+	sc.echoed(from, p.Echo)
 	muted := p.State&proto.PingMuted != 0
 	deaf := p.State&proto.PingDeafened != 0
 	changed := sc.muted.Swap(muted) != muted
@@ -226,7 +243,7 @@ func (r *reader) ping(sc *sess, pl []byte) {
 	if changed && sc.state.Load() == stAdmitted {
 		r.s.kickMaintenance()
 	}
-	r.out = proto.AppendPong(r.out[:0], p.TimestampMs)
+	r.out = proto.AppendPong(r.out[:0], p.TimestampMs, sc.token())
 	ep := sc.loc.Load()
 	if dg, err := sc.ps.AppendData(r.dg[:0], r.out); err == nil {
 		if _, err := ep.conn.WriteToUDPAddrPort(dg, ep.addr); err == nil {

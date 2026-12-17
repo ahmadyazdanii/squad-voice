@@ -56,7 +56,7 @@ type sess struct {
 	uid  uint8
 	key  [32]byte
 	ps   *proto.Session
-	init [proto.InitLen]byte
+	init initKey // the Init without its mac2: a retransmit with a cookie is the same Init
 	resp []byte
 
 	mode     uint8
@@ -102,6 +102,7 @@ type sess struct {
 	mnl      voiceLimiter // MusicNack messages from a listener
 	mrl      voiceLimiter // music frames repaired for a listener
 	nackl    voiceLimiter // video retransmissions served to this viewer
+	rml      voiceLimiter // roaming notices (roam.go)
 
 	// Screen sharing; sh and shStopped are guarded by Server.sh.mu.
 	sh        *stream
@@ -114,6 +115,12 @@ type sess struct {
 	musicStopped bool
 	musicListen  atomic.Bool
 	metaKey      atomic.Uint32
+
+	// Roaming (roam.go): tok is the token a Pong carries, guarded by rm; proven
+	// says the current address echoed it (or the session was confirmed there).
+	rm     sync.Mutex
+	tok    [proto.TokenLen]byte
+	proven atomic.Bool
 
 	waitSince  int64 // guarded by Server.mu
 	lastStatus int64 // maintenance goroutine only
@@ -149,15 +156,16 @@ type Server struct {
 	rel      *relayState // non-nil in relay mode
 	egress   *egressCap  // optional total bandwidth cap (relay mode)
 
-	conns  []*net.UDPConn
-	addr4  netip.AddrPort
-	stun   *nat.STUN
-	lim    *handshakeLimiter
-	hsQ    chan initJob
-	room   atomic.Pointer[[]*sess]
-	wake   chan struct{}
-	change chan struct{}
-	qosQ   chan *sess
+	conns   []*net.UDPConn
+	addr4   netip.AddrPort
+	stun    *nat.STUN
+	lim     *handshakeLimiter
+	cookies proto.CookieSecrets
+	hsQ     chan initJob
+	room    atomic.Pointer[[]*sess]
+	wake    chan struct{}
+	change  chan struct{}
+	qosQ    chan *sess
 
 	done      chan struct{}
 	wg        sync.WaitGroup
@@ -169,7 +177,7 @@ type Server struct {
 	mu          sync.RWMutex
 	sessions    map[uint32]*sess
 	byKey       map[[32]byte]*sess // confirmed session per key
-	byInit      map[[proto.InitLen]byte]*sess
+	byInit      map[initKey]*sess
 	pending     map[[32]byte]*pendingEntry
 	nextPendID  uint32
 	admittedRun map[[32]byte]struct{}
@@ -257,7 +265,7 @@ func Start(cfg Config) (*Server, error) {
 		done:        make(chan struct{}),
 		sessions:    map[uint32]*sess{},
 		byKey:       map[[32]byte]*sess{},
-		byInit:      map[[proto.InitLen]byte]*sess{},
+		byInit:      map[initKey]*sess{},
 		pending:     map[[32]byte]*pendingEntry{},
 		admittedRun: map[[32]byte]struct{}{},
 		banned:      map[[32]byte]struct{}{},
@@ -505,6 +513,9 @@ func (s *Server) sendPayloadKind(sc *sess, payload []byte, kind trafficKind) {
 	if ep == nil {
 		return
 	}
+	if len(payload) > 0 && bulkType(payload[0]) && !sc.proven.Load() {
+		return // the address has not shown that it receives (roam.go)
+	}
 	if t := s.cfg.Tap; t != nil {
 		t(false, sc.uid, payload)
 	}
@@ -579,4 +590,13 @@ func randUint32() uint32 {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	return binary.BigEndian.Uint32(b[:])
+}
+
+// initKey identifies an Init for retransmits: its bytes before mac2. A sender
+// that resends its Init with a cookie changes only mac2.
+type initKey [proto.InitBodyLen]byte
+
+func initKeyOf(d *[proto.InitLen]byte) (k initKey) {
+	copy(k[:], d[:proto.InitBodyLen])
+	return k
 }

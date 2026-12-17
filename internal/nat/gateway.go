@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/netip"
 	"time"
+
+	"squadvoice/internal/udpsock"
 )
 
 // PCPPort is the UDP port PCP (RFC 6887) and NAT-PMP (RFC 6886) gateways
@@ -52,7 +54,7 @@ func exchange(ctx context.Context, g Gateway, tm Timing, req []byte, accept func
 	}
 	defer conn.Close()
 	ep := g.endpoint()
-	buf := make([]byte, 1500)
+	buf := make([]byte, udpsock.ReadBufSize) // a datagram of any size is read whole and dropped by the checks below
 	wait := tm.UDPFirst
 	for try := 0; try < tm.UDPTries; try++ {
 		if _, err := conn.WriteToUDPAddrPort(req, ep); err != nil {

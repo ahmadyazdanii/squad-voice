@@ -48,13 +48,19 @@ func (s *Server) isHostKey(key [32]byte) bool {
 
 // processInit runs on the handshake goroutine. Every failure is silent.
 func (s *Server) processInit(job *initJob) {
-	// Byte-identical retransmit: replay the cached Response without any
-	// curve work.
+	// Byte-identical retransmit (mac2 aside): replay the cached Response
+	// without any curve work.
 	s.mu.RLock()
-	old := s.byInit[job.d]
+	ik := initKeyOf(&job.d)
+	old := s.byInit[ik]
 	s.mu.RUnlock()
 	if old != nil {
-		s.writeTo(job, old.resp)
+		// Only while the session is unconfirmed: the sender has the Response by the
+		// time it sends Data, and an Init seen on the wire (by anyone) must not get
+		// the Response of a live session sent again to whoever replays it.
+		if !old.confirmed.Load() {
+			s.writeTo(job, old.resp)
+		}
 		return
 	}
 
@@ -126,6 +132,14 @@ func (s *Server) processInit(job *initJob) {
 	case !approved && s.pending[key] == nil && len(s.pending) >= MaxWaiting:
 		reject = proto.StatusFull
 	}
+	// A person who is turned away (the room is locked, or full) holds a slot until its
+	// Init expires. One invite is one place, so it gets one such slot at a time: the
+	// holder of an invite cannot fill the table of unconfirmed sessions with fresh
+	// keys that are all going to be rejected.
+	if reject != 0 && pl.Mode == proto.ModeInvite && s.rejectedByInviteLocked(pl.InviteID, key) {
+		s.mu.Unlock()
+		return
+	}
 	if reject == 0 && !approved && !claiming {
 		if _, err := s.invites.Reserve(pl.InviteID, key); err != nil {
 			s.mu.Unlock()
@@ -138,7 +152,11 @@ func (s *Server) processInit(job *initJob) {
 			s.invites.Release(pl.InviteID, key)
 		}
 	}
-	if s.unconfirmedLocked(key) >= MaxUnconfirmed {
+	// The limit protects the table from people nobody approved. An approved key (the
+	// host's, a remembered member, someone allowed once) is bounded by its own
+	// single unconfirmed session, so strangers who fill the table cannot keep it
+	// out.
+	if !approved && s.unconfirmedLocked(key) >= MaxUnconfirmed {
 		release()
 		s.mu.Unlock()
 		return
@@ -170,12 +188,13 @@ func (s *Server) processInit(job *initJob) {
 	}
 	now := time.Now().UnixNano()
 	sc := &sess{
-		id: sid, uid: uid, key: key, ps: ps, init: job.d, resp: resp,
+		id: sid, uid: uid, key: key, ps: ps, init: ik, resp: resp,
 		mode: pl.Mode, inviteID: pl.InviteID, reserved: reservedNow, approved: approved,
 		reject: reject, created: now, claimTag: claimTag,
 	}
 	sc.lastRecv.Store(now)
 	sc.loc.Store(&endpoint{addr: job.from, conn: job.conn})
+	sc.tok = newToken()
 
 	s.mu.Lock()
 	if _, banned := s.banned[key]; banned {
@@ -184,7 +203,7 @@ func (s *Server) processInit(job *initJob) {
 		return
 	}
 	s.sessions[sid] = sc
-	s.byInit[job.d] = sc
+	s.byInit[ik] = sc
 	for _, o := range s.sessions {
 		if o != sc && o.key == key && !o.confirmed.Load() {
 			s.removeLocked(o) // at most one unconfirmed session per key
@@ -213,16 +232,28 @@ func (s *Server) inRunLocked(key [32]byte) bool {
 	return s.rel != nil && s.rel.inRegistryLocked(key)
 }
 
-// unconfirmedLocked counts unconfirmed sessions of other keys: a key's own
-// older unconfirmed session is replaced by a newer Init, so it takes no slot.
+// unconfirmedLocked counts the unconfirmed sessions of people who are not
+// approved, other than key's own: a key's own older unconfirmed session is
+// replaced by a newer Init, so it takes no slot.
 func (s *Server) unconfirmedLocked(key [32]byte) int {
 	n := 0
 	for _, sc := range s.sessions {
-		if !sc.confirmed.Load() && sc.key != key {
+		if !sc.confirmed.Load() && !sc.approved && sc.key != key {
 			n++
 		}
 	}
 	return n
+}
+
+// rejectedByInviteLocked reports whether another key already holds an unconfirmed
+// session of this invite that is going to be rejected.
+func (s *Server) rejectedByInviteLocked(id [8]byte, key [32]byte) bool {
+	for _, sc := range s.sessions {
+		if !sc.confirmed.Load() && sc.reject != 0 && sc.mode == proto.ModeInvite && sc.inviteID == id && sc.key != key {
+			return true
+		}
+	}
+	return false
 }
 
 // allocUIDLocked picks a user ID: the same one a reconnecting key already
