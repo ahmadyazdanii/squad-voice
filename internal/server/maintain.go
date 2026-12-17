@@ -117,7 +117,7 @@ func (s *Server) expire(now time.Time) {
 			if nowNs-sc.created > int64(s.tm.UnconfirmedTTL) {
 				s.removeLocked(sc)
 			}
-		case nowNs-sc.lastRecv.Load() > int64(s.tm.SilenceTimeout):
+		case nowNs-sc.lastRecv.Load() > int64(s.tm.SilenceTimeout) && !sc.busy.Load():
 			if sc.state.Load() == stAdmitted && !s.isHostKey(sc.key) {
 				s.departed[sc.key] = now
 			}

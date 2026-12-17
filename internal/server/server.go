@@ -78,6 +78,7 @@ type sess struct {
 	state     atomic.Uint32
 	confirmed atomic.Bool
 	lastRecv  atomic.Int64
+	busy      atomic.Bool // the reader is working for this session (a claim saving to disk): not silent
 	muted     atomic.Bool
 	deaf      atomic.Bool
 	srvMuted  atomic.Bool
