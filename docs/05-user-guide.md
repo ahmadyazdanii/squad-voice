@@ -2,23 +2,24 @@
 
 ## 5.1 Requirements
 
-- Windows.
+- Windows 10 or 11, 64-bit.
+- The private relay needs a Linux x86_64 server (12.2).
 - Allow the Windows Firewall prompt when SquadVoice first listens on the network.
 
 ## 5.2 Hosting
 
 1. Start SquadVoice and click **Host a room**. The first time, SquadVoice asks where the room should live: on this PC, or on a private relay (see 5.2.1). Your choice is remembered; later **Host a room** starts it at once, and **Change** next to the button lets you choose again.
-2. Click the crown button at the top right of the room to open the **host panel**, and create an invite there. Choose:
-   - expiry: 15 min, 1 h (default), or 24 h
+2. Click the crown button at the top right of the room to open the **host panel**, and click **Create invite** there. Choose:
+   - expiry: 15 minutes, 1 hour (default), or 24 hours
    - uses: 1 (default) to 15
-3. Click **Copy** and send the invite privately to one friend. The invite text is not displayed in the window, because it contains your IP address.
+3. Click **Create & copy**. The invite is copied to the clipboard (the message "Invite copied to clipboard" appears), and you send it privately to one friend. The invite text is not displayed in the window, because it contains your IP address.
 4. When a friend joins, compare the **safety code** with them over another channel (a call or a message). The code is made from both devices' keys, so nobody on the way (not even your own program's relay part) can change it. If the codes differ, click **Deny**.
 5. A card with the person's name and safety code appears at the top of the room list. Choose **Allow**, **Allow once**, or **Deny**. The crown button shows an amber number while people wait.
    - **Allow once** lasts **until the person leaves**: a short network drop or an update restart of either side does not end it, but after the person chooses **Leave**, closes the app, or stays away for more than 2 minutes, they need a new invite and your approval again. (Before version 2 it lasted until you restarted the server.)
    - **Allow** saves the device on your PC, so it can join later without an invite or approval.
 6. Connectivity (a room on this PC): the first time, SquadVoice asks whether it may ask your router to open the UDP port (default **7788**) for you (see 5.2.2). If you say no, or the router refuses, forward UDP 7788 to your PC on your router yourself. A room on a relay needs no port at home.
 
-Everything people say, share or play, and everyone's names, are encrypted end to end between the people in the room: your own program relays the packets but cannot read them. You can read a screen share only if you watch it. (You still see who talks when, and every guest sees your IP address.) Invites are kept only in memory. Restarting SquadVoice revokes all invites. You can also revoke invites individually in the list of active invites in the host panel.
+Everything people say, share or play, and everyone's names, are encrypted end to end between the people in the room: your own program relays the packets but cannot read them. You can read a screen share only if you watch it. (You still see who talks when, and every guest sees your IP address.) Invites are kept only in memory. Restarting SquadVoice revokes all invites, except an in-app update restart (**Update now**), which keeps them (see 5.14). You can also revoke invites individually in the list of active invites in the host panel.
 
 The **host panel** is a full page of the room window, with a back arrow (or **Esc**) to return to the room. The voice buttons stay at the bottom. It has four cards: **Invite friends**, **Room** (the lock), **Remembered devices** and, last, **Network** (a room on this PC) or **Relay** (a room on a relay). Its **Room settings** row opens **Settings → Hosting**, where the room rules are. Each remembered device has the switch **Can join without me** (see 5.2.6).
 
@@ -59,7 +60,13 @@ The **Network** card of the host panel tells what happened: the router opened th
 
 A relay is a small server program (`squadvoice-relay`, see [12-relay.md](12-relay.md)) that you or a friend run on a VPS. You claim it once, then host on it.
 
-1. Set up the relay (12.2, or by hand: 12.3 or 12.4). It prints its **address** (starts with `SQR1-`) and a **claim code**.
+1. Set up the relay (12.2, or by hand: 12.3 or 12.4). On a Linux x86_64 server, the quickest way is this one command, run as root:
+
+   ```sh
+   curl -fsSL https://github.com/ahmadyazdanii/squad-voice/releases/latest/download/install-relay.sh | sudo bash
+   ```
+
+   It prints its **address** (starts with `SQR1-`) and a **claim code**.
 2. In SquadVoice, open **Where should the room live?** and click **Add a relay** (or **Settings → Hosting → Add a relay**).
 3. Paste the **Relay address** and the **Claim code** (the **Paste** buttons read your clipboard), and give it a **Name** if you like. Both fields show dots, because the address holds the relay's IP address. Click **Claim**. It can take up to 20 seconds.
 
@@ -71,7 +78,7 @@ If it does not work, the page shows the reason in the words of SquadVoice. The r
 
 The claim code is used once. It leaves the field when you click **Claim** and is never saved, logged or shown again; the address is never put in a message either. After the claim the relay is in your list. Click **Host here** to start the room on it. Invites then carry the relay's address, and nobody's home port is opened.
 
-**Settings → Hosting** lists your relays. **Rename** changes the name. **Remove** asks first and only removes the relay from this app: it does not erase anything on the server (run `squadvoice-relay reset-owner` there for that). A relay you host on now cannot be removed.
+**Settings → Hosting** lists your relays. **Rename** changes the name. **Remove** asks first and only removes the relay from this app: it does not erase anything on the server (run `squadvoice-relay reset-owner` there for that; with the installer, `sudo bash install-relay.sh --reset-owner`, or the menu's **New claim code / new owner**). A relay you host on now cannot be removed.
 
 ![Settings, Hosting](images/settings-hosting.png)
 
@@ -108,10 +115,13 @@ Messages you may see:
 | Message | Meaning |
 |---------|---------|
 | Waiting | You are in the waiting room. |
-| Denied | The host denied you. SquadVoice does not reconnect automatically. |
-| Full | The server has no free slot. |
-| Locked | The host locked the room. |
-| Host unreachable, or invite expired, used, or revoked | No response from the host within 5 s. |
+| The host denied your request to join. | The host denied you. SquadVoice does not reconnect automatically. |
+| The room is full. | The room has no free slot. |
+| The host has locked the room. | The host locked the room. |
+| Could not reach the host. The host may be offline, or the invite expired, was used up, or was revoked. | No response from the host within 5 s. |
+| That invite is not valid. | The invite is wrong, or it was revoked. |
+| You were removed from the room by the host. | The host removed you from the room. |
+| The host closed the room. | The host closed the room. |
 | "This room uses a different version of SquadVoice than yours. Update SquadVoice to join (the host may need to update too)." | You and the host run different protocol versions (everyone must run version 2 or later; older versions cannot join). Update, or ask the host to. |
 | "That invite is from an older version of SquadVoice. Ask the host to update the app and send you a new invite." | The invite starts with `SQ1-`. Invites of version 2 start with `SQ2-` and are longer. |
 
@@ -164,7 +174,7 @@ Click a row to open its page. Each page is a list of settings:
   - Input device and microphone volume.
   - **Noise removal**: **Off**, **Standard** (for steady noise such as a fan), or **AI** (default; also removes keyboard and other sudden noise). AI runs locally on your PC and adds 10 ms of delay; Standard adds 5 ms. See [03-audio-pipeline.md](03-audio-pipeline.md#331-noise-suppression-modes).
   - **Automatic gain** on or off.
-  - **Sending**: **Voice activation** or **Push to talk** (with the push-to-talk key). Voice quality is Low (20 kbps), Medium (28 kbps, default) or High (40 kbps). It controls what you send, applies immediately, and works with v1.0.0 clients. The host additionally sends everyone's voice to everyone else.
+  - **Sending**: **Voice activation** or **Push to talk** (with the push-to-talk key). Voice quality is Low (20 kbps), Medium (28 kbps, default) or High (40 kbps) (codec rate). It controls what you send and applies immediately. The host additionally sends everyone's voice to everyone else.
 - **Speakers**: output device and the **Everyone** volume.
 - **Screen share**: quality **Auto**, **Low**, **Medium** or **High**; **Show cursor**; **Hide SquadVoice from the share**; and **Share sound** (see section 5.11).
 - **Music player**: **Lower music while people talk** (on by default), and the music quality: **Low** (96 kbit/s), **Normal** (128) or **High** (320). See section 5.12.
@@ -193,8 +203,8 @@ The mic test lets you hear your own microphone through your output device so you
 |---------|-------|--------|
 | Friends cannot connect | UDP port 7788 is not reachable | Look at the **Network** card of the host panel: it says whether the router opened the port. If you answered **Not now**, or the router refused, forward UDP 7788 on the router to the host PC (or allow the port in **Settings → Hosting**). Allow SquadVoice through Windows Firewall. |
 | Port forwarding impossible | Behind CGNAT (common with some mobile and ISP connections); the **Network** card says so | Host on a private relay (5.2.3), use IPv6 if available, or use a VPN such as Tailscale, ZeroTier, or Radmin VPN. The VPN address is included in the invite automatically. |
-| "The relay did not answer" when adding a relay | Wrong address or claim code, a used or expired code (10 minutes), or the relay is not running or not reachable | Check the address and the code, and that the UDP port of the relay is open. `squadvoice-relay reset-owner` makes a new code (12.5). |
-| "Host unreachable" or invite rejected | No response within 5 s; invite expired, used up, or revoked | Ask the host for a new invite. Check the connectivity items above. |
+| "The relay did not answer" when adding a relay | Wrong address or claim code, a used or expired code (10 minutes), or the relay is not running or not reachable | Check the address and the code, and that the UDP port of the relay is open. `squadvoice-relay reset-owner` makes a new code (12.6, or 12.10). |
+| "Could not reach the host" or invite rejected | No response within 5 s; invite expired, used up, or revoked | Ask the host for a new invite. Check the connectivity items above. |
 | Safety codes differ | Interception or a stolen invite | Deny. Ask the host for a new invite over a private channel. |
 | Hotkeys do not work in the game | Game runs as administrator | Run SquadVoice as administrator. |
 | Microphone silent | Wrong input device, or device lost | Select the input device in **Settings → Microphone**. After device loss SquadVoice reopens the device every 500 ms. |
@@ -202,7 +212,7 @@ The mic test lets you hear your own microphone through your output device so you
 | Kicked friend cannot rejoin | Kick blocks the device until the host restarts the server | Restart the server, then send a new invite and approve. |
 | Connection drops and returns | Network instability | SquadVoice reconnects automatically after 5 s of silence. Retries start at 0.5 s and are capped at 5 s. |
 | Voice has gaps | Packet loss | Opus FEC and concealment fill short gaps. Sustained loss remains audible. |
-| The share icon is dimmed | The host runs a version older than 1.2, or the host does not allow you to share | Ask the host to update SquadVoice, or ask whether you may share. Click the icon to see the reason |
+| The share icon is dimmed | The host does not allow you to share, or two people already share | Click the icon to see the reason, or ask the host. |
 | "Two people are already sharing" | Two people share at once, the maximum | Wait until one of them stops |
 | Shared picture is black in a game | The game runs in exclusive full-screen | Run the game in borderless windowed mode |
 | Screen sharing does not work on Windows N | The Media Feature Pack is missing | Install the Media Feature Pack for Windows N |
@@ -239,14 +249,14 @@ For the security design, see [07-security.md](07-security.md).
 - Keep **Automatic sensitivity** on (voice activation).
 - Choose **Low** or **Medium** voice quality.
 - Use **push-to-talk**.
-- The host uses the most data (active speakers x other users), so let the person with the best connection host.
+- The host uses the most data (active speakers x other users), so let the person with the best connection host. A room on a private relay moves the host's upload off the PC: the relay forwards the packets instead.
 - Watch the **Data usage** page (**Settings → Data usage**) to see your rates.
 
 ## 5.10 Packet loss and ping
 
 - The number beside a person is that person's own connection to the host.
 - Your own row shows upload and download loss separately, under your name.
-- The host's ping is about 0, because the server runs on the host's PC.
+- In a room on this PC, the host's ping is about 0, because the server runs on the host's PC. In a room on a relay, everyone, the owner included, connects to the relay, so the ping is to the relay.
 
 To reduce loss:
 
@@ -260,7 +270,6 @@ Screen sharing sends one window or one monitor to the room as video. It is a sec
 
 Requirements:
 
-- The host runs SquadVoice 1.2 or newer. With an older host, the share icon is dimmed.
 - Windows. On Windows N editions, install the Media Feature Pack first.
 
 ### Start a share
@@ -341,7 +350,7 @@ These settings appear under **Settings → Hosting → Room rules**, while you h
 
 ## 5.12 Music player
 
-Play the sound of one app (Spotify, a browser tab with YouTube or SoundCloud, a desktop player) to everyone in the room, like putting music on in the room. The room shows it as a member named **Music player**. It needs Windows 10 version 2004 or newer on the PC that plays, and a host with SquadVoice 1.3 or newer. Anyone can listen.
+Play the sound of one app (Spotify, a browser tab with YouTube or SoundCloud, a desktop player) to everyone in the room, like putting music on in the room. The room shows it as a member named **Music player**. It needs Windows 10 version 2004 or newer on the PC that plays. Anyone can listen.
 
 ### Play music
 
@@ -415,7 +424,7 @@ When an update is ready:
 What happens to your call:
 
 - **You are a guest and press Update now.** The app restarts, shows "Updating… rejoining", and puts you back in the room by itself. The host does not have to approve you again, also if you were only allowed once. Your mute and deafen are kept (if the saved state cannot be read, you come back muted). Your screen share and music come back on the same window or display and app if they are still there; otherwise a notice says they stopped, and you start them again. Windows you were watching reopen if the sharer is still sharing.
-- **You are the host and press Update now.** The room stays: the others see "Host is updating — reconnecting…" for a few seconds, then come back without new invites and without asking you again. Invites, the lock, host mutes, the sharing and music rules and the people allowed once who are still in the room are kept. Everybody gets new encryption keys after the restart; you do not notice it. Your mute and deafen are kept too. Your own screen share and music come back if their targets are still there; otherwise a notice says they stopped, and you start them again. If the host's sharing rules refuse your share, the notice gives the host's reason.
+- **You are the host and press Update now.** The room stays: the others see "Host is updating — reconnecting…" for a few seconds, then come back without new invites and without asking you again. Invites, the lock, host mutes, the sharing and music rules and the people allowed once who are still in the room are kept. Everybody gets new encryption keys after the restart; you do not notice it. Your mute and deafen are kept too. Your own screen share and music come back if their targets are still there; otherwise a notice says they stopped, and you start them again. If the host's sharing rules refuse your share, the notice gives the host's reason. If the room lives on a private relay, the app hosts it again on the same relay, and the room stays open meanwhile.
 
 The update is checked against a signature that is built into the app before it is installed, and the new program is tested before it replaces the old one. If anything goes wrong, nothing is changed and the app says why. The previous program stays next to the new one as `SquadVoice.exe.old` for a minute, then it is deleted. If the new version does not start at all, rename `SquadVoice.exe.old` back to `SquadVoice.exe`.
 

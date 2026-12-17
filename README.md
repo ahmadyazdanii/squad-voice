@@ -69,7 +69,6 @@ A secondary feature. Share one window or monitor with the room.
 - Quality presets: Auto, Low, Medium and High. Auto adapts to your connection.
 - Optional sound, off by default. For a window, only that app's sound is shared. For a screen, the computer's sound is shared without SquadVoice.
 - Sound needs Windows 10 version 2004 or newer.
-- The host needs SquadVoice 1.2 or newer. Windows only.
 
 ### 🎵 Music player
 
@@ -78,7 +77,7 @@ A secondary feature. Share one window or monitor with the room.
 - Volume and mute for each listener.
 - The music is lowered while people talk.
 - The host decides who can play.
-- Players need Windows 10 version 2004 or newer. The host needs SquadVoice 1.3 or newer. Windows only.
+- Players need Windows 10 version 2004 or newer.
 
 ### 🎮 Made for gaming
 
@@ -90,6 +89,13 @@ A secondary feature. Share one window or monitor with the room.
 - Automatic reconnect.
 - Signed in-app updates that never restart you during a call without asking, and keep the room alive when the host updates.
 - One portable `.exe`. No installation and no administrator rights needed.
+
+### 🛰️ Private relay
+
+- Host on your own PC, or on a small Linux (x86_64) server you run.
+- The room stays open for remembered friends while you are away.
+- Your home IP address stays private: guests see only the relay.
+- Install it with one command; see [Run your own relay](#run-your-own-relay).
 
 ### 🛡️ Host controls
 
@@ -108,9 +114,9 @@ A secondary feature. Share one window or monitor with the room.
 
 1. Open SquadVoice and click **Host a room**. The first time, choose where the room should live: **On this PC**, or **On a private relay** (a small server you run; the room then stays open for remembered friends also when you are away, and your home IP address stays private).
 2. On this PC, SquadVoice asks whether it may ask your router to open a port; allow it or choose **Not now** (you can change it in **Settings → Hosting**). Allow the Windows Firewall prompt.
-3. Click the crown button at the top of the room and click **Create invite**.
+3. Click the crown button at the top of the room, click **Create invite**, then **Create & copy**.
 4. Send the invite privately to one friend.
-5. When they join, compare the **safety code** with them over another channel, such as a call or a message. If the codes match, choose **Allow once** or **Allow and remember**. If they differ, click **Deny**.
+5. When they join, compare the **safety code** with them over another channel, such as a call or a message. If the codes match, choose **Allow** (remembers the device) or **Allow once** (until the person leaves). If they differ, click **Deny**.
 
 ### Join
 
@@ -127,7 +133,7 @@ On a Linux (x86_64) server you control, run the installer as root:
 curl -fsSL https://github.com/ahmadyazdanii/squad-voice/releases/latest/download/install-relay.sh | sudo bash
 ```
 
-The relay runs as a systemd service (recommended) or in a Docker container; the script asks which one you want. Then paste the relay address and claim code in the app (**Host a room → Add a relay**). Details are in [docs/12-relay.md](docs/12-relay.md).
+The installer asks whether to run the relay as a systemd service (recommended) or in a Docker container. You can also download the relay binary and set it up by hand. Then paste the relay address and claim code in the app (**Host a room → Add a relay**, or **Settings → Hosting → Add a relay**). Details are in [docs/12-relay.md](docs/12-relay.md).
 
 ## 🔧 Connection problems
 
@@ -136,7 +142,7 @@ The relay runs as a systemd service (recommended) or in a Docker container; the 
 | The router did not open the port | Look at the **Network** card of the host panel. Forward **UDP port 7788** to your PC on your router, or host on a private relay. |
 | The host has a VPN on | Turn the VPN off while hosting, exclude SquadVoice from the VPN (split tunneling), or let someone without a VPN host. Guests can keep their VPN on. |
 | Behind CGNAT, so port forwarding is impossible (the host panel says so) | Host on a private relay, or use an overlay VPN such as Radmin VPN, Tailscale, or ZeroTier. Its address is included in the invite automatically. |
-| Invite rejected, or "Host unreachable" | Invites are single-use and expire after 1 hour by default. They are revoked when the host restarts. Ask the host for a new invite. |
+| Invite rejected, or "Could not reach the host" | Invites expire after 1 hour by default and can be used a limited number of times. They are revoked when the host restarts the app, except an in-app update restart (**Update now**), which keeps them. Ask the host for a new invite. |
 
 ## 🪟 Windows SmartScreen
 

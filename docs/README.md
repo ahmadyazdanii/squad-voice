@@ -1,6 +1,6 @@
 # SquadVoice Documentation
 
-SquadVoice is a voice chat application for friends who play games, with screen sharing as a secondary feature. It is a single Windows executable with both roles: one user clicks **Host**, and the others paste an invite and **join**. The host approves each newcomer with a safety-code check. All audio goes through the host, which forwards Opus packets without mixing or transcoding them. The priority is minimal impact on game FPS and ping. Up to 16 users are supported.
+SquadVoice is a voice chat application for friends who play games, with screen sharing as a secondary feature. It is a single Windows executable with both roles: one user clicks **Host**, and the others paste an invite and **join**. The host approves each newcomer with a safety-code check. Audio goes through a forwarder: the host's PC, or an optional private relay on a Linux server. The forwarder passes sealed Opus packets without mixing, transcoding or reading them. The priority is minimal impact on game FPS and ping. Up to 16 users are supported.
 
 ## Contents
 
@@ -16,5 +16,5 @@ SquadVoice is a voice chat application for friends who play games, with screen s
 | [08-screen-share.md](08-screen-share.md) | Screen sharing design: quality control, video messages, relay, loss repair, capture and codec, UI, settings |
 | [09-music-player.md](09-music-player.md) | Music player design: one app's sound to the room, track data, relay and repair, ducking, UI, tests |
 | [10-updates.md](10-updates.md) | In-app updates: signed releases, download rules, installing, keeping a call alive during an update |
-| [11-e2e-and-relay.md](11-e2e-and-relay.md) | Design: end-to-end encryption and the private relay server (planned for v2.0.0) |
-| [12-relay.md](12-relay.md) | The private relay server `squadvoice-relay`: install, claim, commands, stored state, limits, logs |
+| [11-e2e-and-relay.md](11-e2e-and-relay.md) | Design: end-to-end encryption and the private relay server |
+| [12-relay.md](12-relay.md) | The private relay server `squadvoice-relay`: one-command install with `install-relay.sh`, manual binary or Docker, claim, commands, stored state, limits, logs |

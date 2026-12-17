@@ -67,8 +67,8 @@ If any step fails, the steps before it are undone and the reason is shown. The n
 
 1. Before the restart the app writes a resume file with: the keys admitted for this run ("Allow once"), the active invites with their secret, expiry, uses left and reservation, the lock, the server-muted keys, the banned keys, the sharing and music policies and the upload limit.
 2. The server sends a `HostRestarting` message (`0x19`, see [02-protocol.md](02-protocol.md)) three times and stops **without** the normal "host closed" goodbye.
-3. The new process hosts again, on the same port and with the same device identity, and restores the state. Clients reconnect within seconds, without new invites and without being approved again.
-4. Guests on this version show "Host is updating — reconnecting…" and keep trying for up to 3 minutes (the normal limit is 2 minutes). Guests on an older version see silence and use their normal reconnect, which gives up after 2 minutes; the new host is normally back well before that.
+3. The new process hosts again, on the same port and with the same device identity, and restores the state. If the room lives on a private relay, it hosts again on the same saved relay: the resume file holds the relay's id and the room's saved state, and the room stays open meanwhile. Clients reconnect within seconds, without new invites and without being approved again.
+4. Guests show "Host is updating — reconnecting…" and keep trying for up to 3 minutes (the normal limit is 2 minutes).
 5. The host's own mute, deafen, screen share and music come back the same way as for a guest (see below). The share and music of guests resume by themselves after they reconnect.
 
 **What comes back for you.** This applies to a guest and to a host who press **Update now**:

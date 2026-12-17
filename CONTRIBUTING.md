@@ -14,6 +14,7 @@ You need:
 
 - Windows (SquadVoice is Windows only).
 - Go 1.27.5 or later. The toolchain is downloaded automatically.
+- For relay or installer work (`cmd/squadvoice-relay`, `scripts/install-relay.sh`): Linux or WSL, and `shellcheck`. Docker is optional, for the container tests.
 
 Build the app:
 
@@ -44,6 +45,7 @@ go test -count=1 ./...
 - Nobody pushes to `main` directly, including maintainers. All changes go through a pull request.
 - The pull request title must be a [Conventional Commit](#commit-messages). Pull requests are squash-merged, so the title becomes the commit message and the changelog line.
 - These status checks must pass: `test` and `pr-title`.
+- CI also runs the **Relay (Linux)** and **vuln** jobs. Relay changes should pass them too: the relay tests, `shellcheck` on `scripts/install-relay.sh`, and the installer tests.
 - The branch must be up to date with `main`, and all conversations must be resolved.
 - At least one approval from a code owner (see `.github/CODEOWNERS`) is required. Only approvals from people with write access count.
 - New commits dismiss earlier approvals.
@@ -78,6 +80,7 @@ security(proto): reject replayed handshakes
 docs: explain port forwarding
 feat(config)!: rename the port setting
 ci: pin actions to commit SHAs
+fix(relay): reject a claim code that was already used
 ```
 
 Keep the first line short, in the imperative ("add", not "added"), and write messages in English. Do not paste links or @mentions into them.
