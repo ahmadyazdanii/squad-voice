@@ -47,7 +47,7 @@ func joinLegacy(t *testing.T, host *node, name string) *legacyPeer {
 	l.s = client.New(client.Config{
 		Key: key, Name: name, Bind4: "127.0.0.1:0",
 		Timings: client.Timings{HandshakeTimeout: 450 * time.Millisecond, HandshakeRetransmit: 50 * time.Millisecond,
-			PingInterval: 100 * time.Millisecond, SilenceTimeout: 600 * time.Millisecond},
+			PingInterval: 100 * time.Millisecond, SilenceTimeout: testClientSilence},
 		OnVoice: l.onVoice,
 	})
 	t.Cleanup(l.s.Close)
