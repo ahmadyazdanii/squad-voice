@@ -130,10 +130,13 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 		}
 	}
 	if !sc.confirmed.Load() {
+		// The address is proven before confirm puts the session in the room, so
+		// no one is ever in the room on an address that counts as unproven. A
+		// session that confirm turns away is removed, proven or not.
+		sc.confirmedAt(from)
 		if !s.confirm(sc) {
 			return
 		}
-		sc.confirmedAt(from)
 	}
 	if len(pl) == 0 {
 		return
