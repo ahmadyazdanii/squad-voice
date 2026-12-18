@@ -35,10 +35,10 @@ Kick, server-mute, room lock, and member management are direct in-process method
 | `internal/sched` | Process priority and Windows power throttling while in a room |
 | `internal/qos` | Windows qWAVE voice traffic marking (best effort) |
 | `internal/codec` | Thin wrapper around gopus |
-| `internal/dsp` | High-pass filter, noise suppression stages (Standard and AI), AGC, voice gate, limiter |
+| `internal/dsp` | High-pass filter, echo canceller hook, noise suppression stages (Standard and AI), AGC, voice gate, limiter |
 | `internal/rnnoise` | Pure Go port of RNNoise v0.1.1 for the AI noise suppression mode (weights embedded, no cgo) |
-| `internal/aec` | Acoustic echo canceller (delay estimation and drift tracking, multi-delay frequency domain adaptive filter in the style of Speex MDF, residual echo suppressor). Pure Go, no Windows dependencies. Not yet wired into the audio pipeline |
-| `internal/audio` | WASAPI devices, capture, render |
+| `internal/aec` | Acoustic echo canceller (delay estimation and drift tracking, multi-delay frequency domain adaptive filter in the style of Speex MDF, residual echo suppressor, output guard). Pure Go, no Windows dependencies. Runs in the capture chain while echo cancellation is active (see 03-audio-pipeline.md, 3.3.2) |
+| `internal/audio` | WASAPI devices, capture, render, and the loopback of the output device (the echo canceller's reference; `refpair.go`, `refsource.go`, `loopback_windows.go`, `formfactor.go`) |
 | `internal/vstream` | Screen share video: packetizer, assembler (reorder, NACK, keyframe chain), rate control, pacer. Pure Go, no Windows dependencies |
 | `internal/screen` | Window and monitor capture with Windows.Graphics.Capture, GPU conversion to NV12. Windows only; `_other.go` stubs elsewhere |
 | `internal/vcodec` | H.264 encoder and decoder through Media Foundation, without cgo. Windows only; stubs elsewhere |
@@ -158,11 +158,11 @@ internal/client  --- Noise, per hop --->  routes by a clear header  --- Noise, p
 
 ## 1.10 Latency
 
-Expected mouth-to-ear latency: about 100-130 ms plus network latency. Noise suppression adds 5 ms (Standard) or 10 ms (AI) of delay; see [03-audio-pipeline.md](03-audio-pipeline.md). Screen sharing has its own delay, which is not part of these figures.
+Expected mouth-to-ear latency: about 100-130 ms plus network latency. Noise suppression adds 5 ms (Standard) or 10 ms (AI) of delay, and echo cancellation adds 10 ms while it is active; see [03-audio-pipeline.md](03-audio-pipeline.md). Screen sharing has its own delay, which is not part of these figures.
 
 ## 1.11 Scope limits
 
 - Voice, and screen sharing as a secondary feature (section 1.8). There is no text chat.
-- Echo cancellation is not included. Headphones are assumed.
+- Echo cancellation covers the microphone only. On Auto it is off for headphones and headsets, so headphone users need no change.
 - Maximum 16 users.
 - Windows only.

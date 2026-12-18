@@ -21,6 +21,7 @@
 WASAPI capture
   -> input gain
   -> high-pass filter, 80 Hz
+  -> echo cancellation (when active; see 3.3.2)
   -> noise suppression (Off, Standard, or AI; see 3.3.1)
   -> AGC (toggle)
   -> gate (voice activation or push-to-talk)
@@ -42,6 +43,34 @@ Set in **Settings > Microphone > Noise removal**. The default is AI.
 - If the AI stage is too slow or fails, the mode falls back to Standard for **10 s**.
 - Config key: `noiseMode` with the values `"off"`, `"standard"` or `"ai"`. An older `noiseSuppression=false` is read as `"off"`.
 - Limit: the first second in very loud steady noise may be sent.
+
+### 3.3.2 Echo cancellation
+
+Set in **Settings > Microphone > Echo cancellation**: **Auto** (default), **On** or **Off**. Config key `echoMode` with the values `"auto"`, `"on"` or `"off"`. A file without the key reads as `"auto"`.
+
+- **Auto**: active unless the output device is headphones or a headset, as Windows reports its form factor. If the query fails, the device counts as speakers.
+- **On**: always active.
+- **Off**: never active. The capture path is then the same as before: no loopback stream is opened and no canceller runs.
+- The status line under the setting shows what happens now: **Active (speakers)** (Auto, output not worn), **Active** (On, or Auto when the output kind cannot be read), **Off (headphones)** or **Off (headset)** (Auto), or **Off**.
+- The setting applies at once. A change of the output device resets the canceller.
+
+How it works:
+
+- **Reference.** A WASAPI loopback of the output device the app plays to (the selected device, or the default device, which is followed when it changes). It holds everything the PC plays: other members, music, shared screen sound and the game itself. So game sound from the speakers is also removed from your voice. The loopback audio is processed on this PC only. It is never stored or sent.
+- **Silence.** WASAPI delivers nothing while the output is silent, so the reference is filled with zeros at the pace of the wall clock. Device timestamps are used only after a gap or a discontinuity.
+- **Pairing.** Each 20 ms microphone frame is paired with the reference of the same time by a ring (`audio.RefPairer`). The ring keeps a 20 ms margin. Slow clock differences are taken out by dropping or repeating single samples. Underruns and overruns are counted.
+- **Canceller** (`internal/aec`, a design after the Speex MDF algorithm; see THIRD_PARTY_LICENSES.txt). It works in 10 ms blocks with a 200 ms filter tail, using a foreground and a background filter. A residual echo suppressor removes what the filter left, with a floor of -35 dB. The delay is estimated with GCC-PHAT over 0 to 500 ms, on a worker goroutine. The drift between the capture and output clocks is tracked up to ±400 ppm.
+- **Output guard.** The canceller can only take sound out of the microphone signal. In every frequency bin the output is never louder than the microphone, and a block is never louder than its microphone block. So a wrong filter cannot put a copy of what the PC plays into the voice that is sent. In a test with a silent microphone and a loud reference the output was exactly silent. An unrelated reference leaked at about -57 dB.
+- **Latency.** While active the canceller adds a fixed **10 ms** to the capture path.
+- **CPU.** About 0.3 ms per 20 ms frame on an i7-13620H.
+- **Result.** Tested echo reduction in simulated rooms was about 27 to 31 dB. Convergence takes about **4 s** of far-end speech.
+
+Limits:
+
+- It needs a few seconds to adapt after someone starts talking, so the first words of an echo may get through.
+- Heavily distorting speakers are only partly covered.
+- Room echo longer than the 200 ms tail is not removed.
+- With headphones, keep the setting on **Auto** or **Off**.
 
 ## 3.4 Gate
 
@@ -117,10 +146,18 @@ Opus decoding is wrapped in `recover`. A decoder failure drops the affected fram
 - When a device is set to **Default**, default device changes are followed.
 - On device loss, the device is reopened every **500 ms**.
 
+### 3.7.2 Loopback capture
+
+- Used only by echo cancellation (3.3.2), and only while it is active.
+- Shared mode, loopback of the output (render) endpoint. Event driven where the device accepts it; otherwise it is polled every 10 ms.
+- Stream flags: `AUTOCONVERTPCM` and `SRC_DEFAULT_QUALITY`, 48 kHz. Stereo is averaged to mono.
+- The output device is the selected one, or the default one when set to **Default**, and changes of the default are followed.
+- On device loss the loopback is reopened every **500 ms**, like the other streams.
+
 ## 3.8 Latency budget
 
-Expected mouth-to-ear latency: about **100-130 ms** plus network latency.
+Expected mouth-to-ear latency: about **100-130 ms** plus network latency. While echo cancellation is active it adds **10 ms** (3.3.2).
 
 ## 3.9 Out of scope
 
-- Echo cancellation. Headphones are assumed.
+- Echo cancellation of the share sound or of the music player. Echo cancellation (3.3.2) covers the microphone only.
