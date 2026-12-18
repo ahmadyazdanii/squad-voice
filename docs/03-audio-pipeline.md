@@ -51,25 +51,47 @@ Set in **Settings > Microphone > Echo cancellation**: **Auto** (default), **On**
 - **Auto**: active unless the output device is headphones or a headset, as Windows reports its form factor. If the query fails, the device counts as speakers.
 - **On**: always active.
 - **Off**: never active. The capture path is then the same as before: no loopback stream is opened and no canceller runs.
-- The status line under the setting shows what happens now: **Active (speakers)** (Auto, output not worn), **Active** (On, or Auto when the output kind cannot be read), **Off (headphones)** or **Off (headset)** (Auto), or **Off**.
-- The setting applies at once. A change of the output device resets the canceller.
+- The status line under the setting shows what happens now: **Active (speakers)** (Auto, output not worn), **Active** (On, or Auto when the output kind cannot be read), **Off (headphones)** or **Off (headset)** (Auto), or **Off**. While the canceller runs, a second line shows its figures (see Diagnostics below).
+- The setting applies at once. A change of the output device resets the canceller and starts its warm-up.
 
 How it works:
 
 - **Reference.** A WASAPI loopback of the output device the app plays to (the selected device, or the default device, which is followed when it changes). It holds everything the PC plays: other members, music, shared screen sound and the game itself. So game sound from the speakers is also removed from your voice. The loopback audio is processed on this PC only. It is never stored or sent.
 - **Silence.** WASAPI delivers nothing while the output is silent, so the reference is filled with zeros at the pace of the wall clock. Device timestamps are used only after a gap or a discontinuity.
 - **Pairing.** Each 20 ms microphone frame is paired with the reference of the same time by a ring (`audio.RefPairer`). The ring keeps a 20 ms margin. Slow clock differences are taken out by dropping or repeating single samples. Underruns and overruns are counted.
-- **Canceller** (`internal/aec`, a design after the Speex MDF algorithm; see THIRD_PARTY_LICENSES.txt). It works in 10 ms blocks with a 200 ms filter tail, using a foreground and a background filter. A residual echo suppressor removes what the filter left, with a floor of -35 dB. The delay is estimated with GCC-PHAT over 0 to 500 ms, on a worker goroutine. The drift between the capture and output clocks is tracked up to ±400 ppm.
-- **Output guard.** The canceller can only take sound out of the microphone signal. In every frequency bin the output is never louder than the microphone, and a block is never louder than its microphone block. So a wrong filter cannot put a copy of what the PC plays into the voice that is sent. In a test with a silent microphone and a loud reference the output was exactly silent. An unrelated reference leaked at about -57 dB.
+- **Canceller** (`internal/aec`, a design after the Speex MDF algorithm; see THIRD_PARTY_LICENSES.txt). It works in 10 ms blocks with a 200 ms filter tail, using a foreground and a background filter. The drift between the capture and output clocks is tracked up to ±400 ppm.
+- **Delay.** GCC-PHAT over 0 to 500 ms, on a worker goroutine. A full estimate uses the last 1.5 s of audio and runs every 0.24 s. Until a delay is locked, it runs every 0.08 s, and the first estimates use as little as 0.3 s of audio. So the delay locks sooner after a call starts or the output changes.
+- **Warm-up (fast start).** When the canceller starts or the output device changes, it is warming up. For the next 60 frames (1.2 s) in which the reference is audible, every frame counts as echo-only (see Echo-aware transmit) until the linear filter has shown an echo (its echo return loss is at least 3 dB). Muting does not start a warm-up.
+- **Residual echo model ("leak").** The linear filter leaves a residual when the echo is not linear (speakers driven into distortion) or when the filter has not converged. The model learns its size per 400 Hz band as a ratio to the reference power, held over the echo tail. It goes down fast and up slowly, and it is followed while the near end is silent. While near-end speech is present, it rises only slightly. Per frequency bin, the residual power is over-estimated by 4 while only the far end talks, and by 1.2 while the near end also talks. While only the far end is active, a further broadband factor of -30 dB applies to what is left. The leak model and this factor act only after the echo has been shown (3 dB evidence above). So a user on headphones who has set **On** loses nothing.
+- **Output guard.** The canceller can only take sound out of the microphone signal. In every frequency bin the output is never louder than the microphone, and a block is never louder than its microphone block. So a wrong filter cannot put a copy of what the PC plays into the voice that is sent. In a test with a silent microphone and a loud reference the output was exactly silent. An unrelated reference leaked at about -57 dB. The guard is the same with and without the residual model.
+- **Echo-aware transmit.** The canceller reports per frame whether the frame holds only echo. That is the case when the far end is audible and no near-end speech is found, during the warm-up, or while the reference is missing (for up to 1 s, 50 frames). For such a frame:
+  - voice activation sees no voice, so the gate does not open for it;
+  - the AGC applies its current gain without learning it (it still lowers the gain for a peak that would clip);
+  - the noise floor is not updated.
+
+  Push-to-talk still sends the frame, as suppressed as the other stages made it.
+- **Reference gaps.** When the reference stream is not delivering, the canceller can do nothing about echo, so the frames count as echo-only for up to 1 s (see above) and then count as normal frames.
 - **Latency.** While active the canceller adds a fixed **10 ms** to the capture path.
-- **CPU.** About 0.3 ms per 20 ms frame on an i7-13620H.
-- **Result.** Tested echo reduction in simulated rooms was about 27 to 31 dB. Convergence takes about **4 s** of far-end speech.
+- **CPU.** About 0.34 ms per 20 ms frame on an i7-13620H.
+
+**Diagnostics.** The second line under the setting is shown while the canceller runs. Its figures are published about every 0.5 s. The parts are joined by " · ", for example `Echo reduced by 24 dB · delay 63 ms · reference -23 dB`:
+
+| Part | Meaning |
+|---|---|
+| `Echo reduced by N dB` | How much quieter the sent signal was than the microphone in the recent frames where only the far end was heard (shown from 1 dB). |
+| `No echo heard yet` | No such frames yet, or less than 1 dB of reduction. |
+| `delay N ms` | The delay between the reference and the microphone is locked at N ms. |
+| `delay not found` | No stable delay yet. |
+| `reference N dB` | The level of the reference (shown when above -70 dBFS). |
+| `no reference` | The reference stream is not delivering. |
+| `N reference gaps` | How often the reference ran short (a count; shown after the first gap). |
 
 Limits:
 
-- It needs a few seconds to adapt after someone starts talking, so the first words of an echo may get through.
+- It needs a few seconds of far-end speech to adapt, so the first words of an echo may get through.
 - Heavily distorting speakers are only partly covered.
 - Room echo longer than the 200 ms tail is not removed.
+- **Double talk.** While the other person talks over you on distorting speakers, your voice is attenuated more (several dB). Headphones avoid this.
 - With headphones, keep the setting on **Auto** or **Off**.
 
 ## 3.4 Gate
