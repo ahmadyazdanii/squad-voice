@@ -13,7 +13,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  # Decides whether the change is more than documentation. Pushes to main
+  # always run everything. A docs-only pull request skips lint and the test
+  # shards; the `test` job below still reports, so the required check passes.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - name: Check out (the merge commit and its base)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Look for changes to anything but documentation
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: .github/scripts/changed-code.sh >> "$GITHUB_OUTPUT"
+
+  lint:
+    name: Lint and build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -46,12 +70,79 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test
-        run: go test -count=1 ./...
-
       - name: Build
         shell: pwsh
         run: ./build.ps1
+
+  # The tests, in parallel shards (see .github/scripts/test-shard.sh): the two
+  # slowest packages are split by test name, the rest are grouped. Every
+  # package and every top-level test runs in exactly one shard.
+  shards:
+    name: Test (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { shard: engine 1/3, spec: "split:internal/engine:1/3" }
+          - { shard: engine 2/3, spec: "split:internal/engine:2/3" }
+          - { shard: engine 3/3, spec: "split:internal/engine:3/3" }
+          - { shard: server 1/2, spec: "split:internal/server:1/2" }
+          - { shard: server 2/2, spec: "split:internal/server:2/2" }
+          - { shard: client and relay, spec: "group" }
+          - { shard: other packages, spec: "rest" }
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # go test runs from PowerShell, not from bash: see test-shard.sh.
+      - name: Plan the shard
+        id: plan
+        shell: bash
+        env:
+          SHARD: ${{ matrix.spec }}
+        run: .github/scripts/test-shard.sh "$SHARD" > go-test-args.txt
+
+      - name: Test
+        shell: pwsh
+        run: |
+          $goArgs = Get-Content go-test-args.txt
+          go test @goArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # The one required check: passes when lint and every shard passed, or when
+  # the change is documentation only and they were skipped on purpose.
+  test:
+    needs: [changes, lint, shards]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the results
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          CHANGES: ${{ needs.changes.result }}
+          LINT: ${{ needs.lint.result }}
+          SHARDS: ${{ needs.shards.result }}
+        run: |
+          echo "changes=$CHANGES code=$CODE lint=$LINT shards=$SHARDS"
+          [ "$CHANGES" = success ] || { echo "::error::could not tell what changed"; exit 1; }
+          if [ "$CODE" = true ]; then
+            [ "$LINT" = success ] && [ "$SHARDS" = success ] || { echo "::error::lint or a test shard did not pass"; exit 1; }
+          else
+            [ "$LINT" = skipped ] && [ "$SHARDS" = skipped ] || { echo "::error::expected lint and shards to be skipped for a docs-only change"; exit 1; }
+            echo "Documentation only: nothing to test."
+          fi
 
   relay:
     name: Relay (Linux)
