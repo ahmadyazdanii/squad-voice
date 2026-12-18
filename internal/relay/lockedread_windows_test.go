@@ -59,7 +59,7 @@ func TestReadingAFileThatStaysLockedFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer syscall.CloseHandle(h)
-	if _, err := st.LoadClaim(); err == nil {
-		t.Fatal("a file that stays locked was read")
+	if got, err := st.LoadClaim(); err == nil {
+		t.Fatalf("a file that stays locked was read: record %v, dir %s", got, dir)
 	}
 }
