@@ -36,22 +36,26 @@ type Options struct {
 	// ReconnectWindow is the guest window (default 1.5 s).
 	ReconnectWindow time.Duration
 	// SilenceTimeout is how long the relay waits for a quiet session before it
-	// drops it (default 1.5 s, the Timings value).
+	// drops it (default 10 s, the product value).
 	SilenceTimeout time.Duration
 	// Listen is the address to bind (default 127.0.0.1:0).
 	Listen string
 }
 
-// Timings are the short timers harness relays use. UnconfirmedTTL is the
-// product default, not a short one: a client has to send its first packet
-// within it after the handshake, and on a loaded test machine (a CI runner) a
-// client can be paused for much longer than a second between the two.
+// Timings are the short timers harness relays use. UnconfirmedTTL and
+// SilenceTimeout are the product defaults, not short ones: a client has to send
+// its first packet within the first after the handshake, and its pings must
+// arrive within the second, and on a loaded test machine (a CI runner) a client
+// can be paused for much longer than a second. A relay that drops its owner for
+// such a pause ignores every invite until the owner is back, which a test
+// sees as a dial that nobody answers. A test that needs a short silence timeout
+// asks for it with Options.SilenceTimeout.
 func Timings(window time.Duration) server.Timings {
 	if window <= 0 {
 		window = 1500 * time.Millisecond
 	}
 	return server.Timings{
-		UnconfirmedTTL: 5 * time.Second, SilenceTimeout: 1500 * time.Millisecond,
+		UnconfirmedTTL: 5 * time.Second, SilenceTimeout: 10 * time.Second,
 		WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,
 		StatusInterval: 100 * time.Millisecond, Tick: 20 * time.Millisecond,
 		LinkStatsInterval: 100 * time.Millisecond, ReconnectWindow: window,
@@ -192,10 +196,10 @@ func (r *Relay) cfg(d *Device) relayctl.DialConfig {
 }
 
 // Patient returns cfg with a handshake timeout for a call that is expected to
-// succeed: the claim of a relay. A claim waits for the relay to save the owner
-// to disk and answer, and on a loaded test machine that can take seconds. The
-// short timeout of cfg is for calls that are expected to fail, so that they fail
-// quickly.
+// succeed: a claim, the owner's dial, a dial with a valid invite. On a loaded
+// test machine (and right after a relay restart) the answer can take seconds.
+// The short timeout of cfg is for calls that are expected to fail, so that they
+// fail quickly.
 func Patient(cfg relayctl.DialConfig) relayctl.DialConfig {
 	cfg.HandshakeTimeout = 5 * time.Second
 	return cfg
@@ -230,7 +234,7 @@ func (r *Relay) TryClaim(o *Owner, code string) (*relayctl.Conn, error) {
 // DialOwner connects the owner (member mode, owner key).
 func (r *Relay) DialOwner(o *Owner) *relayctl.Conn {
 	r.T.Helper()
-	c, err := relayctl.Dial(context.Background(), r.cfg(o.Device))
+	c, err := relayctl.Dial(context.Background(), Patient(r.cfg(o.Device)))
 	if err != nil {
 		r.T.Fatalf("dial owner: %v", err)
 	}
@@ -238,7 +242,18 @@ func (r *Relay) DialOwner(o *Owner) *relayctl.Conn {
 	return c
 }
 
-// TryDial connects a device in member mode and returns the error.
+// DialMember connects a device in member mode that is expected to be let in:
+// it waits as long as Patient does.
+func (r *Relay) DialMember(d *Device) (*relayctl.Conn, error) {
+	c, err := relayctl.Dial(context.Background(), Patient(r.cfg(d)))
+	if err == nil {
+		r.T.Cleanup(c.Abandon)
+	}
+	return c, err
+}
+
+// TryDial connects a device in member mode that may well be refused, and
+// returns the error: it gives up after the short timeout.
 func (r *Relay) TryDial(d *Device) (*relayctl.Conn, error) {
 	c, err := relayctl.Dial(context.Background(), r.cfg(d))
 	if err == nil {
@@ -247,9 +262,19 @@ func (r *Relay) TryDial(d *Device) (*relayctl.Conn, error) {
 	return c, err
 }
 
-// DialInvite connects a device with an invite.
+// DialInvite connects a device with an invite that is expected to work.
 func (r *Relay) DialInvite(d *Device, inv *relayctl.Invite) (*relayctl.Conn, error) {
-	c, err := relayctl.DialInvite(context.Background(), r.cfg(d), inv.Secret, inv.ID)
+	return r.dialInvite(Patient(r.cfg(d)), inv)
+}
+
+// TryDialInvite is DialInvite for an invite that is expected to be refused: it
+// gives up after the short timeout.
+func (r *Relay) TryDialInvite(d *Device, inv *relayctl.Invite) (*relayctl.Conn, error) {
+	return r.dialInvite(r.cfg(d), inv)
+}
+
+func (r *Relay) dialInvite(cfg relayctl.DialConfig, inv *relayctl.Invite) (*relayctl.Conn, error) {
+	c, err := relayctl.DialInvite(context.Background(), cfg, inv.Secret, inv.ID)
 	if err == nil {
 		r.T.Cleanup(c.Abandon)
 	}
