@@ -74,6 +74,7 @@ type hostOpts struct {
 	tm      func(*Timings)        // adjusts the server's test timings
 	cliTm   func(*client.Timings) // adjusts the timings of the host's own client
 	tap     func(toServer bool, uid uint8, p []byte)
+	nw      udpsock.Network // the network of the server (nil: real); the host's own client uses it too
 }
 
 // newHost starts a server on 127.0.0.1 and the hosting user's own client.
@@ -128,7 +129,7 @@ func newHost(t testing.TB, o hostOpts) *host {
 	h.srv, err = Start(Config{
 		Tap:      h.tapFn,
 		Identity: ident, HostSign: h.sign.Public().(ed25519.PublicKey), Room: room, HostClientKey: h.hostKey.Public, Members: mem,
-		Listen4: listen, DisableIPv6: true, Candidates: []netip.AddrPort{}, Timings: tm, Meter: o.meter,
+		Listen4: listen, DisableIPv6: true, Network: o.nw, Candidates: []netip.AddrPort{}, Timings: tm, Meter: o.meter,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +145,7 @@ func newHost(t testing.TB, o hostOpts) *host {
 	}
 	h.cli = client.New(client.Config{
 		Key: h.hostKey, E2EKey: &ident, Sign: h.sign, Name: "Host", Timings: ctm,
-		Host: &client.HostConfig{Room: room, Epochs: h.epochs, KeyOf: h.srv.UserKey},
+		Host: &client.HostConfig{Room: room, Epochs: h.epochs, KeyOf: h.srv.UserKey}, Network: o.nw,
 	})
 	if err := h.cli.ConnectDirect(ident.Public, addr); err != nil {
 		t.Fatal(err)
@@ -190,14 +191,23 @@ func newPeerKey(t *testing.T, name string, key proto.Keypair) *peer {
 
 // newPeerTm is newPeerKey with the client timings adjusted by tm.
 func newPeerTm(t *testing.T, name string, key proto.Keypair, tm func(*client.Timings)) *peer {
+	return newPeerNet(t, name, key, tm, nil)
+}
+
+// newPeerNet is newPeerTm on the network nw (nil: real).
+func newPeerNet(t *testing.T, name string, key proto.Keypair, tm func(*client.Timings), nw udpsock.Network) *peer {
 	t.Helper()
 	p := &peer{key: key, voice: map[uint8]int{}}
+	bind := "127.0.0.1:0"
+	if nw != nil {
+		bind = "0.0.0.0:0"
+	}
 	ctm := cliTimings()
 	if tm != nil {
 		tm(&ctm)
 	}
 	p.Session = client.New(client.Config{
-		Key: key, Name: name, Timings: ctm, Bind4: "127.0.0.1:0",
+		Key: key, Name: name, Timings: ctm, Bind4: bind, Network: nw,
 		OnVoice: func(u uint8, _ uint16, _ byte, _ []byte) {
 			p.mu.Lock()
 			p.voice[u]++

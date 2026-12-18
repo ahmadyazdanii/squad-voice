@@ -108,6 +108,8 @@ type Config struct {
 	// Listen4 defaults to 0.0.0.0:7788. Listen6 defaults to [::]:<port of
 	// Listen4>; set DisableIPv6 to skip it. A failure to open the IPv6 socket
 	// is not fatal.
+	// Network opens the sockets (nil: the real network). Tests pass an in-memory one.
+	Network     udpsock.Network
 	Listen4     string
 	Listen6     string
 	DisableIPv6 bool

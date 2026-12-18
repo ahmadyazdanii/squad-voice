@@ -18,16 +18,14 @@ import (
 )
 
 type sock struct {
-	conn *net.UDPConn
+	conn udpsock.PacketConn
 	v6   bool
 	port uint16 // local port: a host's cookie is made for it
 }
 
-func newSock(c *net.UDPConn, v6 bool) *sock {
+func newSock(c udpsock.PacketConn, v6 bool) *sock {
 	sk := &sock{conn: c, v6: v6}
-	if a, ok := c.LocalAddr().(*net.UDPAddr); ok {
-		sk.port = uint16(a.Port)
-	}
+	sk.port = c.LocalAddrPort().Port()
 	return sk
 }
 
@@ -87,13 +85,13 @@ func (s *Session) newLink(cands []netip.AddrPort, init *proto.Initiator) (*link,
 	}
 	if want4 {
 		if a, err := netip.ParseAddrPort(s.cfg.Bind4); err == nil {
-			if c, err := udpsock.Listen("udp4", a); err == nil {
+			if c, err := udpsock.Or(s.cfg.Network).Listen("udp4", a); err == nil {
 				l.socks = append(l.socks, newSock(c, false))
 			}
 		}
 	}
 	if want6 {
-		if c, err := udpsock.Listen("udp6", netip.AddrPortFrom(netip.IPv6Unspecified(), 0)); err == nil {
+		if c, err := udpsock.Or(s.cfg.Network).Listen("udp6", netip.AddrPortFrom(netip.IPv6Unspecified(), 0)); err == nil {
 			l.socks = append(l.socks, newSock(c, true))
 		}
 	}
@@ -618,7 +616,7 @@ func (l *link) accept(sk *sock, from netip.AddrPort, d []byte) {
 	// Ask Windows to mark our voice as voice (Wi-Fi priority). qWave calls
 	// can take milliseconds, so they run beside the read loop.
 	l.wg.Add(1)
-	go func() { defer l.wg.Done(); _, _ = l.qos.Add(sk.conn, from) }()
+	go func() { defer l.wg.Done(); l.qosAdd(sk.conn, from) }()
 	l.lastRecv.Store(time.Now().UnixNano())
 	s := l.s
 	s.mu.Lock()
@@ -954,4 +952,11 @@ func silent(now, lastTick time.Time, lastRecv int64, tm Timings, skipped bool) (
 		return false, true
 	}
 	return now.UnixNano()-lastRecv > int64(tm.SilenceTimeout), false
+}
+
+// qosAdd marks the voice sent on c to dest, when c is a real socket.
+func (l *link) qosAdd(c udpsock.PacketConn, dest netip.AddrPort) {
+	if sk, ok := udpsock.Socket(c); ok {
+		_, _ = l.qos.Add(sk, dest)
+	}
 }

@@ -12,16 +12,19 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"squadvoice/internal/e2e"
+	"squadvoice/internal/memnet"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/relay"
 	"squadvoice/internal/relayctl"
 	"squadvoice/internal/relaywire"
 	"squadvoice/internal/server"
+	"squadvoice/internal/udpsock"
 )
 
 // Options configure a harness relay.
@@ -38,8 +41,16 @@ type Options struct {
 	// SilenceTimeout is how long the relay waits for a quiet session before it
 	// drops it (default 10 s, the product value).
 	SilenceTimeout time.Duration
-	// Listen is the address to bind (default 127.0.0.1:0).
+	// Listen is the address to bind (default 127.0.0.1:0; with Net, 10.0.0.1:7788).
 	Listen string
+	// Net, if set, runs the relay and every device on this in-memory network instead
+	// of real sockets: the relay is the host 10.0.0.1, each device gets a host of
+	// its own. Use it inside a synctest bubble.
+	Net *memnet.Network
+	// Watch and StatusEvery set how often the relay reads its claim file and writes
+	// its status file (default 50 ms and 100 ms). Both are disk I/O (an fsync) in
+	// real time, so a test on virtual time sets them long.
+	Watch, StatusEvery time.Duration
 }
 
 // Timings are the short timers harness relays use. UnconfirmedTTL and
@@ -70,6 +81,9 @@ type Relay struct {
 	Run       *relay.Running
 	Addr      relaywire.Address // the address to dial: the relay key and the bound loopback address
 	ClaimCode string            // the claim code made by init (empty when restarted)
+
+	hostMu sync.Mutex
+	hosts  map[*Device]*memnet.Host
 }
 
 // New initialises a relay in a temporary directory and starts it.
@@ -94,13 +108,20 @@ func (r *Relay) start() {
 	listen := r.Opts.Listen
 	if listen == "" {
 		listen = "127.0.0.1:0"
+		if r.Opts.Net != nil {
+			listen = "10.0.0.1:7788"
+		}
+	}
+	var nw udpsock.Network
+	if r.Opts.Net != nil {
+		nw = r.Opts.Net
 	}
 	tm := Timings(r.Opts.ReconnectWindow)
 	if r.Opts.SilenceTimeout > 0 {
 		tm.SilenceTimeout = r.Opts.SilenceTimeout
 	}
 	run, err := relay.Start(relay.RunOptions{Dir: r.Dir, Listen: listen, MaxMembers: r.Opts.MaxMembers, MaxMbps: r.Opts.MaxMbps,
-		Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Timings: tm, Watch: 50 * time.Millisecond, StatusEvery: 100 * time.Millisecond, Tap: r.Opts.Tap})
+		Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Timings: tm, Watch: orDur(r.Opts.Watch, 50*time.Millisecond), StatusEvery: orDur(r.Opts.StatusEvery, 100*time.Millisecond), Tap: r.Opts.Tap, Network: nw})
 	if err != nil {
 		r.T.Fatal(err)
 	}
@@ -114,6 +135,13 @@ func (r *Relay) start() {
 		r.T.Fatal(err)
 	}
 	r.Addr = relaywire.Address{Key: k.Public, Candidates: []netip.AddrPort{run.Addr}}
+}
+
+func orDur(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
 }
 
 // Start starts the relay again after Stop or Kill, on the same directory (and
@@ -192,7 +220,27 @@ func NewOwner(t testing.TB) *Owner {
 
 func (r *Relay) cfg(d *Device) relayctl.DialConfig {
 	a := r.Addr
-	return relayctl.DialConfig{Relay: &a, Key: d.Key, HandshakeTimeout: 900 * time.Millisecond, PingEvery: 100 * time.Millisecond}
+	cfg := relayctl.DialConfig{Relay: &a, Key: d.Key, HandshakeTimeout: 900 * time.Millisecond, PingEvery: 100 * time.Millisecond}
+	if r.Opts.Net != nil {
+		cfg.Network = r.deviceHost(d)
+	}
+	return cfg
+}
+
+// deviceHost is the in-memory host of a device (Options.Net): 10.0.1.n, in the
+// order the devices first dial.
+func (r *Relay) deviceHost(d *Device) udpsock.Network {
+	r.hostMu.Lock()
+	defer r.hostMu.Unlock()
+	if r.hosts == nil {
+		r.hosts = map[*Device]*memnet.Host{}
+	}
+	h := r.hosts[d]
+	if h == nil {
+		h = r.Opts.Net.Host(netip.AddrFrom4([4]byte{10, 0, 1, byte(len(r.hosts) + 1)}))
+		r.hosts[d] = h
+	}
+	return h
 }
 
 // Patient returns cfg with a handshake timeout for a call that is expected to

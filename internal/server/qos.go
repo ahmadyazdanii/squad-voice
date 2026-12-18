@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"squadvoice/internal/qos"
+	"squadvoice/internal/udpsock"
 )
 
 // qosReconcile is how often the QoS worker re-checks every user, in case a
@@ -57,7 +58,8 @@ func (s *Server) qosWorker() {
 		}
 		e := &qosEntry{dest: ep.addr}
 		if !qos.Skip(ep.addr) {
-			if f, err := m.Add(ep.conn, ep.addr); err == nil {
+			if sk, ok := udpsock.Socket(ep.conn); !ok {
+			} else if f, err := m.Add(sk, ep.addr); err == nil {
 				e.flow = f
 			}
 		}
