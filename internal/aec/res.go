@@ -2,7 +2,7 @@ package aec
 
 import "math"
 
-// The residual echo suppressor: a frequency domain gain (Wiener-like) that
+// The residual echo suppressor and output guard. The suppressor is a frequency domain gain (Wiener-like) that
 // attenuates what the linear filter left behind. It uses the echo estimate
 // removed by the linear stage and a measured residual-to-estimate ratio to
 // predict the residual echo power per bin, as speexdsp's preprocessor does
@@ -12,6 +12,17 @@ import "math"
 //
 // It works on 50 % overlapped sqrt-Hann windows, which delays its output by
 // one block (10 ms).
+//
+// The same stage holds the output guard, which always runs (also when the
+// suppression is off): the canceller may only take energy out of the
+// microphone signal, never add some. Whatever the filters did, in every bin of
+// every block the magnitude of the output spectrum is limited to that of the
+// microphone's (phase untouched). The canceller adds a time domain limit on
+// top: the energy of an output block may not exceed that of its microphone
+// block (see Canceller.Process). So a filter that does not match
+// the echo path (headphones, a wrong delay, a diverged filter) can at worst
+// pass the microphone through; it cannot put a filtered copy of the reference
+// (what the PC plays) into the voice that is sent.
 
 const (
 	resFloorDB = -35.0 // deepest attenuation of any bin
@@ -27,6 +38,12 @@ type res struct {
 	pe, py, gs []float32 // smoothed output power, echo estimate power, gain
 	gt         []float32
 	ea, eb     [fftLen]float32
+	ma, mz     [fftLen]float32 // windowed microphone, and zeros
+	dPrev      [blockLen]float32
+	mr, mi     []float32
+	guardOff   bool                           // tests only: fault injection
+	probe      func(zr, zi, mr, mi []float32) // tests only: sees every guarded block
+	guardHits  float64                        // fraction of bins the guard limited in the last block
 	er, ei     []float32
 	yr, yi     []float32
 	zr, zi     []float32
@@ -43,6 +60,7 @@ func newRes(d *dsp) *res {
 	mk := func() []float32 { return make([]float32, nBins) }
 	r.pe, r.py, r.gs, r.gt = mk(), mk(), mk(), mk()
 	r.er, r.ei, r.yr, r.yi, r.zr, r.zi = mk(), mk(), mk(), mk(), mk(), mk()
+	r.mr, r.mi = mk(), mk()
 	r.floor = float32(math.Pow(10, resFloorDB/20))
 	r.reset()
 	return r
@@ -51,6 +69,7 @@ func newRes(d *dsp) *res {
 func (r *res) reset() {
 	clear(r.ePrev[:])
 	clear(r.yPrev[:])
+	clear(r.dPrev[:])
 	clear(r.tail[:])
 	clear(r.pe)
 	clear(r.py)
@@ -63,8 +82,9 @@ func (r *res) reset() {
 // block takes one block of the linear output e and the echo estimate y that
 // was removed from it, and the expected residual-to-estimate power ratio lam
 // (0 means no far-end activity: pass through). It returns one block, delayed
-// by one block.
-func (r *res) block(e, y []float32, lam float64, out []float32) {
+// by one block. d is the microphone block that e was made from (the guard's
+// limit).
+func (r *res) block(e, y []float32, lam float64, d []float32, out []float32) {
 	const N = blockLen
 	for n := 0; n < N; n++ {
 		r.ea[n] = r.ePrev[n] * r.win[n]
@@ -72,9 +92,15 @@ func (r *res) block(e, y []float32, lam float64, out []float32) {
 		r.eb[n] = r.yPrev[n] * r.win[n]
 		r.eb[N+n] = y[n] * r.win[N+n]
 	}
+	for n := 0; n < N; n++ {
+		r.ma[n] = r.dPrev[n] * r.win[n]
+		r.ma[N+n] = d[n] * r.win[N+n]
+	}
 	copy(r.ePrev[:], e[:N])
 	copy(r.yPrev[:], y[:N])
+	copy(r.dPrev[:], d[:N])
 	r.d.fftReal2(r.ea[:], r.eb[:], r.er, r.ei, r.yr, r.yi)
+	r.d.fftReal2(r.ma[:], r.mz[:], r.mr, r.mi, r.tmp1[:nBins], r.tmp2[:nBins])
 
 	const ae, ay = 0.5, 0.5
 	eps := float32(fftLen) * 0.5
@@ -110,9 +136,20 @@ func (r *res) block(e, y []float32, lam float64, out []float32) {
 		gsum += float64(r.gt[i])
 	}
 	r.lastGain = gsum / (nBins - 2)
+	limited := 0
 	for i := 0; i < nBins; i++ {
-		r.zr[i] = r.er[i] * r.gt[i]
-		r.zi[i] = r.ei[i] * r.gt[i]
+		zr, zi := r.er[i]*r.gt[i], r.ei[i]*r.gt[i]
+		// Output guard: never louder than the microphone in this bin.
+		if pz, pm := zr*zr+zi*zi, r.mr[i]*r.mr[i]+r.mi[i]*r.mi[i]; pz > pm && !r.guardOff {
+			g := float32(math.Sqrt(float64(pm / pz)))
+			zr, zi = zr*g, zi*g
+			limited++
+		}
+		r.zr[i], r.zi[i] = zr, zi
+	}
+	r.guardHits = float64(limited) / nBins
+	if r.probe != nil {
+		r.probe(r.zr, r.zi, r.mr, r.mi)
 	}
 	// Second real signal of the packed inverse transform is unused: zeros.
 	clear(r.yr)

@@ -56,8 +56,8 @@ type Config struct {
 	// MaxDelayMs is the largest delay between reference and microphone the
 	// estimator searches for. Default 400, maximum 500.
 	MaxDelayMs int
-	// NoSuppressor disables the residual echo suppressor. With it the output
-	// is delayed by 10 ms (one block); without, the canceller adds no delay.
+	// NoSuppressor disables the residual echo suppressor (the linear canceller
+	// and the output guard remain; the output is delayed by 10 ms either way).
 	NoSuppressor bool
 	// AsyncDelay runs the delay estimator (about 2 ms of CPU every 0.24 s) on
 	// a worker goroutine instead of in the Process call that is due: Process
@@ -122,6 +122,8 @@ type Canceller struct {
 	dBlk, xBlk, eBlk, yBlk, oBlk [blockLen]float32
 	tmpBlk                       [blockLen]float32
 	refS                         [FrameSize]float32
+	micE                         float64 // energy of the previous microphone block (the output's)
+	noGuard                      bool    // tests only: fault injection
 
 	// Asynchronous delay estimation (Config.AsyncDelay).
 	async  bool
@@ -173,21 +175,17 @@ func New(cfg Config) *Canceller {
 		go c.worker(c.jobs)
 	}
 	c.m = newMDF(c.d, k)
-	if !cfg.NoSuppressor {
-		c.r = newRes(c.d)
-	}
+	c.r = newRes(c.d)
 	c.maxL = cfg.MaxDelayMs * 8
 	c.Reset()
 	return c
 }
 
 // Latency is the number of samples by which the output lags the microphone
-// input: 0 without the suppressor, 480 (10 ms) with it.
+// input: always 480 (10 ms), the delay of the output guard (see res.go), which
+// runs with and without the residual echo suppressor.
 func (c *Canceller) Latency() int {
-	if c.r != nil {
-		return blockLen
-	}
-	return 0
+	return blockLen
 }
 
 // Reset forgets the delay, the filters and all statistics.
@@ -209,6 +207,7 @@ func (c *Canceller) Reset() {
 	c.refDec.reset()
 	c.trk.reset()
 	c.frames = 0
+	c.micE = 0
 }
 
 // Stats returns the current estimates.
@@ -261,6 +260,11 @@ func (c *Canceller) Process(mic, ref, out []float32) {
 	c.refDec.push(c.refS[:])
 	for b := 0; b < 2; b++ {
 		mb := mic[b*blockLen : (b+1)*blockLen]
+		micE := 0.0
+		for _, v := range mb {
+			v = sane(v)
+			micE += float64(v) * float64(v)
+		}
 		c.prepMic(mb, c.dBlk[:])
 		c.micDec.push(mb) // before out, which may alias mic, is written
 		c.alignedRef(c.tmpBlk[:])
@@ -276,15 +280,14 @@ func (c *Canceller) Process(mic, ref, out []float32) {
 			clear(c.yBlk[:])
 		}
 		o := c.eBlk[:]
-		if c.r != nil {
-			lam := 0.0
-			if c.m.activeBlocks > 0 && c.m.sxxSm > activeSxx*blockLen {
-				lam = c.m.lam
-			}
-			c.r.block(c.eBlk[:], c.yBlk[:], lam, c.oBlk[:])
-			o = c.oBlk[:]
+		lam := 0.0
+		if !c.cfg.NoSuppressor && c.m.activeBlocks > 0 && c.m.sxxSm > activeSxx*blockLen {
+			lam = c.m.lam
 		}
+		c.r.block(c.eBlk[:], c.yBlk[:], lam, c.dBlk[:], c.oBlk[:])
+		o = c.oBlk[:]
 		dst := out[b*blockLen : (b+1)*blockLen]
+		eo0 := 0.0
 		for n := range dst {
 			v := float64(o[n]) + preemph*c.deemph
 			c.deemph = v
@@ -299,7 +302,17 @@ func (c *Canceller) Process(mic, ref, out []float32) {
 				c.deemph = 0
 			}
 			dst[n] = f
+			eo0 += float64(f) * float64(f)
 		}
+		// Time domain guard: the block (which belongs to the microphone block
+		// before this one) may not hold more energy than that microphone block.
+		if eo0 > c.micE && !c.noGuard {
+			g := float32(math.Sqrt(c.micE / eo0))
+			for n := range dst {
+				dst[n] *= g
+			}
+		}
+		c.micE = micE
 		c.mCount += blockLen
 		c.rp += blockLen * c.rate
 	}
