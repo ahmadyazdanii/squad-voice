@@ -266,6 +266,7 @@ func New(opt Options) (*Engine, error) {
 	}
 	e.echo.pair = audio.NewRefPairer(0)
 	e.cap = captureState{chain: dsp.NewCaptureChain(), enc: enc, testEnc: tenc, testDec: tdec, take: e.echo.pair.Take}
+	e.cap.chain.EchoRefReady = e.echo.pair.Ready
 	e.ren.lim = dsp.NewSoftLimiter()
 	e.levelBits.Store(f64bits(dsp.FloorDB))
 	e.peakBits.Store(f64bits(dsp.FloorDB))

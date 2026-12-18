@@ -123,8 +123,12 @@ func newEstimator() *estimator {
 func (e *estimator) estimate(mic, ref *decimator, maxLag int) (delay, conf, tMid float64, ok bool) {
 	seg := gccSeg
 	if mic.n < seg+gccMaxLag {
-		seg = mic.n - gccMaxLag
-		if seg < 3200 {
+		// Early in a call (or after a reset): what there is. The reference
+		// before the start of the stream is silence, so a delay longer than the
+		// time elapsed cannot be found yet, and the confidence threshold decides
+		// whether what is found is distinct.
+		seg = min(mic.n, gccSeg)
+		if seg < 2400 {
 			return 0, 0, 0, false
 		}
 	}

@@ -73,6 +73,7 @@ type captureState struct {
 	// the canceller was last restarted for.
 	take   func([]float32)
 	echoEp uint32
+	diagN  int
 	// ring keeps the last three processed frames: the gate can ask for up to
 	// two frames before the one it opens on (see dsp.Gate.LookBack).
 	ring    [3][frameSamples]float32
@@ -182,6 +183,9 @@ func (e *Engine) onCapture(frame []float32) {
 	}
 
 	send, last := c.chain.Process(frame, e.ptt.Load())
+	if c.applied.echo != nil {
+		e.publishDiag(c.applied.echo)
+	}
 	pos := c.ringPos
 	copy(c.ring[pos][:], frame)
 	c.ringPos = (pos + 1) % len(c.ring)

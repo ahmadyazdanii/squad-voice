@@ -38,12 +38,15 @@ const (
 	// FrameSize is the number of samples per Process call (20 ms).
 	FrameSize = 960
 
-	refRingLen = 1 << 16
-	pcmScale   = 32768.0
-	leadTarget = 480.0  // where the direct echo path should sit in the filter (samples)
-	leadTol    = 360.0  // re-align when it is further away than this
-	estEvery   = 12     // frames between delay estimates (0.24 s)
-	dcRadius   = 0.9997 // DC notch, corner about 2 Hz: negligible phase shift in speech
+	refRingLen       = 1 << 16
+	pcmScale         = 32768.0
+	leadTarget       = 480.0  // where the direct echo path should sit in the filter (samples)
+	leadTol          = 360.0  // re-align when it is further away than this
+	estEvery         = 12     // frames between delay estimates (0.24 s)
+	estEveryUnlocked = 4      // and while no delay is locked (0.08 s)
+	warmFrames       = 60     // frames of reference activity (1.2 s) of the warm-up
+	slowBlocks       = 100    // active blocks after a reset in which the residual model learns fast
+	dcRadius         = 0.9997 // DC notch, corner about 2 Hz: negligible phase shift in speech
 )
 
 // Config selects the canceller's size and features. The zero value of every
@@ -90,6 +93,20 @@ type Stats struct {
 	// DoubleTalk is true when the output holds clearly more than the expected
 	// residual echo, i.e. a near-end talker is probably active.
 	DoubleTalk bool
+	// RefDB is the recent level of the reference in dBFS (-100 when silent).
+	RefDB float64
+	// ReductionDB is how much quieter the output was than the microphone, in
+	// dB, over the recent frames in which only the far end was heard (the
+	// suppressor included; 0 until there were such frames).
+	ReductionDB float64
+	// Evidence reports that the microphone is known to hold an echo of the
+	// reference (the filter made a difference, or the levels follow each other).
+	Evidence bool
+	// EchoOnly says that, in the last frame, the far end was audible and the
+	// output holds no near-end speech: whatever is left in the output is
+	// residual echo and must not open a voice gate. It is also set while the
+	// canceller is warming up (see Warm) and has no evidence of an echo yet.
+	EchoOnly bool
 }
 
 type chanState struct {
@@ -123,7 +140,12 @@ type Canceller struct {
 	tmpBlk                       [blockLen]float32
 	refS                         [FrameSize]float32
 	micE                         float64 // energy of the previous microphone block (the output's)
-	noGuard                      bool    // tests only: fault injection
+	refDB, redD, redO, redDB     float64
+	micFrameE                    float64
+	refHang                      int
+	warm                         int // frames of reference activity left in which an unproven echo is assumed
+	echoOnly                     bool
+	noGuard                      bool // tests only: fault injection
 
 	// Asynchronous delay estimation (Config.AsyncDelay).
 	async  bool
@@ -176,6 +198,7 @@ func New(cfg Config) *Canceller {
 	}
 	c.m = newMDF(c.d, k)
 	c.r = newRes(c.d)
+	c.r.off = cfg.NoSuppressor
 	c.maxL = cfg.MaxDelayMs * 8
 	c.Reset()
 	return c
@@ -187,6 +210,16 @@ func New(cfg Config) *Canceller {
 func (c *Canceller) Latency() int {
 	return blockLen
 }
+
+// EchoOnly reports Stats().EchoOnly without the rest.
+func (c *Canceller) EchoOnly() bool { return c.echoOnly }
+
+// Warm arms the warm-up: during the next warmFrames frames in which the
+// reference is audible and no echo has been proven yet, EchoOnly is set
+// whatever the microphone holds. It is for the moment the output has just
+// switched to loudspeakers, when the first second of an echo cannot be told
+// from near-end speech.
+func (c *Canceller) Warm() { c.warm = warmFrames }
 
 // Reset forgets the delay, the filters and all statistics.
 func (c *Canceller) Reset() {
@@ -208,11 +241,14 @@ func (c *Canceller) Reset() {
 	c.trk.reset()
 	c.frames = 0
 	c.micE = 0
+	c.refDB, c.redD, c.redO, c.redDB = -100, 0, 0, 0
+	c.warm, c.refHang = 0, 0
+	c.echoOnly = false
 }
 
 // Stats returns the current estimates.
 func (c *Canceller) Stats() Stats {
-	s := Stats{ERLE: c.m.erleDB, DoubleTalk: c.m.dt}
+	s := Stats{ERLE: c.m.erleDB, DoubleTalk: c.m.dt, RefDB: c.refDB, ReductionDB: c.redDB, Evidence: c.echoEvidence(), EchoOnly: c.echoOnly}
 	s.Converged = c.m.activeBlocks > 8 && c.m.erleDB >= 10
 	if c.trk.valid {
 		s.DelayLocked = true
@@ -249,6 +285,7 @@ func (c *Canceller) Process(mic, ref, out []float32) {
 		}
 		return
 	}
+	c.micFrameE = 0
 	// Reference into the ring and the delay estimator's decimators. The
 	// microphone is copied block by block below (out may alias mic).
 	for i, v := range ref {
@@ -265,6 +302,7 @@ func (c *Canceller) Process(mic, ref, out []float32) {
 			v = sane(v)
 			micE += float64(v) * float64(v)
 		}
+		c.micFrameE += micE
 		c.prepMic(mb, c.dBlk[:])
 		c.micDec.push(mb) // before out, which may alias mic, is written
 		c.alignedRef(c.tmpBlk[:])
@@ -284,7 +322,7 @@ func (c *Canceller) Process(mic, ref, out []float32) {
 		if !c.cfg.NoSuppressor && c.m.activeBlocks > 0 && c.m.sxxSm > activeSxx*blockLen {
 			lam = c.m.lam
 		}
-		c.r.block(c.eBlk[:], c.yBlk[:], lam, c.dBlk[:], c.oBlk[:])
+		c.r.block(c.eBlk[:], c.yBlk[:], c.xBlk[:], lam, c.dBlk[:], !c.trk.valid || c.m.activeBlocks < slowBlocks, c.echoEvidence(), c.oBlk[:])
 		o = c.oBlk[:]
 		dst := out[b*blockLen : (b+1)*blockLen]
 		eo0 := 0.0
@@ -318,6 +356,44 @@ func (c *Canceller) Process(mic, ref, out []float32) {
 	}
 	c.frames++
 	c.updateDelay()
+	c.frameStats(mic, out)
+}
+
+// frameStats updates the per-frame figures behind Stats. mic must still hold
+// the input (out is a different slice) or the call is made with the same slice
+// (then the reduction reads 0 dB, which only costs the statistic).
+func (c *Canceller) frameStats(_, out []float32) {
+	var rp, op float64
+	for _, v := range c.refS {
+		rp += float64(v) * float64(v)
+	}
+	for _, v := range out[:FrameSize] {
+		op += float64(v) * float64(v)
+	}
+	rdb := 10 * math.Log10(rp/FrameSize+1e-10)
+	c.refDB += 0.5 * (rdb - c.refDB)
+	refAudible := rdb > -70
+	far := c.r.farActive && !c.r.nearEnd
+	hold := false
+	if refAudible {
+		c.refHang = 15 // the echo outlasts the reference
+	} else if c.refHang > 0 {
+		c.refHang--
+	}
+	if c.warm > 0 && c.refHang > 0 {
+		if refAudible {
+			c.warm--
+		}
+		hold = !c.echoEvidence()
+	}
+	c.echoOnly = far || hold
+	if far {
+		c.redD = 0.9*c.redD + 0.1*c.micFrameE
+		c.redO = 0.9*c.redO + 0.1*op
+		if c.redD > 0 {
+			c.redDB = math.Max(0, math.Min(60, 10*math.Log10((c.redD+1e-12)/(c.redO+1e-12))))
+		}
+	}
 }
 
 // prepMic scales, DC-notches and pre-emphasizes one block of the microphone.
@@ -340,6 +416,12 @@ func filterBlock(s *chanState, in, out []float32, sanitize bool) {
 		out[n] = float32(y - preemph*s.p1)
 		s.p1 = y
 	}
+}
+
+// echoEvidence says that the microphone does hold an echo of the reference:
+// the linear filter has made a difference (3 dB).
+func (c *Canceller) echoEvidence() bool {
+	return c.m.activeBlocks > 8 && c.m.erleHold >= 3
 }
 
 func (c *Canceller) get(i int) float32 {
@@ -382,18 +464,27 @@ func (c *Canceller) updateDelay() {
 		if have && r.ok {
 			c.applyDelay(r.d, r.tMid)
 		}
-		if c.frames%estEvery == 0 {
+		if c.frames%c.estPeriod() == 0 {
 			c.startJob()
 		}
 		return
 	}
-	if c.frames%estEvery != 0 {
+	if c.frames%c.estPeriod() != 0 {
 		return
 	}
 	d, _, tMid, ok := c.est.estimate(&c.micDec, &c.refDec, c.maxL)
 	if ok {
 		c.applyDelay(d, tMid)
 	}
+}
+
+// estPeriod is how many frames lie between delay estimates: more often while
+// no delay is locked.
+func (c *Canceller) estPeriod() int {
+	if c.trk.valid {
+		return estEvery
+	}
+	return estEveryUnlocked
 }
 
 // applyDelay folds one delay estimate into the model and realigns.
@@ -424,7 +515,10 @@ func (c *Canceller) startJob() {
 		return
 	}
 	j := c.job
-	seg := min(gccSeg, c.micDec.n-gccMaxLag)
+	seg := gccSeg
+	if c.micDec.n < gccSeg+gccMaxLag {
+		seg = min(c.micDec.n, gccSeg)
+	}
 	from := max(0, c.micDec.n-max(seg, 0)-gccMaxLag)
 	j.mic.copyWindow(&c.micDec, from)
 	j.ref.copyWindow(&c.refDec, from)

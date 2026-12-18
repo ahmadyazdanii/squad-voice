@@ -182,6 +182,15 @@ func (p *RefPairer) Take(dst []float32) {
 	p.r = src
 }
 
+// Ready reports that the loopback is delivering and a frame can be paired: it
+// is live and the ring holds what Take needs (false before the first frames
+// arrived and after an underrun, until the ring has refilled).
+func (p *RefPairer) Ready() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.live && p.primed
+}
+
 // Stats returns the counters.
 func (p *RefPairer) Stats() PairStats {
 	p.mu.Lock()

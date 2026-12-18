@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"squadvoice/internal/aec/sim"
 	"squadvoice/internal/audio"
 	"squadvoice/internal/config"
 )
@@ -20,6 +21,9 @@ type echoFake struct {
 	loops    []*fakeLoop
 	renState func(audio.State)
 	capState func(audio.State)
+	// refScript, when set, is what a loopback delivers instead of silence (once,
+	// from its first sample at the next frame; silence afterwards).
+	refScript atomic.Pointer[scriptSrc]
 }
 
 func (f *echoFake) NewCapture(on func([]float32), st func(audio.State)) audio.CaptureStream {
@@ -49,7 +53,7 @@ func (f *echoFake) OutputFormFactor(id string) (audio.FormFactor, error) {
 }
 
 func (f *echoFake) NewLoopback(on func([]float32), st func(audio.State)) audio.LoopbackStream {
-	l := &fakeLoop{on: on, st: st}
+	l := &fakeLoop{on: on, st: st, script: &f.refScript}
 	f.mu.Lock()
 	f.loops = append(f.loops, l)
 	f.mu.Unlock()
@@ -95,6 +99,7 @@ func (f *echoFake) sendRenState(s audio.State) {
 type fakeLoop struct {
 	on      func([]float32)
 	st      func(audio.State)
+	script  *atomic.Pointer[scriptSrc]
 	run     atomic.Bool
 	dev     atomic.Pointer[string]
 	starts  atomic.Int32
@@ -124,6 +129,15 @@ func (l *fakeLoop) Start(id string) {
 			case <-l.stop:
 				return
 			case <-tk.C:
+				clear(buf)
+				if l.script != nil {
+					if sc := l.script.Load(); sc != nil {
+						if sc.pos < len(sc.data) {
+							copy(buf, sc.data[sc.pos:])
+						}
+						sc.pos += len(buf)
+					}
+				}
 				l.on(buf)
 			}
 		}
@@ -340,6 +354,64 @@ func TestEchoNeedsLoopbackSupport(t *testing.T) {
 	waitFor(t, "audio", func() bool { return n.e.Snapshot().AudioRunning })
 	if st := status(n); st != EchoStatusOff {
 		t.Errorf("status %q", st)
+	}
+	n.e.SetMicTest(false)
+}
+
+// The reported case: the headphones go away, the default output becomes the
+// speakers, and the far end must not hear itself. The canceller has to become
+// active by itself and the frames that follow must be suppressed.
+func TestEchoOutputSwitchesToSpeakersMidCall(t *testing.T) {
+	n, f := echoNode(t, config.EchoAuto, "", map[string]audio.FormFactor{"": audio.FormFactorHeadphones, "spk": audio.FormFactorSpeakers})
+	n.e.SetMicTest(true)
+	waitFor(t, "audio", func() bool { return n.e.Snapshot().AudioRunning })
+	f.sendRenState(audio.State{Phase: audio.PhaseRunning, DeviceID: "usb"})
+	f.setFF("usb", audio.FormFactorHeadphones)
+	waitStatus(t, n, EchoStatusHeadphones)
+	if r, _ := f.running(); r != 0 {
+		t.Fatal("loopback runs on headphones")
+	}
+	if n.e.Snapshot().EchoDiag.Active {
+		t.Fatal("diagnostics active on headphones")
+	}
+
+	// 7 s of far-end speech through a small loudspeaker and a room, 9 dB louder
+	// at the microphone than a talker would be.
+	const sec = 7
+	sc := sim.NewScene(sec*audio.SampleRate, 5, 0.1, 0.085, 0.25, 40, sim.Speaker{TiltDB: -4, Knee: 0.25, H2: 0.1, H3: 0.08})
+	mic := sim.Add(sc.Echo, sim.Noise(len(sc.Echo), 6, 0.0003))
+	f.refScript.Store(&scriptSrc{data: sc.Ref})
+
+	f.setFF("spk", audio.FormFactorSpeakers)
+	f.sendRenState(audio.State{Phase: audio.PhaseRunning, DeviceID: "spk"})
+	waitStatus(t, n, EchoStatusSpeakers)
+	waitFor(t, "loopback", func() bool { r, _ := f.running(); return r == 1 })
+	f.c().setScript(mic)
+	start := time.Now()
+
+	// From 1.5 s on, the microphone level after the canceller must be far below
+	// the echo (-21 dBFS), and the diagnostics must report it.
+	var loud, total int
+	for time.Since(start) < 6500*time.Millisecond {
+		time.Sleep(10 * time.Millisecond)
+		if time.Since(start) < 1500*time.Millisecond {
+			continue
+		}
+		total++
+		if n.e.Snapshot().MicLevelDB > -45 {
+			loud++
+		}
+	}
+	d := n.e.Snapshot().EchoDiag
+	t.Logf("after the switch: %d of %d level samples above -45 dBFS; diag %+v", loud, total, d)
+	if !d.Active || !d.Locked {
+		t.Errorf("diagnostics %+v: not active and locked", d)
+	}
+	if d.ReductionDB < 20 {
+		t.Errorf("reported reduction %.1f dB", d.ReductionDB)
+	}
+	if loud*10 > total { // at most 10 %
+		t.Errorf("%d of %d level samples above -45 dBFS: the echo gets through", loud, total)
 	}
 	n.e.SetMicTest(false)
 }

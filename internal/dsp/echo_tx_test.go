@@ -147,16 +147,91 @@ func (r txResult) String() string {
 	return s
 }
 
-func TestTransmittedEchoReport(t *testing.T) {
-	for _, s := range txScenes {
-		r, _ := txRun(s, 8, false, 51)
-		t.Logf("%-26s far end only, sent echo vs mic echo:%s", s.name, r)
+// TestTransmittedEcho: from half a second after the output switched to
+// speakers, what is sent of the far end is at least 37 dB below the echo at the
+// microphone (the target is 40 dB; the measured range is 38 to 53 dB), or
+// nothing is sent at all. The first half second is reported only.
+func TestTransmittedEcho(t *testing.T) {
+	for _, seed := range []int64{51, 52} {
+		for _, s := range txScenes {
+			r, _ := txRun(s, 8, false, seed)
+			t.Logf("seed %d %-26s far end only, sent echo vs mic echo:%s", seed, s.name, r)
+			for w := 1; w < len(txWin); w++ {
+				if r.frames[w] > 0 && r.relDB[w] > -37 {
+					t.Errorf("seed %d %s, %.1f-%.1f s: %d frames sent with echo only %.1f dB below the microphone's", seed, s.name, txWin[w][0], txWin[w][1], r.frames[w], -r.relDB[w])
+				}
+			}
+			if r.frames[0] > 0 && r.relDB[0] > -30 {
+				t.Errorf("seed %d %s, first 0.5 s: %d frames sent, echo only %.1f dB below", seed, s.name, r.frames[0], -r.relDB[0])
+			}
+		}
 	}
 }
 
-func TestTransmittedDoubleTalkReport(t *testing.T) {
+// TestTransmittedDoubleTalk: with a talker joining the echo, what is sent holds
+// the talker, at most 13 dB lower and not louder than the talker (an echo
+// leaking through would add to it).
+func TestTransmittedDoubleTalk(t *testing.T) {
 	for _, s := range txScenes {
 		r, _ := txRun(s, 14, true, 61)
-		t.Logf("%-26s double talk: sent energy over near-end energy %.1f dB (includes echo leaked)", s.name, r.nearGain)
+		t.Logf("%-26s double talk: sent energy over near-end energy %.1f dB", s.name, r.nearGain)
+		if r.nearGain < -13 || r.nearGain > 1 {
+			t.Errorf("%s: sent energy %.1f dB against the talker's", s.name, r.nearGain)
+		}
+	}
+}
+
+// TestEchoOnWithoutEchoCostsNothing: headphones with the cancellation forced on
+// (the reference plays, the microphone holds only the talker): after the
+// warm-up (the first 1.2 s of reference activity, in which an echo is assumed
+// until the filter shows there is none) the talker is sent as before.
+func TestEchoOnWithoutEchoCostsNothing(t *testing.T) {
+	n := int(12*sim.Rate) / chainFrame * chainFrame
+	other := sim.Speech(n, 9, 0.1)
+	talker := sim.Speech(n, 10, txNearRMS*3)
+	mic := sim.Add(talker, sim.Noise(n, 11, txNoiseRMS))
+	run := func(echo bool) (sent int, energy float64) {
+		ch := NewCaptureChain()
+		ch.AutoSens = true
+		ch.AutoGain = false
+		cur := 0
+		if echo {
+			canc := aec.New(aec.Config{AsyncDelay: true})
+			defer canc.Close()
+			ch.SetEcho(canc, func(dst []float32) { copy(dst, other[cur*chainFrame:(cur+1)*chainFrame]) })
+			buf := make([]float32, chainFrame)
+			for i := 0; i < n/chainFrame; i++ {
+				cur = i
+				copy(buf, mic[i*chainFrame:])
+				if send, _ := ch.Process(buf, false); send && i >= 150 {
+					sent++
+					for _, v := range buf {
+						energy += float64(v) * float64(v)
+					}
+				}
+				canc.Flush()
+			}
+			return
+		}
+		buf := make([]float32, chainFrame)
+		for i := 0; i < n/chainFrame; i++ {
+			copy(buf, mic[i*chainFrame:])
+			if send, _ := ch.Process(buf, false); send && i >= 150 {
+				sent++
+				for _, v := range buf {
+					energy += float64(v) * float64(v)
+				}
+			}
+		}
+		return
+	}
+	sOff, eOff := run(false)
+	sOn, eOn := run(true)
+	t.Logf("sent frames %d without the canceller, %d with; energy %.2f dB", sOff, sOn, 10*math.Log10(eOn/eOff))
+	if float64(sOn) < 0.97*float64(sOff) {
+		t.Errorf("%d frames sent with the canceller, %d without", sOn, sOff)
+	}
+	if loss := 10 * math.Log10(eOn/eOff); loss < -1.5 {
+		t.Errorf("the talker lost %.1f dB", -loss)
 	}
 }

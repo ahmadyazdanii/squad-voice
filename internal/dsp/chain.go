@@ -30,6 +30,15 @@ type EchoCanceller interface {
 	Reset()
 }
 
+// echoJudge is what a canceller may add: it tells, after Process, that the
+// frame holds nothing but residual echo (the far end was audible and no
+// near-end speech was found), and it can be told that the output has just
+// switched to loudspeakers (Warm), when an echo is assumed until it is proven.
+type echoJudge interface {
+	EchoOnly() bool
+	Warm()
+}
+
 // CaptureChain runs the capture side: input gain -> high-pass -> echo
 // canceller (when set) -> noise suppressor -> level measurement -> AGC -> gate decision. The gate level is
 // measured before the AGC so the threshold is relative to the microphone
@@ -67,7 +76,19 @@ type CaptureChain struct {
 	echo      EchoCanceller
 	echoRef   func(dst []float32)
 	echoReset bool
-	refBuf    [chainFrame]float32
+	// warmOnReset: the next reset is a new echo path (the output switched), not
+	// a gap in the audio: arm the canceller's warm-up.
+	warmOnReset bool
+	refBuf      [chainFrame]float32
+	// EchoRefReady, when set, tells whether the reference stream is delivering
+	// (the loopback of the echo canceller has started). While it is not, the
+	// microphone may carry echo that nothing can be subtracted from, and the
+	// frames count as echo only for up to echoRefWaitFrames in a row.
+	EchoRefReady func() bool
+	refWait      int
+	// EchoOnly is whether the last frame was taken for residual echo: it did
+	// not open the gate and did not move the AGC or the noise floor.
+	EchoOnly bool
 
 	// Now returns a monotonic time in nanoseconds; tests replace it.
 	Now func() int64
@@ -110,9 +131,11 @@ func (c *CaptureChain) Process(frame []float32, pttHeld bool) (send, last bool) 
 	ApplyGain(frame, c.gainLin)
 	sanitize(frame)
 	c.HP.Process(frame)
+	echoOnly := false
 	if c.echo != nil {
-		c.cancelEcho(frame)
+		echoOnly = c.cancelEcho(frame)
 	}
+	c.EchoOnly = echoOnly
 
 	eff := c.Noise
 	if eff == NoiseAI && c.aiCool > 0 {
@@ -124,7 +147,11 @@ func (c *CaptureChain) Process(frame []float32, pttHeld bool) (send, last bool) 
 
 	c.LevelDB = RMSdBFS(frame)
 	if c.AutoGain {
-		c.AGC.Process(frame)
+		if echoOnly {
+			c.AGC.Hold(frame)
+		} else {
+			c.AGC.Process(frame)
+		}
 	}
 	if c.AutoSens && c.Gate.Mode() == GateVoice {
 		if t, ok := c.Floor.Threshold(); ok {
@@ -143,8 +170,16 @@ func (c *CaptureChain) Process(frame []float32, pttHeld bool) (send, last bool) 
 			gateLevel = FloorDB
 		}
 	}
+	if echoOnly {
+		// What is left of an echo is no voice: it does not open the gate (a push
+		// to talk key still sends the frame, which is as quiet as the suppressor
+		// made it).
+		gateLevel, voice = FloorDB, -1
+	}
 	send, last = c.Gate.UpdateVoice(gateLevel, pttHeld, voice)
-	c.Floor.Update(c.LevelDB, c.Gate.Open())
+	if !echoOnly {
+		c.Floor.Update(c.LevelDB, c.Gate.Open())
+	}
 	return send, last
 }
 
@@ -162,6 +197,8 @@ func (c *CaptureChain) SetEcho(ec EchoCanceller, ref func(dst []float32)) {
 		return
 	}
 	c.echo, c.echoRef, c.echoReset = ec, ref, ec != nil
+	c.warmOnReset = ec != nil
+	c.refWait = 0
 	c.Floor.Reset(true)
 }
 
@@ -170,7 +207,7 @@ func (c *CaptureChain) EchoActive() bool { return c.echo != nil }
 
 // ResetEcho makes the canceller start over at the next frame (after a device
 // change); no effect when it is off.
-func (c *CaptureChain) ResetEcho() { c.echoReset = c.echo != nil }
+func (c *CaptureChain) ResetEcho() { c.echoReset = c.echo != nil; c.warmOnReset = c.echo != nil }
 
 // SkipEcho is for frames that do not go through the chain while the canceller
 // is set (the microphone is muted): the reference of the frame is consumed so
@@ -184,13 +221,33 @@ func (c *CaptureChain) SkipEcho() {
 	c.echoReset = true
 }
 
-func (c *CaptureChain) cancelEcho(frame []float32) {
+// echoRefWaitFrames is how long (1 s) frames count as echo while the reference
+// stream is not there.
+const echoRefWaitFrames = 50
+
+// cancelEcho runs the canceller on the frame and reports whether the frame is
+// to be taken for residual echo.
+func (c *CaptureChain) cancelEcho(frame []float32) bool {
+	j, _ := c.echo.(echoJudge)
 	if c.echoReset {
 		c.echo.Reset()
 		c.echoReset = false
+		if c.warmOnReset && j != nil {
+			j.Warm()
+		}
+		c.warmOnReset = false
 	}
 	c.echoRef(c.refBuf[:])
 	c.echo.Process(frame, c.refBuf[:], frame)
+	if c.EchoRefReady != nil && !c.EchoRefReady() {
+		if c.refWait < echoRefWaitFrames {
+			c.refWait++
+			return true
+		}
+		return false
+	}
+	c.refWait = 0
+	return j != nil && j.EchoOnly()
 }
 
 // LookBack is Gate.LookBack for the last frame.

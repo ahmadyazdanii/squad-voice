@@ -45,7 +45,70 @@ const (
 	EchoStatusHeadset    = "Off (headset)"
 )
 
+// EchoDiagView is what the echo canceller found out, for the settings page
+// and for debugging a real room (see Snapshot.EchoDiag).
+type EchoDiagView struct {
+	// Active: the canceller is running and has produced figures.
+	Active bool
+	// Locked: the delay between the reference and the microphone is known;
+	// DelayMs is that delay.
+	Locked  bool
+	DelayMs float64
+	// ReductionDB is how much quieter the sent signal was than the microphone
+	// while only the far end was heard; 0 until there was such a moment.
+	ReductionDB float64
+	// ERLE is the linear filter's own echo return loss enhancement.
+	ERLE float64
+	// RefDB is the level of the reference (what the speakers play), -100 when
+	// silent.
+	RefDB float64
+	// Evidence: the microphone is known to hold an echo.
+	Evidence bool
+	// Underruns counts frames in which the reference stream had too little;
+	// RefReady is false while it is not delivering.
+	Underruns uint64
+	RefReady  bool
+}
+
+// echoStats is what a canceller offers for EchoDiagView.
+type echoStats interface{ Stats() aec.Stats }
+
+// diagEvery is how many capture frames lie between two publications (0.5 s).
+const diagEvery = 25
+
+// publishDiag runs on the capture thread.
+func (e *Engine) publishDiag(ec dsp.EchoCanceller) {
+	c := &e.cap
+	c.diagN++
+	if c.diagN%diagEvery != 0 {
+		return
+	}
+	s, ok := ec.(echoStats)
+	if !ok {
+		return
+	}
+	st := s.Stats()
+	ps := e.echo.pair.Stats()
+	e.echo.diag.Store(&EchoDiagView{
+		Active: true, Locked: st.DelayLocked, DelayMs: st.DelayMs, ReductionDB: st.ReductionDB, ERLE: st.ERLE,
+		RefDB: st.RefDB, Evidence: st.Evidence, Underruns: ps.Underruns, RefReady: e.echo.pair.Ready(),
+	})
+}
+
+// diagView is the last published figures, or the zero view when the canceller
+// is not in use.
+func (e *Engine) diagView() EchoDiagView {
+	if e.echo.use.Load() == nil {
+		return EchoDiagView{}
+	}
+	if d := e.echo.diag.Load(); d != nil {
+		return *d
+	}
+	return EchoDiagView{}
+}
+
 type echoState struct {
+	diag atomic.Pointer[EchoDiagView]
 	pair *audio.RefPairer
 	// epoch grows when the devices change; the capture thread then restarts
 	// the canceller.
@@ -158,6 +221,7 @@ func (e *Engine) syncEchoLocked() {
 		}
 		e.echo.pair.Reset()
 		e.echo.loop = f.NewLoopback(e.echo.pair.Write, e.onLoopState)
+		e.echo.diag.Store(nil)
 		e.echo.use.Store(e.echo.canc)
 		e.echo.loop.Start(e.cfg.Get().OutputDevice)
 	case !want && e.echo.loop != nil:
