@@ -213,6 +213,14 @@ func (s *Store) remove(name string) error {
 		return errors.New("relay: the data directory was opened read-only")
 	}
 	err := os.Remove(s.path(name))
+	// On Windows a file that another program has open (a virus scanner, an
+	// indexer, a reader of ours) cannot be deleted until it lets go: the error is
+	// a sharing violation, which is not an ErrPermission, so any error is tried
+	// again for a short while.
+	for i := 0; err != nil && !errors.Is(err, fs.ErrNotExist) && runtime.GOOS == "windows" && i < 40; i++ {
+		time.Sleep(25 * time.Millisecond)
+		err = os.Remove(s.path(name))
+	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -227,6 +235,14 @@ func (s *Store) remove(name string) error {
 func (s *Store) readFile(name string) (b []byte, ok bool, err error) {
 	p := s.path(name)
 	f, err := os.Open(p)
+	// On Windows a file is for a moment closed to everyone while another program
+	// has it open without sharing, or while a new version is renamed over it (the
+	// error is a sharing violation or access denied). That is not a file that
+	// cannot be read.
+	for i := 0; err != nil && !errors.Is(err, fs.ErrNotExist) && runtime.GOOS == "windows" && i < 40; i++ {
+		time.Sleep(25 * time.Millisecond)
+		f, err = os.Open(p)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}
