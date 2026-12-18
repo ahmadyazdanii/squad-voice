@@ -127,9 +127,13 @@ func TestDownlinkLossShowsOnlyOnTheAffectedPerson(t *testing.T) {
 	pa.impairDir(false, 0.3, 0) // only what Al receives is bad
 	wait := bgFrames(t, h.cli, 150, 1)
 	defer wait()
+	// The drops are random and every reading covers a short window, so Al's own
+	// reading is checked together with the others' (a single later reading could
+	// fall just under 15%: 13% once in CI).
 	eventually(t, 10*time.Second, "Al's downlink loss reaches everyone", func() bool {
 		l := lossOf(t, b.Session, aid)
-		return l >= 15 && l <= 45 && lossOf(t, h.cli, aid) >= 15 && a.Status().UpLossPct == 0
+		st := a.Status()
+		return l >= 15 && l <= 45 && lossOf(t, h.cli, aid) >= 15 && st.UpLossPct == 0 && st.DownLossPct >= 15
 	})
 	if l := lossOf(t, b.Session, bid); l != 0 {
 		t.Fatalf("Bo shows %d%%", l)
@@ -137,8 +141,7 @@ func TestDownlinkLossShowsOnlyOnTheAffectedPerson(t *testing.T) {
 	if l := lossOf(t, b.Session, hostID); l != 0 {
 		t.Fatalf("host shows %d%%", l)
 	}
-	st := a.Status()
-	if st.DownLossPct < 15 || st.UpLossPct != 0 {
+	if st := a.Status(); st.DownLossPct <= 0 || st.UpLossPct != 0 {
 		t.Fatalf("Al's own view: up %d%% down %d%%", st.UpLossPct, st.DownLossPct)
 	}
 }
