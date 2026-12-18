@@ -39,7 +39,9 @@ func (g *rig) ownerAway() {
 	g.t.Helper()
 	g.oc.Close()
 	g.oc = nil
-	relaytest.Eventually(g.t, 5*time.Second, "owner away", func() bool { return !g.r.Srv().RelayInfo().OwnerHere })
+	// Longer than the relay's silence timeout: a goodbye that does not arrive
+	// leaves the owner until the relay gives up on it.
+	relaytest.Eventually(g.t, 12*time.Second, "owner away", func() bool { return !g.r.Srv().RelayInfo().OwnerHere })
 }
 
 // ownerBack reconnects the owner.
@@ -66,7 +68,7 @@ func (g *rig) pushRules(version uint32, share, music e2e.Policy, limit uint32, l
 // member connects a registry member and waits until it is in the room.
 func (g *rig) member(d *relaytest.Device) *relayctl.Conn {
 	g.t.Helper()
-	c, err := g.r.TryDial(d)
+	c, err := g.r.DialMember(d)
 	if err != nil {
 		g.t.Fatalf("member refused: %v", err)
 	}

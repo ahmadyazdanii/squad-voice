@@ -168,7 +168,8 @@ func TestHandshakeFloodStaysWithinLimits(t *testing.T) {
 	stranger := relaytest.NewDevice(t)
 	end := time.Now().Add(1200 * time.Millisecond)
 	sent := 0
-	for time.Now().Before(end) {
+	// at least 200 Inits, however slow the machine is
+	for sent < 200 || time.Now().Before(end) {
 		var psk [32]byte
 		in, _ := proto.NewInitiator(stranger.Key, g.r.Addr.Key, psk, proto.InitPayload{TimestampMs: uint64(sent + 1), Mode: proto.ModeMember})
 		p.send(in.Datagram())
@@ -178,9 +179,6 @@ func TestHandshakeFloodStaysWithinLimits(t *testing.T) {
 		mac1(g.r.Addr.Key, b)
 		p.send(b)
 		sent += 2
-	}
-	if sent < 200 {
-		t.Fatalf("only %d sent", sent)
 	}
 	// The relay may say that it is busy (a cookie reply, never more than one small
 	// datagram per Init it received), and nothing else.

@@ -56,7 +56,7 @@ func TestRestartKeepsEverything(t *testing.T) {
 	// a remembered member joins even though the owner is away
 	g.member(remembered)
 	// the guest has the window to come back
-	gc2, err := g.r.TryDial(guest)
+	gc2, err := g.r.DialMember(guest)
 	if err != nil {
 		t.Fatalf("the guest could not come back after a relay restart: %v", err)
 	}
