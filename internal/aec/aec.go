@@ -1,0 +1,369 @@
+// Package aec is an acoustic echo canceller for 48 kHz mono audio in frames
+// of 20 ms (960 samples).
+//
+// It removes from the microphone signal what the loudspeakers played, using a
+// reference signal (a loopback capture of the render device) that arrives with
+// an unknown, slowly drifting delay. The stages are:
+//
+//  1. a delay estimator (GCC-PHAT) and drift tracker that align the reference
+//     to the microphone to within a few milliseconds, resampling it when the
+//     two capture clocks run at different speeds (delay.go);
+//  2. a linear canceller, a multi-delay block frequency domain adaptive filter
+//     with a foreground and a background filter and a learning rate derived
+//     from the estimated residual echo, so that it needs no separate
+//     double-talk detector (mdf.go);
+//  3. an optional residual echo suppressor, a frequency domain gain that
+//     attenuates what the linear filter left (res.go).
+//
+// The linear canceller follows the Speex echo canceller (speexdsp mdf.c,
+// BSD-3-Clause, Copyright 2003-2008 Jean-Marc Valin, Xiph.Org Foundation;
+// J.-M. Valin, "On Adjusting the Learning Rate in Frequency Domain Echo
+// Cancellation With Double-Talk", IEEE Trans. ASLP 15(3), 2007). The code is
+// written from the published description; see THIRD_PARTY_LICENSES.txt.
+//
+// A Canceller is not safe for concurrent use. Process does not allocate.
+package aec
+
+import "math"
+
+const (
+	// SampleRate is the only supported sample rate.
+	SampleRate = 48000
+	// FrameSize is the number of samples per Process call (20 ms).
+	FrameSize = 960
+
+	refRingLen = 1 << 16
+	pcmScale   = 32768.0
+	leadTarget = 480.0  // where the direct echo path should sit in the filter (samples)
+	leadTol    = 360.0  // re-align when it is further away than this
+	estEvery   = 12     // frames between delay estimates (0.24 s)
+	dcRadius   = 0.9997 // DC notch, corner about 2 Hz: negligible phase shift in speech
+)
+
+// Config selects the canceller's size and features. The zero value of every
+// field means "default".
+type Config struct {
+	// TailMs is the length of the adaptive filter in milliseconds: how much of
+	// the room's echo tail (after the aligned direct path) it can cancel.
+	// Rounded up to blocks of 10 ms. Default 200, maximum 1000.
+	TailMs int
+	// MaxDelayMs is the largest delay between reference and microphone the
+	// estimator searches for. Default 400, maximum 500.
+	MaxDelayMs int
+	// NoSuppressor disables the residual echo suppressor. With it the output
+	// is delayed by 10 ms (one block); without, the canceller adds no delay.
+	NoSuppressor bool
+}
+
+// Stats is a snapshot of the canceller's internal estimates.
+type Stats struct {
+	// DelayMs is the current estimate of the delay of the microphone behind
+	// the reference (0 until DelayLocked).
+	DelayMs float64
+	// DelayLocked reports that the delay estimator has found a stable delay.
+	DelayLocked bool
+	// DriftPPM is the estimated clock difference between the reference and the
+	// microphone; the reference is resampled by this much.
+	DriftPPM float64
+	// ERLE is the recent echo return loss enhancement in dB (microphone power
+	// over output power of the linear stage, measured while the reference is
+	// active; it includes near-end speech and noise, so it reads low during
+	// double-talk).
+	ERLE float64
+	// Converged is true when ERLE is at least 10 dB.
+	Converged bool
+	// DoubleTalk is true when the output holds clearly more than the expected
+	// residual echo, i.e. a near-end talker is probably active.
+	DoubleTalk bool
+}
+
+type chanState struct {
+	x1, y1 float64 // DC notch
+	p1     float64 // pre-emphasis
+}
+
+// Canceller removes echo from a microphone stream. Create it with New.
+type Canceller struct {
+	cfg  Config
+	d    *dsp
+	m    *mdf
+	r    *res
+	maxL int
+
+	ring   [refRingLen]float32
+	rCount int     // reference samples received
+	mCount int     // microphone samples processed
+	rp     float64 // reference read position for the next block
+	rate   float64 // reference samples per microphone sample (1 - drift)
+
+	micF, refF chanState
+	deemph     float64
+
+	micDec, refDec decimator
+	est            *estimator
+	trk            tracker
+	frames         int
+
+	dBlk, xBlk, eBlk, yBlk, oBlk [blockLen]float32
+	tmpBlk                       [blockLen]float32
+	refS                         [FrameSize]float32
+}
+
+// New returns a canceller.
+func New(cfg Config) *Canceller {
+	if cfg.TailMs <= 0 {
+		cfg.TailMs = 200
+	}
+	if cfg.TailMs > 1000 {
+		cfg.TailMs = 1000
+	}
+	if cfg.MaxDelayMs <= 0 {
+		cfg.MaxDelayMs = 400
+	}
+	if cfg.MaxDelayMs > 500 {
+		cfg.MaxDelayMs = 500
+	}
+	k := (cfg.TailMs + 9) / 10
+	c := &Canceller{cfg: cfg, d: newDSP(), est: newEstimator()}
+	c.m = newMDF(c.d, k)
+	if !cfg.NoSuppressor {
+		c.r = newRes(c.d)
+	}
+	c.maxL = cfg.MaxDelayMs * 8
+	c.Reset()
+	return c
+}
+
+// Latency is the number of samples by which the output lags the microphone
+// input: 0 without the suppressor, 480 (10 ms) with it.
+func (c *Canceller) Latency() int {
+	if c.r != nil {
+		return blockLen
+	}
+	return 0
+}
+
+// Reset forgets the delay, the filters and all statistics.
+func (c *Canceller) Reset() {
+	c.m.reset()
+	if c.r != nil {
+		c.r.reset()
+	}
+	clear(c.ring[:])
+	c.rCount, c.mCount = 0, 0
+	c.rp = 0
+	c.rate = 1
+	c.micF, c.refF, c.deemph = chanState{}, chanState{}, 0
+	c.micDec.reset()
+	c.refDec.reset()
+	c.trk.reset()
+	c.frames = 0
+}
+
+// Stats returns the current estimates.
+func (c *Canceller) Stats() Stats {
+	s := Stats{ERLE: c.m.erleDB, DoubleTalk: c.m.dt}
+	s.Converged = c.m.activeBlocks > 8 && c.m.erleDB >= 10
+	if c.trk.valid {
+		s.DelayLocked = true
+		s.DelayMs = c.trk.predict(float64(c.mCount)) * 1000 / SampleRate
+		s.DriftPPM = c.trk.slope * 1e6
+	}
+	return s
+}
+
+func sane(v float32) float32 {
+	if v != v {
+		return 0
+	}
+	if v > 16 {
+		return 16
+	}
+	if v < -16 {
+		return -16
+	}
+	return v
+}
+
+// Process cancels the echo in one frame. mic is the microphone signal and ref
+// the reference captured during the same 20 ms (what the render device played
+// while those microphone samples were recorded); both must hold FrameSize
+// samples in [-1, 1]. The result is written to out, which may be the same
+// slice as mic. The output lags the input by Latency() samples. A frame of
+// the wrong size is passed through unchanged. Not-a-number and out of range
+// inputs are tolerated; the output is always finite and within [-1, 1].
+func (c *Canceller) Process(mic, ref, out []float32) {
+	if len(mic) != FrameSize || len(ref) != FrameSize || len(out) < FrameSize {
+		if len(out) > 0 {
+			copy(out, mic)
+		}
+		return
+	}
+	// Reference into the ring and the delay estimator's decimators. The
+	// microphone is copied block by block below (out may alias mic).
+	for i, v := range ref {
+		v = sane(v)
+		c.refS[i] = v
+		c.ring[(c.rCount+i)&(refRingLen-1)] = v
+	}
+	c.rCount += FrameSize
+	c.refDec.push(c.refS[:])
+	for b := 0; b < 2; b++ {
+		mb := mic[b*blockLen : (b+1)*blockLen]
+		c.prepMic(mb, c.dBlk[:])
+		c.micDec.push(mb) // before out, which may alias mic, is written
+		c.alignedRef(c.tmpBlk[:])
+		c.prepRef(c.tmpBlk[:], c.xBlk[:])
+		c.m.block(c.dBlk[:], c.xBlk[:], c.eBlk[:], c.yBlk[:])
+		if e := energy32(c.eBlk[:]); e != e || e > 1e30 {
+			// Numerical breakdown (not expected, even for extreme input): start over.
+			c.m.reset()
+			if c.r != nil {
+				c.r.reset()
+			}
+			copy(c.eBlk[:], c.dBlk[:])
+			clear(c.yBlk[:])
+		}
+		o := c.eBlk[:]
+		if c.r != nil {
+			lam := 0.0
+			if c.m.activeBlocks > 0 && c.m.sxxSm > activeSxx*blockLen {
+				lam = c.m.lam
+			}
+			c.r.block(c.eBlk[:], c.yBlk[:], lam, c.oBlk[:])
+			o = c.oBlk[:]
+		}
+		dst := out[b*blockLen : (b+1)*blockLen]
+		for n := range dst {
+			v := float64(o[n]) + preemph*c.deemph
+			c.deemph = v
+			f := float32(v / pcmScale)
+			if f > 1 {
+				f = 1
+			} else if f < -1 {
+				f = -1
+			}
+			if f != f {
+				f = 0
+				c.deemph = 0
+			}
+			dst[n] = f
+		}
+		c.mCount += blockLen
+		c.rp += blockLen * c.rate
+	}
+	c.frames++
+	c.updateDelay()
+}
+
+// prepMic scales, DC-notches and pre-emphasizes one block of the microphone.
+func (c *Canceller) prepMic(in, out []float32) {
+	filterBlock(&c.micF, in, out, true)
+}
+
+func (c *Canceller) prepRef(in, out []float32) {
+	filterBlock(&c.refF, in, out, false)
+}
+
+func filterBlock(s *chanState, in, out []float32, sanitize bool) {
+	for n, v := range in {
+		if sanitize {
+			v = sane(v)
+		}
+		x := float64(v) * pcmScale
+		y := x - s.x1 + dcRadius*s.y1
+		s.x1, s.y1 = x, y
+		out[n] = float32(y - preemph*s.p1)
+		s.p1 = y
+	}
+}
+
+func (c *Canceller) get(i int) float32 {
+	if i >= c.rCount {
+		i = c.rCount - 1
+	}
+	if i < 0 || i < c.rCount-refRingLen+8 {
+		return 0
+	}
+	return c.ring[i&(refRingLen-1)]
+}
+
+// alignedRef reads one block of the reference at the current alignment,
+// interpolating when the clocks are not in sync.
+func (c *Canceller) alignedRef(dst []float32) {
+	pos := c.rp
+	for n := range dst {
+		i0 := int(math.Floor(pos))
+		t := float32(pos - float64(i0))
+		if t < 1e-6 {
+			dst[n] = c.get(i0)
+		} else {
+			ym, y0, y1, y2 := c.get(i0-1), c.get(i0), c.get(i0+1), c.get(i0+2)
+			dst[n] = -t*(t-1)*(t-2)/6*ym + (t+1)*(t-1)*(t-2)/2*y0 - (t+1)*t*(t-2)/2*y1 + (t+1)*t*(t-1)/6*y2
+		}
+		pos += c.rate
+	}
+}
+
+// updateDelay runs the delay estimator every estEvery frames (it has been fed
+// by Process) and updates the delay model and the alignment.
+func (c *Canceller) updateDelay() {
+	if c.frames%estEvery != 0 {
+		return
+	}
+	d, _, tMid, ok := c.est.estimate(&c.micDec, &c.refDec, c.maxL)
+	if !ok {
+		return
+	}
+	was := c.trk.valid
+	jump := c.trk.add(tMid, d) && was // the first lock is not a jump of an established delay
+	if !c.trk.valid {
+		return
+	}
+	c.rate = 1 - c.trk.slope
+	now := float64(c.mCount)
+	lead := c.trk.predict(now) - (now - c.rp)
+	dev := lead - leadTarget
+	if math.Abs(dev) <= leadTol && !jump {
+		return
+	}
+	k := int(math.Round(dev / blockLen))
+	if k == 0 {
+		return
+	}
+	c.realign(k, jump)
+}
+
+// realign moves the reference alignment by k blocks (k > 0: read older
+// reference, the echo path in the filter moves k blocks earlier). If the
+// delay itself jumped, the old filter is useless and is cleared; otherwise
+// (first lock, correction of the estimate) the filter weights move with the
+// path.
+func (c *Canceller) realign(k int, jump bool) {
+	c.rp -= float64(k * blockLen)
+	if jump {
+		c.m.resetFilters()
+	} else {
+		c.m.shiftFilters(k)
+	}
+	// Rebuild the reference history of the filter at the new alignment.
+	K := c.m.k
+	save := c.rp
+	c.rp -= float64(K * blockLen)
+	c.refF = chanState{}
+	for j := 0; j < K; j++ {
+		c.alignedRef(c.tmpBlk[:])
+		c.prepRef(c.tmpBlk[:], c.xBlk[:])
+		c.m.pushRef(c.xBlk[:])
+		c.rp += blockLen * c.rate
+	}
+	c.rp = save
+}
+
+func energy32(x []float32) float64 {
+	var s float64
+	for _, v := range x {
+		s += float64(v) * float64(v)
+	}
+	return s
+}
