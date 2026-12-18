@@ -253,7 +253,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: pwsh env
-        run: Get-ChildItem env: | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }
+        run: "Get-ChildItem env: | Sort-Object Name | ForEach-Object { \"$($_.Name)=$($_.Value)\" }"
       - name: bash env
         shell: bash
         run: env | sort
