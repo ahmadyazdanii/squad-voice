@@ -230,7 +230,9 @@ func (r *Running) checkClaimFile() {
 		case claim != nil && claim.Reset && stale:
 			// What is left of a reset that was applied before the current owner claimed.
 			r.log.Info("ignoring an old reset-owner record")
-			_ = r.st.SaveClaim(nil)
+			if err := r.st.SaveClaim(nil); err != nil {
+				r.log.Error("the old reset-owner record could not be removed; will try again", "err", err)
+			}
 			return
 		case claim != nil && claim.Reset:
 			if err := r.Srv.RelayApplyReset(claim); err != nil {
