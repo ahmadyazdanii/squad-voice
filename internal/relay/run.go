@@ -15,6 +15,7 @@ import (
 
 	"squadvoice/internal/proto"
 	"squadvoice/internal/server"
+	"squadvoice/internal/udpsock"
 )
 
 // RunOptions are the arguments of `run`.
@@ -32,6 +33,8 @@ type RunOptions struct {
 	Timings server.Timings
 	// Tap is the forwarder's test hook (see server.Config.Tap).
 	Tap func(toServer bool, uid uint8, payload []byte)
+	// Network opens the sockets (nil: the real network; tests pass an in-memory one).
+	Network udpsock.Network
 	// Ready, if set, is called with the address the relay listens on.
 	Ready func(netip.AddrPort)
 	// Watch is how often the claim file is checked for a reset (default 1 s).
@@ -149,6 +152,7 @@ func Start(o RunOptions) (*Running, error) {
 	cfg := server.Config{
 		Identity: state.Key, Listen4: l4, Listen6: l6, DisableIPv6: no6,
 		Candidates: []netip.AddrPort{}, // no address discovery: a relay is silent
+		Network:    o.Network,
 		Timings:    o.Timings, Logger: o.Logger, Tap: o.Tap,
 		Relay: &server.RelayConfig{
 			Store: st, Crypto: Crypto{}, Owner: state.Owner, Claim: state.Claim, Registry: state.Registry, Rules: state.Rules,

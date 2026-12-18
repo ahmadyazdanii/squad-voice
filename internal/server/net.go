@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/binary"
-	"net"
 	"net/netip"
 	"time"
 
@@ -15,7 +14,7 @@ import (
 // forward from it, so the forwarding path allocates nothing.
 type reader struct {
 	s    *Server
-	conn *net.UDPConn
+	conn udpsock.PacketConn
 	out  []byte // plaintext being forwarded
 	dg   []byte // sealed datagram
 }
