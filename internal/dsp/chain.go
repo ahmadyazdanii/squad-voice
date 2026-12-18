@@ -21,8 +21,17 @@ const (
 	aiWarmFrames = 4
 )
 
-// CaptureChain runs the capture side: input gain -> high-pass -> noise
-// suppressor -> level measurement -> AGC -> gate decision. The gate level is
+// EchoCanceller is what the chain needs of an acoustic echo canceller (the
+// aec package): it removes from mic what the reference ref (the sound the
+// loudspeakers played during the same 20 ms) contributed, writing the result to
+// out (which may be mic).
+type EchoCanceller interface {
+	Process(mic, ref, out []float32)
+	Reset()
+}
+
+// CaptureChain runs the capture side: input gain -> high-pass -> echo
+// canceller (when set) -> noise suppressor -> level measurement -> AGC -> gate decision. The gate level is
 // measured before the AGC so the threshold is relative to the microphone
 // signal and does not move with AGC gain.
 type CaptureChain struct {
@@ -52,6 +61,13 @@ type CaptureChain struct {
 	VoiceProb float64
 	// AIFallbacks counts how often the AI suppressor was bypassed.
 	AIFallbacks int
+
+	// echo, when set, runs after the high-pass filter; echoRef fills it with the
+	// reference of the frame. The reference is not gain-adjusted.
+	echo      EchoCanceller
+	echoRef   func(dst []float32)
+	echoReset bool
+	refBuf    [chainFrame]float32
 
 	// Now returns a monotonic time in nanoseconds; tests replace it.
 	Now func() int64
@@ -94,6 +110,9 @@ func (c *CaptureChain) Process(frame []float32, pttHeld bool) (send, last bool) 
 	ApplyGain(frame, c.gainLin)
 	sanitize(frame)
 	c.HP.Process(frame)
+	if c.echo != nil {
+		c.cancelEcho(frame)
+	}
 
 	eff := c.Noise
 	if eff == NoiseAI && c.aiCool > 0 {
@@ -127,6 +146,51 @@ func (c *CaptureChain) Process(frame []float32, pttHeld bool) (send, last bool) 
 	send, last = c.Gate.UpdateVoice(gateLevel, pttHeld, voice)
 	c.Floor.Update(c.LevelDB, c.Gate.Open())
 	return send, last
+}
+
+// SetEcho turns echo cancellation on (ec and ref non-nil: ref must write the 960
+// reference samples of the frame being processed) or off (ec nil). Turning it
+// on or off, or changing the canceller, starts it from a reset state, and the
+// noise floor estimate starts over (the echo changes what it measures). With it
+// off the chain is exactly what it was without the feature.
+func (c *CaptureChain) SetEcho(ec EchoCanceller, ref func(dst []float32)) {
+	if ec == nil || ref == nil {
+		ec, ref = nil, nil
+	}
+	if ec == c.echo {
+		c.echoRef = ref
+		return
+	}
+	c.echo, c.echoRef, c.echoReset = ec, ref, ec != nil
+	c.Floor.Reset(true)
+}
+
+// EchoActive reports whether the echo canceller is set.
+func (c *CaptureChain) EchoActive() bool { return c.echo != nil }
+
+// ResetEcho makes the canceller start over at the next frame (after a device
+// change); no effect when it is off.
+func (c *CaptureChain) ResetEcho() { c.echoReset = c.echo != nil }
+
+// SkipEcho is for frames that do not go through the chain while the canceller
+// is set (the microphone is muted): the reference of the frame is consumed so
+// that it stays in step, and the canceller starts over when the chain runs
+// again, because it has missed audio.
+func (c *CaptureChain) SkipEcho() {
+	if c.echo == nil {
+		return
+	}
+	c.echoRef(c.refBuf[:])
+	c.echoReset = true
+}
+
+func (c *CaptureChain) cancelEcho(frame []float32) {
+	if c.echoReset {
+		c.echo.Reset()
+		c.echoReset = false
+	}
+	c.echoRef(c.refBuf[:])
+	c.echo.Process(frame, c.refBuf[:], frame)
 }
 
 // LookBack is Gate.LookBack for the last frame.

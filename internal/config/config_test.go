@@ -319,3 +319,55 @@ func TestMoveHostPrefs(t *testing.T) {
 		t.Fatal("old entry kept")
 	}
 }
+
+func TestEchoModeDefaultsAndValidation(t *testing.T) {
+	if got := Default().EchoMode; got != EchoAuto {
+		t.Fatalf("default echo mode %q, want auto", got)
+	}
+	cases := []struct {
+		name, json string
+		want       EchoMode
+	}{
+		{"missing (file from before echo cancellation)", `{"noiseMode":"ai"}`, EchoAuto},
+		{"auto", `{"echoMode":"auto"}`, EchoAuto},
+		{"on", `{"echoMode":"on"}`, EchoOn},
+		{"off", `{"echoMode":"off"}`, EchoOff},
+		{"unknown value", `{"echoMode":"turbo"}`, EchoAuto},
+		{"wrong case", `{"echoMode":"ON"}`, EchoAuto},
+		{"number", `{"echoMode":3}`, EchoAuto},
+		{"null", `{"echoMode":null}`, EchoAuto},
+		{"bool", `{"echoMode":true}`, EchoAuto},
+	}
+	for _, c := range cases {
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, []byte(c.json), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st := Open(p)
+		if got := st.Get().EchoMode; got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+		if st.Note() != "" {
+			t.Errorf("%s: unexpected note %q", c.name, st.Note())
+		}
+	}
+	st := Open("")
+	st.Update(func(s *Settings) { s.EchoMode = "x" })
+	if st.Get().EchoMode != EchoAuto {
+		t.Error("unknown mode set at run time not replaced")
+	}
+}
+
+func TestEchoModeRoundTrip(t *testing.T) {
+	for _, m := range []EchoMode{EchoAuto, EchoOn, EchoOff} {
+		p := filepath.Join(t.TempDir(), "config.json")
+		st := Open(p)
+		st.Update(func(s *Settings) { s.EchoMode = m })
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := Open(p).Get().EchoMode; got != m {
+			t.Errorf("%q came back as %q", m, got)
+		}
+	}
+}

@@ -205,6 +205,7 @@ type Engine struct {
 	audioRun    atomic.Bool
 	meterDetail atomic.Bool
 	loop        loopRing
+	echo        echoState
 	cap         captureState
 	ren         renderState
 
@@ -263,7 +264,8 @@ func New(opt Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.cap = captureState{chain: dsp.NewCaptureChain(), enc: enc, testEnc: tenc, testDec: tdec}
+	e.echo.pair = audio.NewRefPairer(0)
+	e.cap = captureState{chain: dsp.NewCaptureChain(), enc: enc, testEnc: tenc, testDec: tdec, take: e.echo.pair.Take}
 	e.ren.lim = dsp.NewSoftLimiter()
 	e.levelBits.Store(f64bits(dsp.FloorDB))
 	e.peakBits.Store(f64bits(dsp.FloorDB))
@@ -323,9 +325,9 @@ func noiseMode(m config.NoiseMode) dsp.NoiseMode {
 	return dsp.NoiseAI
 }
 
-// ApplyConfig makes the current settings effective. The capture thread picks
-// up the new snapshot at its next frame.
-func (e *Engine) ApplyConfig() {
+// publishCap hands the capture thread a new snapshot of the settings (and of
+// the echo canceller to run, if any).
+func (e *Engine) publishCap() {
 	s := e.cfg.Get()
 	gain := -60.0
 	if s.InputVolume > 0.001 {
@@ -335,7 +337,15 @@ func (e *Engine) ApplyConfig() {
 		gainDB: gain, noise: noiseMode(s.NoiseMode), agc: s.AutoGain,
 		ptt: s.GateMode == config.GatePTT, threshold: s.GateThresholdDB,
 		autoSens: s.AutoSensitivity, quality: codec.ParseQuality(s.VoiceQuality),
+		echo: e.echoCanceller(),
 	})
+}
+
+// ApplyConfig makes the current settings effective. The capture thread picks
+// up the new snapshot at its next frame.
+func (e *Engine) ApplyConfig() {
+	s := e.cfg.Get()
+	e.publishCap()
 	e.autoSens.Store(s.AutoSensitivity)
 	if !s.AutoSensitivity {
 		e.thrBits.Store(f64bits(s.GateThresholdDB))
@@ -354,10 +364,14 @@ func (e *Engine) ApplyConfig() {
 		}
 		if e.render != nil && e.lastCfgDev[1] != s.OutputDevice {
 			e.render.SetDevice(s.OutputDevice)
+			if e.echo.loop != nil {
+				e.echo.loop.SetDevice(s.OutputDevice)
+			}
 		}
 		e.lastCfgDev = [2]string{s.InputDevice, s.OutputDevice}
 	}
 	e.audioMu.Unlock()
+	e.echoConfigChanged(s)
 	e.notify()
 }
 
@@ -1108,6 +1122,9 @@ func (e *Engine) SetPTT(held bool) { e.ptt.Store(held) }
 func (e *Engine) onCapState(s audio.State) {
 	e.stMu.Lock()
 	e.capState = s
+	if s.Phase == audio.PhaseRunning {
+		e.noteDevice(&e.echo.capDev, s.DeviceID)
+	}
 	e.stMu.Unlock()
 	e.notify()
 }
@@ -1115,7 +1132,14 @@ func (e *Engine) onCapState(s audio.State) {
 func (e *Engine) onRenState(s audio.State) {
 	e.stMu.Lock()
 	e.renState = s
+	changed := false
+	if s.Phase == audio.PhaseRunning {
+		changed = e.noteDevice(&e.echo.renDev, s.DeviceID)
+	}
 	e.stMu.Unlock()
+	if changed {
+		go e.evalEcho() // the output may be another kind of device now
+	}
 	e.notify()
 }
 
@@ -1145,6 +1169,7 @@ func (e *Engine) updateAudio() {
 		e.loop.clear()
 		e.stMu.Lock()
 		e.capState, e.renState = audio.State{}, audio.State{}
+		e.echo.capDev, e.echo.renDev = "", ""
 		e.stMu.Unlock()
 		e.capture = e.fac.NewCapture(e.onCapture, e.onCapState)
 		e.render = e.fac.NewRender(e.onRender, e.onRenState)
@@ -1158,6 +1183,7 @@ func (e *Engine) updateAudio() {
 		}
 		e.audioOn = true
 		e.audioRun.Store(true)
+		e.syncEchoLocked()
 		return
 	}
 	e.audioRun.Store(false)
@@ -1175,6 +1201,7 @@ func (e *Engine) updateAudio() {
 	}
 	e.capture, e.render = nil, nil
 	e.audioOn = false
+	e.stopEchoLocked()
 	e.setTalking(false)
 	e.levelBits.Store(f64bits(dsp.FloorDB))
 	e.peakBits.Store(f64bits(dsp.FloorDB))

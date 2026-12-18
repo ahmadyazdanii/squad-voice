@@ -49,6 +49,31 @@ func (m *NoiseMode) UnmarshalJSON(b []byte) error {
 
 func (m NoiseMode) valid() bool { return m == NoiseOff || m == NoiseStandard || m == NoiseAI }
 
+// EchoMode is the echo cancellation setting as stored in the file. Like
+// NoiseMode it never fails to decode: what is not a known value reads as ""
+// and clamp replaces it by EchoAuto.
+type EchoMode string
+
+// Echo cancellation modes. In auto the canceller runs only while the output
+// device is not headphones or a headset.
+const (
+	EchoAuto EchoMode = "auto"
+	EchoOn   EchoMode = "on"
+	EchoOff  EchoMode = "off"
+)
+
+// UnmarshalJSON never fails: a value that is not a string reads as "".
+func (m *EchoMode) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) != nil {
+		s = ""
+	}
+	*m = EchoMode(s)
+	return nil
+}
+
+func (m EchoMode) valid() bool { return m == EchoAuto || m == EchoOn || m == EchoOff }
+
 // Voice quality levels as stored in the file.
 const (
 	QualityLow    = "low"
@@ -169,8 +194,11 @@ type Settings struct {
 	// NoiseMode is "off", "standard" or "ai". Files from before it existed have
 	// the boolean noiseSuppression instead (see Open).
 	NoiseMode NoiseMode `json:"noiseMode"`
-	AutoGain  bool      `json:"autoGain"`
-	Sounds    bool      `json:"sounds"`
+	// EchoMode is "auto" (default; cancel echo unless the output is headphones
+	// or a headset), "on" or "off". Files from before it existed read as auto.
+	EchoMode EchoMode `json:"echoMode"`
+	AutoGain bool     `json:"autoGain"`
+	Sounds   bool     `json:"sounds"`
 
 	// KeepInTray keeps the app running in the notification area when the window
 	// is closed. TrayHintShown records that the one-time balloon was shown.
@@ -235,7 +263,7 @@ func Default() Settings {
 	return Settings{
 		InputVolume: 1, MasterVolume: 1,
 		GateMode: GateVoice, GateThresholdDB: -45, AutoSensitivity: true, VoiceQuality: QualityMedium,
-		NoiseMode: NoiseAI, AutoGain: true, Sounds: true, KeepInTray: true, AutoUpdate: true,
+		NoiseMode: NoiseAI, EchoMode: EchoAuto, AutoGain: true, Sounds: true, KeepInTray: true, AutoUpdate: true,
 		Port:         DefaultPort,
 		ShareQuality: ShareAuto, ShareCursor: true, ShareHideApp: true, SharePolicy: PolicyEveryone,
 		MusicQuality: MusicNormal, MusicPolicy: PolicyEveryone, MusicDucking: true,
@@ -279,6 +307,9 @@ func (s *Settings) clamp() {
 	clampF(&s.GateThresholdDB, -80, -10, -45)
 	if !s.NoiseMode.valid() {
 		s.NoiseMode = NoiseAI
+	}
+	if !s.EchoMode.valid() {
+		s.EchoMode = EchoAuto
 	}
 	if s.GateMode != GatePTT {
 		s.GateMode = GateVoice

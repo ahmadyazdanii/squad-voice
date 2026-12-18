@@ -52,6 +52,12 @@ func (b *base) Close() {
 // openBase resolves the device, activates and initializes an IAudioClient with
 // the requested channel count, and wires the event.
 func openBase(flow Flow, id string, channels int, wake windows.Handle) (*base, error) {
+	return openBaseEx(flow, id, channels, wake, 0, true)
+}
+
+// openBaseEx is openBase with extra stream flags (loopback) and the choice to
+// run without the event callback (polling; the base then has no event).
+func openBaseEx(flow Flow, id string, channels int, wake windows.Handle, extraFlags uint32, useEvent bool) (*base, error) {
 	b := &base{flow: flow, wake: wake, channels: channels}
 	ok := false
 	defer func() {
@@ -85,15 +91,20 @@ func openBase(flow Flow, id string, channels int, wake windows.Handle) (*base, e
 		return nil, err
 	}
 	f := floatFormat(channels)
-	flags := uint32(streamFlagsEventCallback | streamFlagsAutoConvertPCM | streamFlagsSrcDefaultQuality)
+	flags := uint32(streamFlagsAutoConvertPCM|streamFlagsSrcDefaultQuality) | extraFlags
+	if useEvent {
+		flags |= streamFlagsEventCallback
+	}
 	if err = b.client.initialize(flags, bufferDurationHNS, &f); err != nil {
 		return nil, err
 	}
-	if b.event, err = windows.CreateEvent(nil, 0, 0, nil); err != nil {
-		return nil, err
-	}
-	if err = b.client.setEventHandle(b.event); err != nil {
-		return nil, err
+	if useEvent {
+		if b.event, err = windows.CreateEvent(nil, 0, 0, nil); err != nil {
+			return nil, err
+		}
+		if err = b.client.setEventHandle(b.event); err != nil {
+			return nil, err
+		}
 	}
 	if b.bufSize, err = b.client.bufferSize(); err != nil {
 		return nil, err

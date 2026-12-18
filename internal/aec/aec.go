@@ -24,7 +24,13 @@
 // A Canceller is not safe for concurrent use. Process does not allocate.
 package aec
 
-import "math"
+import (
+	"math"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+)
 
 const (
 	// SampleRate is the only supported sample rate.
@@ -53,6 +59,15 @@ type Config struct {
 	// NoSuppressor disables the residual echo suppressor. With it the output
 	// is delayed by 10 ms (one block); without, the canceller adds no delay.
 	NoSuppressor bool
+	// AsyncDelay runs the delay estimator (about 2 ms of CPU every 0.24 s) on
+	// a worker goroutine instead of in the Process call that is due: Process
+	// hands it a copy of the last 2 s of decimated audio and applies the
+	// result at a later call. Process stays allocation free and takes a few
+	// tens of microseconds longer on that call at most. The result depends on
+	// the scheduler (when the worker finishes), so output is not reproducible
+	// from run to run; tests that need that leave this off or call Flush after
+	// every frame. Close must be called when the canceller is no longer used.
+	AsyncDelay bool
 }
 
 // Stats is a snapshot of the canceller's internal estimates.
@@ -107,6 +122,31 @@ type Canceller struct {
 	dBlk, xBlk, eBlk, yBlk, oBlk [blockLen]float32
 	tmpBlk                       [blockLen]float32
 	refS                         [FrameSize]float32
+
+	// Asynchronous delay estimation (Config.AsyncDelay).
+	async  bool
+	aest   *estimator // the worker's own, so that a sync fallback never races
+	job    *delayJob
+	jobs   chan struct{}
+	busy   atomic.Bool
+	resMu  sync.Mutex
+	res    delayResult
+	haveR  bool
+	gen    uint64 // guarded by resMu
+	closed bool
+}
+
+// delayJob is the snapshot the worker analyses; the audio thread does not
+// touch it while busy is set.
+type delayJob struct {
+	mic, ref decimator
+	maxL     int
+	gen      uint64
+}
+
+type delayResult struct {
+	d, tMid float64
+	ok      bool
 }
 
 // New returns a canceller.
@@ -125,6 +165,13 @@ func New(cfg Config) *Canceller {
 	}
 	k := (cfg.TailMs + 9) / 10
 	c := &Canceller{cfg: cfg, d: newDSP(), est: newEstimator()}
+	if cfg.AsyncDelay {
+		c.async = true
+		c.aest = newEstimator()
+		c.job = new(delayJob)
+		c.jobs = make(chan struct{}, 1)
+		go c.worker(c.jobs)
+	}
 	c.m = newMDF(c.d, k)
 	if !cfg.NoSuppressor {
 		c.r = newRes(c.d)
@@ -145,6 +192,10 @@ func (c *Canceller) Latency() int {
 
 // Reset forgets the delay, the filters and all statistics.
 func (c *Canceller) Reset() {
+	c.resMu.Lock()
+	c.gen++ // an estimate still being computed belongs to the old signal
+	c.haveR = false
+	c.resMu.Unlock()
 	c.m.reset()
 	if c.r != nil {
 		c.r.reset()
@@ -306,15 +357,34 @@ func (c *Canceller) alignedRef(dst []float32) {
 }
 
 // updateDelay runs the delay estimator every estEvery frames (it has been fed
-// by Process) and updates the delay model and the alignment.
+// by Process) and updates the delay model and the alignment. With AsyncDelay
+// the estimate is made by the worker and applied at the first call after it
+// is done.
 func (c *Canceller) updateDelay() {
+	if c.async {
+		c.resMu.Lock()
+		r, have := c.res, c.haveR
+		c.haveR = false
+		c.resMu.Unlock()
+		if have && r.ok {
+			c.applyDelay(r.d, r.tMid)
+		}
+		if c.frames%estEvery == 0 {
+			c.startJob()
+		}
+		return
+	}
 	if c.frames%estEvery != 0 {
 		return
 	}
 	d, _, tMid, ok := c.est.estimate(&c.micDec, &c.refDec, c.maxL)
-	if !ok {
-		return
+	if ok {
+		c.applyDelay(d, tMid)
 	}
+}
+
+// applyDelay folds one delay estimate into the model and realigns.
+func (c *Canceller) applyDelay(d, tMid float64) {
 	was := c.trk.valid
 	jump := c.trk.add(tMid, d) && was // the first lock is not a jump of an established delay
 	if !c.trk.valid {
@@ -332,6 +402,65 @@ func (c *Canceller) updateDelay() {
 		return
 	}
 	c.realign(k, jump)
+}
+
+// startJob copies what the estimator needs and wakes the worker. If the
+// worker is still busy the estimate is skipped (the next one comes in 0.24 s).
+func (c *Canceller) startJob() {
+	if c.busy.Load() {
+		return
+	}
+	j := c.job
+	seg := min(gccSeg, c.micDec.n-gccMaxLag)
+	from := max(0, c.micDec.n-max(seg, 0)-gccMaxLag)
+	j.mic.copyWindow(&c.micDec, from)
+	j.ref.copyWindow(&c.refDec, from)
+	j.maxL = c.maxL
+	c.resMu.Lock()
+	j.gen = c.gen
+	c.resMu.Unlock()
+	c.busy.Store(true)
+	select {
+	case c.jobs <- struct{}{}:
+	default: // cannot happen: busy was false
+		c.busy.Store(false)
+	}
+}
+
+func (c *Canceller) worker(jobs chan struct{}) {
+	for range jobs {
+		j := c.job
+		d, _, tMid, ok := c.aest.estimate(&j.mic, &j.ref, j.maxL)
+		c.resMu.Lock()
+		if j.gen == c.gen {
+			c.res, c.haveR = delayResult{d: d, tMid: tMid, ok: ok}, true
+		}
+		c.resMu.Unlock()
+		c.busy.Store(false)
+	}
+}
+
+// Flush waits until the worker has finished the estimate it is working on, if
+// any; the result is applied by the next Process call. It exists for tests
+// that want AsyncDelay to behave reproducibly, and is a no-op without it.
+func (c *Canceller) Flush() {
+	for c.busy.Load() {
+		runtime.Gosched()
+		time.Sleep(20 * time.Microsecond)
+	}
+}
+
+// Close stops the worker of AsyncDelay. The canceller stays usable and
+// estimates the delay synchronously afterwards. Close must not be called
+// concurrently with Process.
+func (c *Canceller) Close() {
+	if !c.async || c.closed {
+		return
+	}
+	c.closed = true
+	c.async = false
+	c.Flush()
+	close(c.jobs)
 }
 
 // realign moves the reference alignment by k blocks (k > 0: read older
