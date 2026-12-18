@@ -78,6 +78,24 @@ func (a *AGC) Process(x []float32) {
 		}
 	}
 
+	a.apply(x)
+}
+
+// Hold applies the current gain to a frame without measuring it: the level
+// and the noise floor the AGC has learned stay as they are. It is for frames
+// that are not the talker's (residual echo).
+func (a *AGC) Hold(x []float32) {
+	if peak := PeakdBFS(x); peak > FloorDB && peak+a.gainDB > -1 {
+		g := math.Max(a.MinGainDB, -1-peak)
+		if l := DBToLinear(g); l < a.curLin {
+			a.curLin = l
+		}
+		a.gainDB = math.Min(a.gainDB, g)
+	}
+	a.apply(x)
+}
+
+func (a *AGC) apply(x []float32) {
 	target := DBToLinear(a.gainDB)
 	if target == a.curLin && target == 1 {
 		return

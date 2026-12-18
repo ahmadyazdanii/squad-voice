@@ -83,3 +83,28 @@ func TestEchoRowIsOnTheMicPageAndFound(t *testing.T) {
 		t.Error("no echo row on the Microphone page")
 	}
 }
+
+func TestEchoNoteShowsTheCancellersFigures(t *testing.T) {
+	d := engine.EchoDiagView{Active: true, Locked: true, DelayMs: 62.6, ReductionDB: 24.2, RefDB: -23, RefReady: true}
+	got := echoNote(engine.Snapshot{EchoStatus: "Active (speakers)", EchoDiag: d}, config.EchoAuto)
+	want := "Active (speakers)\nEcho reduced by 24 dB · delay 63 ms · reference -23 dB"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	d.Locked, d.ReductionDB, d.RefReady, d.Underruns = false, 0, false, 3
+	got = echoNote(engine.Snapshot{EchoStatus: "Active (speakers)", EchoDiag: d}, config.EchoAuto)
+	want = "Active (speakers)\nNo echo heard yet · delay not found · no reference · 3 reference gaps"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// Nothing is added when it is off, on headphones, or the canceller has not reported.
+	if got := echoNote(engine.Snapshot{EchoStatus: "Off (headphones)", EchoDiag: d}, config.EchoAuto); got != "Off (headphones)" {
+		t.Errorf("headphones: %q", got)
+	}
+	if got := echoNote(engine.Snapshot{EchoStatus: "Active (speakers)"}, config.EchoAuto); got != "Active (speakers)" {
+		t.Errorf("no figures yet: %q", got)
+	}
+	if got := echoNote(engine.Snapshot{EchoDiag: d}, config.EchoOff); got != "Off" {
+		t.Errorf("off: %q", got)
+	}
+}

@@ -155,6 +155,8 @@ type Snapshot struct {
 	// EchoStatus says what echo cancellation does now: "Active (speakers)",
 	// "Active", "Off (headphones)", "Off (headset)" or "Off".
 	EchoStatus string
+	// EchoDiag holds the echo canceller's figures (zero when it is not running).
+	EchoDiag EchoDiagView
 
 	// Data is set while in a room.
 	Data DataView
@@ -224,6 +226,7 @@ func (e *Engine) Snapshot() Snapshot {
 	}
 	s.AudioError = e.audioError()
 	s.EchoStatus = e.echo.statusText()
+	s.EchoDiag = e.diagView()
 	s.ThresholdDB = bitsf64(e.thrBits.Load())
 
 	if sess == nil {

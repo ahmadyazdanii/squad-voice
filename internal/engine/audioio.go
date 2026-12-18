@@ -73,6 +73,7 @@ type captureState struct {
 	// the canceller was last restarted for.
 	take   func([]float32)
 	echoEp uint32
+	diagN  int
 	// ring keeps the last three processed frames: the gate can ask for up to
 	// two frames before the one it opens on (see dsp.Gate.LookBack).
 	ring    [3][frameSamples]float32
@@ -182,6 +183,10 @@ func (e *Engine) onCapture(frame []float32) {
 	}
 
 	send, last := c.chain.Process(frame, e.ptt.Load())
+	if c.applied.echo != nil {
+		e.checkReference()
+		e.publishDiag(c.applied.echo)
+	}
 	pos := c.ringPos
 	copy(c.ring[pos][:], frame)
 	c.ringPos = (pos + 1) % len(c.ring)
@@ -322,6 +327,7 @@ func (e *Engine) onRender(out []float32) {
 	if deaf {
 		r.cues = cuePlayer{}
 		clear(out)
+		e.setRenderLevel(dsp.FloorDB)
 		return
 	}
 	r.cues.mix(r.mix[:])
@@ -334,6 +340,7 @@ func (e *Engine) onRender(out []float32) {
 	}
 	r.lim.Process(r.mix[:])
 	copy(out, r.mix[:])
+	e.setRenderLevel(dsp.RMSdBFS(out))
 }
 
 // onRenderStereo is the render callback of a stream that plays two channels (the
@@ -359,6 +366,7 @@ func (e *Engine) onRenderStereo(l, rt []float32) {
 		r.cues = cuePlayer{}
 		clear(l)
 		clear(rt)
+		e.setRenderLevel(dsp.FloorDB)
 		return
 	}
 	r.cues.mix(r.mix[:])
@@ -373,6 +381,7 @@ func (e *Engine) onRenderStereo(l, rt []float32) {
 	}
 	r.lim.Process(l)
 	r.lim.Process(rt)
+	e.setRenderLevel(dsp.RMSdBFS(l))
 }
 
 // atomicString is a string readable from any goroutine.

@@ -777,12 +777,41 @@ func echoNote(snap engine.Snapshot, m config.EchoMode) string {
 	case config.EchoOff:
 		return engine.EchoStatusOff
 	case config.EchoOn:
-		return engine.EchoStatusActive
+		return withEchoDiag(engine.EchoStatusActive, snap.EchoDiag)
 	}
 	if snap.EchoStatus == "" {
 		return engine.EchoStatusOff
 	}
-	return snap.EchoStatus
+	return withEchoDiag(snap.EchoStatus, snap.EchoDiag)
+}
+
+// withEchoDiag adds the canceller's figures under the status while it runs:
+// "Echo reduced by 24 dB · delay 63 ms". Before the echo has been heard there
+// is nothing to report beyond what the reference does.
+func withEchoDiag(status string, d engine.EchoDiagView) string {
+	if !d.Active || !strings.HasPrefix(status, "Active") {
+		return status
+	}
+	var parts []string
+	if d.ReductionDB >= 1 {
+		parts = append(parts, fmt.Sprintf("Echo reduced by %.0f dB", d.ReductionDB))
+	} else {
+		parts = append(parts, "No echo heard yet")
+	}
+	if d.Locked {
+		parts = append(parts, fmt.Sprintf("delay %.0f ms", d.DelayMs))
+	} else {
+		parts = append(parts, "delay not found")
+	}
+	if !d.RefReady || d.NoReference {
+		parts = append(parts, "no reference")
+	} else if d.RefDB > -70 {
+		parts = append(parts, fmt.Sprintf("reference %.0f dB", d.RefDB))
+	}
+	if d.Underruns > 0 {
+		parts = append(parts, fmt.Sprintf("%d reference gaps", d.Underruns))
+	}
+	return status + "\n" + strings.Join(parts, " · ")
 }
 
 var sharePolicies = [...]struct {

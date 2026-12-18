@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"squadvoice/internal/aec/sim"
 	"squadvoice/internal/audio"
 	"squadvoice/internal/config"
 )
@@ -20,6 +21,9 @@ type echoFake struct {
 	loops    []*fakeLoop
 	renState func(audio.State)
 	capState func(audio.State)
+	// refScript, when set, is what a loopback delivers instead of silence (once,
+	// from its first sample at the next frame; silence afterwards).
+	refScript atomic.Pointer[scriptSrc]
 }
 
 func (f *echoFake) NewCapture(on func([]float32), st func(audio.State)) audio.CaptureStream {
@@ -49,7 +53,7 @@ func (f *echoFake) OutputFormFactor(id string) (audio.FormFactor, error) {
 }
 
 func (f *echoFake) NewLoopback(on func([]float32), st func(audio.State)) audio.LoopbackStream {
-	l := &fakeLoop{on: on, st: st}
+	l := &fakeLoop{on: on, st: st, script: &f.refScript}
 	f.mu.Lock()
 	f.loops = append(f.loops, l)
 	f.mu.Unlock()
@@ -95,6 +99,7 @@ func (f *echoFake) sendRenState(s audio.State) {
 type fakeLoop struct {
 	on      func([]float32)
 	st      func(audio.State)
+	script  *atomic.Pointer[scriptSrc]
 	run     atomic.Bool
 	dev     atomic.Pointer[string]
 	starts  atomic.Int32
@@ -124,6 +129,16 @@ func (l *fakeLoop) Start(id string) {
 			case <-l.stop:
 				return
 			case <-tk.C:
+				clear(buf)
+				if l.script != nil {
+					if sc := l.script.Load(); sc != nil {
+						if sc.pos < len(sc.data) {
+							copy(buf, sc.data[sc.pos:])
+						}
+						sc.pos += len(buf)
+						sc.played.Store(int64(sc.pos))
+					}
+				}
 				l.on(buf)
 			}
 		}
@@ -341,5 +356,150 @@ func TestEchoNeedsLoopbackSupport(t *testing.T) {
 	if st := status(n); st != EchoStatusOff {
 		t.Errorf("status %q", st)
 	}
+	n.e.SetMicTest(false)
+}
+
+// The reported case: the headphones go away, the default output becomes the
+// speakers, and the far end must not hear itself. The canceller has to become
+// active by itself and the frames that follow must be suppressed.
+func TestEchoOutputSwitchesToSpeakersMidCall(t *testing.T) {
+	n, f := echoNode(t, config.EchoAuto, "", map[string]audio.FormFactor{"": audio.FormFactorHeadphones, "spk": audio.FormFactorSpeakers})
+	n.e.SetMicTest(true)
+	waitFor(t, "audio", func() bool { return n.e.Snapshot().AudioRunning })
+	f.sendRenState(audio.State{Phase: audio.PhaseRunning, DeviceID: "usb"})
+	f.setFF("usb", audio.FormFactorHeadphones)
+	waitStatus(t, n, EchoStatusHeadphones)
+	if r, _ := f.running(); r != 0 {
+		t.Fatal("loopback runs on headphones")
+	}
+	if n.e.Snapshot().EchoDiag.Active {
+		t.Fatal("diagnostics active on headphones")
+	}
+
+	// 7 s of far-end speech through a small loudspeaker and a room, 9 dB louder
+	// at the microphone than a talker would be.
+	const sec = 7
+	sc := sim.NewScene(sec*audio.SampleRate, 5, 0.1, 0.085, 0.25, 40, sim.Speaker{TiltDB: -4, Knee: 0.25, H2: 0.1, H3: 0.08})
+	mic := sim.Add(sc.Echo, sim.Noise(len(sc.Echo), 6, 0.0003))
+
+	f.setFF("spk", audio.FormFactorSpeakers)
+	f.sendRenState(audio.State{Phase: audio.PhaseRunning, DeviceID: "spk"})
+	waitStatus(t, n, EchoStatusSpeakers)
+	waitFor(t, "loopback", func() bool { r, _ := f.running(); return r == 1 })
+	// The far end and its echo start together (the reference must not run ahead
+	// of the microphone while the test waits for the loopback), and everything
+	// below is counted in samples played, not in wall-clock time, so a slow
+	// machine only makes the test longer.
+	ms := &scriptSrc{data: mic}
+	f.refScript.Store(&scriptSrc{data: sc.Ref})
+	f.c().script.Store(ms)
+
+	// From 1.5 s to 6.5 s of the script the microphone level after the
+	// canceller must be far below the echo (-21 dBFS), the diagnostics must
+	// report it, and the reference must not be silent while the echo is there.
+	var loud, total, audibleRef int
+	deadline := time.Now().Add(90 * time.Second)
+	for ms.played.Load() < 6.5*audio.SampleRate {
+		if time.Now().After(deadline) {
+			t.Fatalf("the microphone script stopped at %d samples", ms.played.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+		if ms.played.Load() < 1.5*audio.SampleRate {
+			continue
+		}
+		total++
+		snap := n.e.Snapshot()
+		if snap.MicLevelDB > -45 {
+			loud++
+		}
+		if snap.EchoDiag.RefDB > -50 {
+			audibleRef++
+		}
+	}
+	d := n.e.Snapshot().EchoDiag
+	t.Logf("after the switch: %d of %d level samples above -45 dBFS, the reference audible in %d of them; diag %+v", loud, total, audibleRef, d)
+	// Speech has pauses, so the reference is quiet in some samples; it must not
+	// be silent throughout (the echo was there, nothing to subtract it with).
+	if audibleRef*4 < total {
+		t.Errorf("the reference was audible in only %d of %d samples while the microphone carried echo", audibleRef, total)
+	}
+	if d.NoReference {
+		t.Errorf("diagnostics report no reference: %+v", d)
+	}
+	if !d.Active || !d.Locked {
+		t.Errorf("diagnostics %+v: not active and locked", d)
+	}
+	if d.ReductionDB < 20 {
+		t.Errorf("reported reduction %.1f dB", d.ReductionDB)
+	}
+	if loud*10 > total { // at most 10 %
+		t.Errorf("%d of %d level samples above -45 dBFS: the echo gets through", loud, total)
+	}
+	n.e.SetMicTest(false)
+}
+
+// The loopback follows the output device: when the output stream moves to
+// another device the loopback is sent there at once (and starts on the device
+// the output really plays to when the setting is "Default"), instead of
+// finding out at its next look at the default device while it captures
+// silence from the old one.
+func TestEchoLoopbackFollowsTheOutputDevice(t *testing.T) {
+	n, f := echoNode(t, config.EchoOn, "", map[string]audio.FormFactor{"spk": audio.FormFactorSpeakers, "mon": audio.FormFactorSpeakers})
+	n.e.SetMicTest(true)
+	waitFor(t, "audio", func() bool { return n.e.Snapshot().AudioRunning })
+	f.sendRenState(audio.State{Phase: audio.PhaseRunning, DeviceID: "spk"})
+	waitFor(t, "loopback on the output's device", func() bool {
+		l := f.lastLoop()
+		d := l != nil && l.dev.Load() != nil && *l.dev.Load() == "spk"
+		r, _ := f.running()
+		return d && r == 1
+	})
+	f.sendRenState(audio.State{Phase: audio.PhaseRunning, DeviceID: "mon"})
+	waitFor(t, "loopback follows the output", func() bool {
+		l := f.lastLoop()
+		return l != nil && l.dev.Load() != nil && *l.dev.Load() == "mon"
+	})
+	n.e.SetMicTest(false)
+}
+
+// While the app plays sound and the reference stays silent (the loopback
+// captures another device than the output) the canceller cannot work: that is
+// reported ("no reference"), the frames count as echo for a bounded time, and
+// the loopback is reopened. When the reference is there again, all of that
+// ends.
+func TestEchoSilentReferenceWhileRenderingIsFlaggedAndRepaired(t *testing.T) {
+	n, f := echoNode(t, config.EchoOn, "", map[string]audio.FormFactor{"spk": audio.FormFactorSpeakers})
+	var rendered atomic.Uint64 // the level of what the output plays (dBFS bits); the fake output plays nothing itself
+	rendered.Store(f64bits(-100))
+	n.e.echo.renderProbe = func() float64 { return bitsf64(rendered.Load()) }
+	n.e.SetMicTest(true)
+	waitFor(t, "audio", func() bool { return n.e.Snapshot().AudioRunning })
+	f.sendRenState(audio.State{Phase: audio.PhaseRunning, DeviceID: "spk"})
+	waitFor(t, "loopback", func() bool { r, _ := f.running(); return r == 1 })
+	waitFor(t, "paired reference", func() bool { return n.e.echo.pair.Ready() })
+
+	// Quiet render: nothing to judge, no fault.
+	time.Sleep(300 * time.Millisecond)
+	if n.e.echo.noRef.Load() {
+		t.Fatal("no reference reported while nothing is played")
+	}
+	_, started := f.running()
+
+	// The output plays and the loopback delivers silence.
+	rendered.Store(f64bits(-20))
+	waitFor(t, "no-reference flag", func() bool { return n.e.echo.noRef.Load() })
+	waitFor(t, "diagnostics line", func() bool { return n.e.Snapshot().EchoDiag.NoReference })
+	if n.e.cap.chain.EchoRefReady() {
+		t.Error("the chain takes the reference for ready")
+	}
+	waitFor(t, "loopback reopened", func() bool { _, ever := f.running(); return ever > started })
+	if r, _ := f.running(); r != 1 {
+		t.Errorf("%d loopbacks running after the repair", r)
+	}
+
+	// The reference comes back: a script of speech through the loopback.
+	f.refScript.Store(&scriptSrc{data: sim.Speech(20*audio.SampleRate, 3, 0.1)})
+	waitFor(t, "flag cleared", func() bool { return !n.e.echo.noRef.Load() })
+	rendered.Store(f64bits(-100))
 	n.e.SetMicTest(false)
 }
