@@ -271,12 +271,15 @@ const (
 	testServerSilence = 4 * time.Second
 )
 
-// newRelay starts a harness relay with the silence timeout of the test servers.
+// newRelay starts a harness relay. Its silence timeout is the product's (10 s,
+// the harness default), not testServerSilence: a relay that a stalled test
+// process makes drop its owner ignores every invite until the owner is back,
+// and one that drops a guest or a member ends their place in the room. With
+// 4 s, a stall of 6.5 s (the whole process frozen) reaped sessions of live
+// peers; the relay's own guard skips only the first expiry round after a stall.
+// A test that waits for the relay's silence timeout sets it in its Options.
 func newRelay(t *testing.T, o relaytest.Options) *relaytest.Relay {
 	t.Helper()
-	if o.SilenceTimeout == 0 {
-		o.SilenceTimeout = testServerSilence
-	}
 	return relaytest.New(t, o)
 }
 
