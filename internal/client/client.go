@@ -168,6 +168,8 @@ type Config struct {
 	Timings Timings
 	// Bind4 is the local address of the IPv4 socket (default 0.0.0.0:0).
 	Bind4 string
+	// Network opens the sockets (nil: the real network).
+	Network udpsock.Network
 	// Stamper hands out the timestamps of Init messages: greater than every one
 	// the device used before, also after a restart and when the clock went back
 	// (docs/02 2.7). The app gives all of a device's sessions one Stamper that keeps

@@ -1,7 +1,6 @@
 package client
 
 import (
-	"net"
 	"net/netip"
 
 	"squadvoice/internal/e2e"
@@ -44,6 +43,6 @@ func (s *Session) TestLocalAddr() netip.AddrPort {
 	if l == nil || len(l.socks) == 0 {
 		return netip.AddrPort{}
 	}
-	a := l.socks[0].conn.LocalAddr().(*net.UDPAddr).AddrPort()
+	a := l.socks[0].conn.LocalAddrPort()
 	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), a.Port())
 }

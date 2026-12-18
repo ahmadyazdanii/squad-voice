@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"encoding/binary"
 	"errors"
-	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -20,12 +19,7 @@ import (
 // cookies are what relays gave this process for mac2 of an Init (docs/02 2.5.3).
 var cookies proto.CookieJar
 
-func localPort(c *net.UDPConn) uint16 {
-	if a, ok := c.LocalAddr().(*net.UDPAddr); ok {
-		return uint16(a.Port)
-	}
-	return 0
-}
+func localPort(c udpsock.PacketConn) uint16 { return c.LocalAddrPort().Port() }
 
 func isCandidate(cands []netip.AddrPort, a netip.AddrPort) bool {
 	for _, c := range cands {
@@ -38,7 +32,7 @@ func isCandidate(cands []netip.AddrPort, a netip.AddrPort) bool {
 
 // sendInit sends the Init to a relay candidate, with the cookie that candidate
 // gave this socket, if it is still valid.
-func sendInit(sock *net.UDPConn, in *proto.Initiator, to netip.AddrPort) {
+func sendInit(sock udpsock.PacketConn, in *proto.Initiator, to netip.AddrPort) {
 	d := in.Datagram()
 	if ck, ok := cookies.Get(to, localPort(sock), time.Now()); ok {
 		d = in.DatagramWithCookie(ck)
@@ -58,6 +52,8 @@ type DialConfig struct {
 	Relay *relaywire.Address
 	// Key is the owner's device key: the transport key of the session.
 	Key proto.Keypair
+	// Network opens the socket (nil: the real network).
+	Network udpsock.Network
 	// HandshakeTimeout is how long to wait for the relay's answer (default 3 s).
 	HandshakeTimeout time.Duration
 	// PingEvery keeps the session alive (default 1 s).
@@ -73,7 +69,7 @@ type DialConfig struct {
 // not reconnect: when it ends, Done is closed and Err says why.
 type Conn struct {
 	cfg  DialConfig
-	sock *net.UDPConn
+	sock udpsock.PacketConn
 	ps   *proto.Session
 	uid  uint8
 	ctl  *Controller
@@ -112,7 +108,7 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 	if err != nil {
 		return nil, err
 	}
-	sock, err := net.ListenUDP("udp", &net.UDPAddr{})
+	sock, err := udpsock.Or(cfg.Network).Listen("udp", netip.AddrPortFrom(netip.IPv6Unspecified(), 0))
 	if err != nil {
 		return nil, err
 	}
@@ -424,6 +420,6 @@ func (c *Conn) Abandon() {
 // TestLocalAddr is the loopback address of the session's socket: what a test
 // needs to play a stranger who found the port.
 func (c *Conn) TestLocalAddr() netip.AddrPort {
-	a := c.sock.LocalAddr().(*net.UDPAddr).AddrPort()
+	a := c.sock.LocalAddrPort()
 	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), a.Port())
 }

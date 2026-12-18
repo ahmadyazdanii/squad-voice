@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -33,7 +32,7 @@ var (
 
 type endpoint struct {
 	addr netip.AddrPort
-	conn *net.UDPConn
+	conn udpsock.PacketConn
 }
 
 const (
@@ -140,7 +139,7 @@ type tsEntry struct {
 type initJob struct {
 	d    [proto.InitLen]byte
 	from netip.AddrPort
-	conn *net.UDPConn
+	conn udpsock.PacketConn
 }
 
 // Server is a running relay.
@@ -157,7 +156,7 @@ type Server struct {
 	rel      *relayState // non-nil in relay mode
 	egress   *egressCap  // optional total bandwidth cap (relay mode)
 
-	conns   []*net.UDPConn
+	conns   []udpsock.PacketConn
 	addr4   netip.AddrPort
 	stun    *nat.STUN
 	lim     *handshakeLimiter
@@ -243,7 +242,8 @@ func Start(cfg Config) (*Server, error) {
 	if err != nil || !a4.Addr().Is4() {
 		return nil, errInvalidCfg
 	}
-	c4, err := udpsock.Listen("udp4", a4)
+	nw := udpsock.Or(cfg.Network)
+	c4, err := nw.Listen("udp4", a4)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +255,7 @@ func Start(cfg Config) (*Server, error) {
 		members:     cfg.Members,
 		invites:     invite.NewManager(cfg.Clock),
 		tm:          cfg.Timings,
-		conns:       []*net.UDPConn{c4},
+		conns:       []udpsock.PacketConn{c4},
 		lim:         newLimiter(),
 		hsQ:         make(chan initJob, handshakeQueueSize),
 		wake:        make(chan struct{}, 1),
@@ -300,7 +300,7 @@ func Start(cfg Config) (*Server, error) {
 	s.vp.limitBps.Store(int64(s.sh.limit) * 125)
 	empty := []*sess{}
 	s.room.Store(&empty)
-	s.addr4 = c4.LocalAddr().(*net.UDPAddr).AddrPort()
+	s.addr4 = c4.LocalAddrPort()
 	s.addr4 = netip.AddrPortFrom(s.addr4.Addr().Unmap(), s.addr4.Port())
 
 	if !cfg.DisableIPv6 {
@@ -309,7 +309,7 @@ func Start(cfg Config) (*Server, error) {
 			l6 = netip.AddrPortFrom(netip.IPv6Unspecified(), s.addr4.Port()).String()
 		}
 		if a6, err := netip.ParseAddrPort(l6); err == nil && a6.Addr().Is6() {
-			if c6, err := udpsock.Listen("udp6", a6); err == nil {
+			if c6, err := nw.Listen("udp6", a6); err == nil {
 				s.conns = append(s.conns, c6)
 			} else {
 				s.log.Info("ipv6 listener unavailable", "err", err)
@@ -317,7 +317,7 @@ func Start(cfg Config) (*Server, error) {
 		}
 	}
 	for _, c := range s.conns {
-		ap := c.LocalAddr().(*net.UDPAddr).AddrPort()
+		ap := c.LocalAddrPort()
 		s.netSt.Listen = append(s.netSt.Listen, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()))
 	}
 	s.stun = nat.NewSTUN(func(to netip.AddrPort, b []byte) error {
