@@ -37,6 +37,7 @@ Kick, server-mute, room lock, and member management are direct in-process method
 | `internal/codec` | Thin wrapper around gopus |
 | `internal/dsp` | High-pass filter, noise suppression stages (Standard and AI), AGC, voice gate, limiter |
 | `internal/rnnoise` | Pure Go port of RNNoise v0.1.1 for the AI noise suppression mode (weights embedded, no cgo) |
+| `internal/aec` | Acoustic echo canceller (delay estimation and drift tracking, multi-delay frequency domain adaptive filter in the style of Speex MDF, residual echo suppressor). Pure Go, no Windows dependencies. Not yet wired into the audio pipeline |
 | `internal/audio` | WASAPI devices, capture, render |
 | `internal/vstream` | Screen share video: packetizer, assembler (reorder, NACK, keyframe chain), rate control, pacer. Pure Go, no Windows dependencies |
 | `internal/screen` | Window and monitor capture with Windows.Graphics.Capture, GPU conversion to NV12. Windows only; `_other.go` stubs elsewhere |
