@@ -128,7 +128,7 @@ func TestInvitesNeedTheOwnerToBeConnected(t *testing.T) {
 	d := relaytest.NewDevice(t)
 
 	g.ownerAway()
-	if _, err := g.r.DialInvite(d, inv); err == nil {
+	if _, err := g.r.TryDialInvite(d, inv); err == nil {
 		t.Fatal("an invite opened the waiting room while the owner was away")
 	}
 	g.ownerBack()
@@ -154,6 +154,37 @@ func TestInvitesNeedTheOwnerToBeConnected(t *testing.T) {
 	relaytest.Eventually(t, 3*time.Second, "waiting room empty", func() bool { return g.r.Srv().RelayInfo().Waiting == 0 })
 }
 
+// An owner that goes quiet for a few seconds (a test machine under load pauses
+// a program that long) is still the owner, and its invites are still answered:
+// a relay that dropped it for the pause would ignore every invite until the owner
+// is back, which a guest sees as a relay that does not answer. The harness gives
+// its relay the product's silence timeout for this reason.
+func TestQuietOwnerKeepsItsRoomAndItsInvites(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, relaytest.Options{})
+	g.ownerAway()
+	a := g.r.Addr
+	quiet, err := relayctl.Dial(context.Background(), relayctl.DialConfig{
+		Relay: &a, Key: g.owner.Key, HandshakeTimeout: 5 * time.Second, PingEvery: time.Minute})
+	if err != nil {
+		t.Fatalf("dial owner: %v", err)
+	}
+	g.oc = quiet
+	t.Cleanup(quiet.Abandon)
+	relaytest.Eventually(t, 5*time.Second, "owner here", func() bool { return g.r.Srv().RelayInfo().OwnerHere })
+	time.Sleep(3 * time.Second) // no ping in all that time
+	if !g.r.Srv().RelayInfo().OwnerHere {
+		t.Fatal("the relay dropped an owner that was quiet for 3 s")
+	}
+	guest := relaytest.NewDevice(t)
+	c, err := g.r.DialInvite(guest, g.invite(invOpts()))
+	if err != nil {
+		t.Fatalf("invite dial: %v", err)
+	}
+	g.waitWaiting(1)
+	c.Abandon()
+}
+
 func TestInviteUsesExpiryAndRevoke(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, relaytest.Options{})
@@ -171,7 +202,7 @@ func TestInviteUsesExpiryAndRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitAdmitted(t, ac)
-	if _, err := g.r.DialInvite(b, one); err == nil {
+	if _, err := g.r.TryDialInvite(b, one); err == nil {
 		t.Fatal("a used up invite was answered")
 	}
 	relaytest.Eventually(t, 3*time.Second, "invite gone from the list", func() bool {
@@ -193,7 +224,7 @@ func TestInviteUsesExpiryAndRevoke(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("denied person not told")
 	}
-	if _, err := g.r.DialInvite(relaytest.NewDevice(t), two); err == nil {
+	if _, err := g.r.TryDialInvite(relaytest.NewDevice(t), two); err == nil {
 		t.Fatal("a denied invite use was not spent")
 	}
 
@@ -212,7 +243,7 @@ func TestInviteUsesExpiryAndRevoke(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("a person waiting on a revoked invite stays")
 	}
-	if _, err := g.r.DialInvite(relaytest.NewDevice(t), rev); err == nil {
+	if _, err := g.r.TryDialInvite(relaytest.NewDevice(t), rev); err == nil {
 		t.Fatal("a revoked invite was answered")
 	}
 	if err := g.oc.Controller().RevokeInvite(ctx, rev.ID); err != relayctl.ErrNotFound {
@@ -228,7 +259,7 @@ func TestInviteUsesExpiryAndRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(1300 * time.Millisecond)
-	if _, err := g.r.DialInvite(relaytest.NewDevice(t), short); err == nil {
+	if _, err := g.r.TryDialInvite(relaytest.NewDevice(t), short); err == nil {
 		t.Fatal("an expired invite was answered")
 	}
 }
@@ -390,15 +421,21 @@ func TestLargeRegistryTravelsInChunks(t *testing.T) {
 
 // ----------------------------------------------------------------- guest pass
 
+// shortSilence is the silence timeout of the tests that have to wait for it. It
+// is not shorter than this: the owner is joined to the relay when the test
+// starts, and a relay that drops it for a pause of the test machine ignores
+// every invite until the owner is back.
+const shortSilence = 4 * time.Second
+
 func TestGuestStaysWhileTheOwnerLeavesAndEndsWhenTheGuestLeaves(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, relaytest.Options{})
+	g := newRig(t, relaytest.Options{SilenceTimeout: shortSilence})
 	guest := relaytest.NewDevice(t)
 	gc, passID := g.joinOnce(guest)
 	_ = passID
 
 	g.ownerAway()
-	time.Sleep(4 * time.Second / 2) // longer than the silence timeout: pings keep it alive
+	time.Sleep(shortSilence + 500*time.Millisecond) // longer than the silence timeout: pings keep it alive
 	select {
 	case <-gc.Done():
 		t.Fatal("the guest was removed when the owner left")
@@ -406,7 +443,7 @@ func TestGuestStaysWhileTheOwnerLeavesAndEndsWhenTheGuestLeaves(t *testing.T) {
 	}
 	// a network drop: coming back within the window works
 	gc.Abandon()
-	gc2, err := g.r.TryDial(guest)
+	gc2, err := g.r.DialMember(guest)
 	if err != nil {
 		t.Fatalf("guest could not come back after a network drop: %v", err)
 	}
@@ -422,12 +459,12 @@ func TestGuestStaysWhileTheOwnerLeavesAndEndsWhenTheGuestLeaves(t *testing.T) {
 
 func TestGuestNotBackWithinTheWindowIsRefused(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, relaytest.Options{ReconnectWindow: time.Second})
+	g := newRig(t, relaytest.Options{ReconnectWindow: time.Second, SilenceTimeout: shortSilence})
 	guest := relaytest.NewDevice(t)
 	gc, _ := g.joinOnce(guest)
 	g.ownerAway()
 	gc.Abandon()
-	time.Sleep(3300 * time.Millisecond) // silence timeout, then the window
+	time.Sleep(shortSilence + time.Second + 300*time.Millisecond) // silence timeout, then the window
 	g.refused(guest)
 }
 
