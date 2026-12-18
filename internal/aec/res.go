@@ -48,8 +48,25 @@ const (
 	farHangBlocks  = 12 // blocks the far end counts as active after the reference fell silent
 	farAttack      = 0.6
 	farRelease     = 0.5
-	nearOn         = 0.30 // smoothed share of the output that the leak model cannot explain: near end active
-	nearOff        = 0.15
+	// A burst in the reference (a drum hit, a plosive) is not cancelled well by
+	// a linear filter when the loudspeaker or its case distorts it: the output
+	// then holds far more than the leak model predicts for a few blocks, which
+	// looks like near-end speech. A near-end talker does not start at the very
+	// moment the reference jumps, so for onsetHoldBlocks after a jump of
+	// onsetRatio (power) the near end cannot be newly declared (one that is
+	// already declared stays), and its share is not counted.
+	onsetRatio      = 8.0
+	onsetHoldBlocks = 10
+	// The linear filter leaves an echo it has not learned yet (a sound it has
+	// not seen: the first notes of a chord, a hat after sustained tones) in the
+	// output, which the leak model cannot explain either. Such a residual is
+	// still correlated with the reference, bin by bin, over the last few
+	// blocks; a talker is not (cohAlpha: the averaging, cohMax: the squared
+	// coherence above which a bin's excess is taken for echo).
+	cohAlpha = 0.25
+	cohMax   = 0.35
+	nearOn   = 0.30 // smoothed share of the output that the leak model cannot explain: near end active
+	nearOff  = 0.15
 )
 
 // The residual echo model. The linear filter leaves a residual that is not
@@ -96,11 +113,14 @@ type res struct {
 	pxl       [nBands]float32 // band mean of pxs
 	leak      [nBands]float32 // residual-to-reference power ratio per band
 	leakOK    [nBands]bool
-	nearShare float64 // smoothed share of the output the model cannot explain
-	farActive bool    // the reference holds something (with the tail)
-	off       bool    // no leak model (Config.NoSuppressor)
-	nearEnd   bool    // the output holds near-end speech while the far end is active
-	ff        float32 // the broadband far-end-only factor
+	onsetHold int
+	sxr, sxi  []float32 // smoothed cross spectrum of the linear output and the reference
+	see, sxx  []float32 // and their smoothed powers
+	nearShare float64   // smoothed share of the output the model cannot explain
+	farActive bool      // the reference holds something (with the tail)
+	off       bool      // no leak model (Config.NoSuppressor)
+	nearEnd   bool      // the output holds near-end speech while the far end is active
+	ff        float32   // the broadband far-end-only factor
 	refPowDB  float64
 }
 
@@ -114,6 +134,7 @@ func newRes(d *dsp) *res {
 	r.er, r.ei, r.yr, r.yi, r.zr, r.zi = mk(), mk(), mk(), mk(), mk(), mk()
 	r.mr, r.mi, r.xr, r.xi = mk(), mk(), mk(), mk()
 	r.pxb, r.pxs, r.pxc = mk(), mk(), mk()
+	r.sxr, r.sxi, r.see, r.sxx = mk(), mk(), mk(), mk()
 	r.floor = float32(math.Pow(10, resFloorDB/20))
 	r.reset()
 	return r
@@ -135,6 +156,11 @@ func (r *res) reset() {
 	clear(r.pxb)
 	clear(r.pxs)
 	clear(r.leak[:])
+	clear(r.sxr)
+	clear(r.sxi)
+	clear(r.see)
+	clear(r.sxx)
+	r.onsetHold = 0
 	for b := range r.leakOK {
 		r.leakOK[b] = false
 	}
@@ -181,6 +207,11 @@ func (r *res) block(e, y, x []float32, lam float64, d []float32, slow, evidence 
 		py := r.yr[i]*r.yr[i] + r.yi[i]*r.yi[i]
 		r.pe[i] += ae * (pe - r.pe[i])
 		r.py[i] += ay * (py - r.py[i])
+		const ac = cohAlpha
+		r.sxr[i] += ac * (r.er[i]*r.xr[i] + r.ei[i]*r.xi[i] - r.sxr[i])
+		r.sxi[i] += ac * (r.ei[i]*r.xr[i] - r.er[i]*r.xi[i] - r.sxi[i])
+		r.see[i] += ac * (pe - r.see[i])
+		r.sxx[i] += ac * (r.xr[i]*r.xr[i] + r.xi[i]*r.xi[i] - r.sxx[i])
 	}
 
 	// Leak model: reference power per band, held over the echo tail, and the
@@ -195,13 +226,22 @@ func (r *res) block(e, y, x []float32, lam float64, d []float32, slow, evidence 
 	}
 	var pxTot float64
 	active := 0
+	var sumNow, sumHeld float64
 	for i := 0; i < nBins; i++ {
 		px := r.xr[i]*r.xr[i] + r.xi[i]*r.xi[i]
 		r.pxc[i] = px
-		if h := hold * r.pxb[i]; px < h {
+		sumNow += float64(px)
+		h := hold * r.pxb[i]
+		sumHeld += float64(h)
+		if px < h {
 			px = h
 		}
 		r.pxb[i] = px
+	}
+	if sumNow > bandActivePow*nBins && sumNow > onsetRatio*sumHeld {
+		r.onsetHold = onsetHoldBlocks
+	} else if r.onsetHold > 0 {
+		r.onsetHold--
 	}
 	for i := 0; i < nBins; i++ {
 		lo, hi := max(i-2, 0), min(i+2, nBins-1)
@@ -273,7 +313,8 @@ func (r *res) block(e, y, x []float32, lam float64, d []float32, slow, evidence 
 			}
 			m := nearMargin * math.Max(float64(r.leak[b]*r.pxs[i]), float64(l*r.py[i]))
 			tot += float64(r.pe[i]) + float64(eps)
-			if ex := float64(r.pe[i]) - m; ex > 0 {
+			coh := float64(r.sxr[i]*r.sxr[i]+r.sxi[i]*r.sxi[i]) / (float64(r.see[i])*float64(r.sxx[i]) + 1e-9)
+			if ex := float64(r.pe[i]) - m; ex > 0 && coh < cohMax {
 				excess += ex
 			}
 		}
@@ -281,6 +322,9 @@ func (r *res) block(e, y, x []float32, lam float64, d []float32, slow, evidence 
 	share := 0.0
 	if tot > 0 {
 		share = excess / tot
+	}
+	if r.onsetHold > 0 && !r.nearEnd {
+		share = 0
 	}
 	r.nearShare += 0.5 * (share - r.nearShare)
 	if r.nearShare > farHi {

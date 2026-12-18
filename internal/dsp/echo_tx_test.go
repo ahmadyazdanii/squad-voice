@@ -45,6 +45,19 @@ type txResult struct {
 
 var txWin = [][2]float64{{0, 0.5}, {0.5, 1}, {1, 2}, {2, 6}}
 
+// newTxChain is a capture chain whose outcome depends on the input only: the
+// gate's random overhang (RFC 6562) is seeded, and the clock behind the AI
+// fallback (a frame that takes more than 10 ms) is a counter, so a slow or busy
+// machine cannot change what is sent.
+func newTxChain() *CaptureChain {
+	ch := NewCaptureChain()
+	ch.Gate = NewGateSeeded(1)
+	var tn int64
+	ch.Now = func() int64 { tn += 1e6; return tn }
+	ch.AutoSens = true
+	return ch
+}
+
 // txRun runs sec seconds after the switch. When nearTalk is set the near-end
 // talker speaks from 2 s after the switch on (double talk) and nearGain is
 // measured over the sent frames there.
@@ -64,8 +77,7 @@ func txRun(s txScn, sec float64, nearTalk bool, seed int64) (r txResult, ch *Cap
 	for i := 0; i < n0; i++ {
 		sc.Echo[i] = 0
 	}
-	ch = NewCaptureChain()
-	ch.AutoSens = true
+	ch = newTxChain()
 	canc := aec.New(aec.Config{AsyncDelay: true})
 	defer canc.Close()
 	frames := n / chainFrame
@@ -184,15 +196,17 @@ func TestTransmittedDoubleTalk(t *testing.T) {
 // TestEchoOnWithoutEchoCostsNothing: headphones with the cancellation forced on
 // (the reference plays, the microphone holds only the talker): after the
 // warm-up (the first 1.2 s of reference activity, in which an echo is assumed
-// until the filter shows there is none) the talker is sent as before.
+// until the filter shows there is none; it ends after 0.6 s of reference
+// activity at the latest when no delay has been found) the talker is sent as
+// before: at most 2 % of the frames and 0.5 dB of the energy are lost. The run
+// is deterministic (see newTxChain): it does not depend on the machine's speed.
 func TestEchoOnWithoutEchoCostsNothing(t *testing.T) {
 	n := int(12*sim.Rate) / chainFrame * chainFrame
 	other := sim.Speech(n, 9, 0.1)
 	talker := sim.Speech(n, 10, txNearRMS*3)
 	mic := sim.Add(talker, sim.Noise(n, 11, txNoiseRMS))
 	run := func(echo bool) (sent int, energy float64) {
-		ch := NewCaptureChain()
-		ch.AutoSens = true
+		ch := newTxChain()
 		ch.AutoGain = false
 		cur := 0
 		if echo {
@@ -203,7 +217,7 @@ func TestEchoOnWithoutEchoCostsNothing(t *testing.T) {
 			for i := 0; i < n/chainFrame; i++ {
 				cur = i
 				copy(buf, mic[i*chainFrame:])
-				if send, _ := ch.Process(buf, false); send && i >= 150 {
+				if send, _ := ch.Process(buf, false); send && i >= 100 {
 					sent++
 					for _, v := range buf {
 						energy += float64(v) * float64(v)
@@ -216,7 +230,7 @@ func TestEchoOnWithoutEchoCostsNothing(t *testing.T) {
 		buf := make([]float32, chainFrame)
 		for i := 0; i < n/chainFrame; i++ {
 			copy(buf, mic[i*chainFrame:])
-			if send, _ := ch.Process(buf, false); send && i >= 150 {
+			if send, _ := ch.Process(buf, false); send && i >= 100 {
 				sent++
 				for _, v := range buf {
 					energy += float64(v) * float64(v)
@@ -228,10 +242,10 @@ func TestEchoOnWithoutEchoCostsNothing(t *testing.T) {
 	sOff, eOff := run(false)
 	sOn, eOn := run(true)
 	t.Logf("sent frames %d without the canceller, %d with; energy %.2f dB", sOff, sOn, 10*math.Log10(eOn/eOff))
-	if float64(sOn) < 0.97*float64(sOff) {
-		t.Errorf("%d frames sent with the canceller, %d without", sOn, sOff)
+	if float64(sOn) < 0.98*float64(sOff) {
+		t.Errorf("%d frames sent with the canceller, %d without (more than 2%% lost)", sOn, sOff)
 	}
-	if loss := 10 * math.Log10(eOn/eOff); loss < -1.5 {
+	if loss := 10 * math.Log10(eOn/eOff); loss < -0.5 {
 		t.Errorf("the talker lost %.1f dB", -loss)
 	}
 }

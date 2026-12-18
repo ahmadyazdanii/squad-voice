@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"math"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"squadvoice/internal/aec"
 	"squadvoice/internal/audio"
@@ -68,6 +70,10 @@ type EchoDiagView struct {
 	// RefReady is false while it is not delivering.
 	Underruns uint64
 	RefReady  bool
+	// NoReference: the app is playing sound but the reference is silent (the
+	// loopback is on another device than the output, or not delivering): the
+	// echo cannot be cancelled until it is back on the right device.
+	NoReference bool
 }
 
 // echoStats is what a canceller offers for EchoDiagView.
@@ -92,6 +98,7 @@ func (e *Engine) publishDiag(ec dsp.EchoCanceller) {
 	e.echo.diag.Store(&EchoDiagView{
 		Active: true, Locked: st.DelayLocked, DelayMs: st.DelayMs, ReductionDB: st.ReductionDB, ERLE: st.ERLE,
 		RefDB: st.RefDB, Evidence: st.Evidence, Underruns: ps.Underruns, RefReady: e.echo.pair.Ready(),
+		NoReference: e.echo.noRef.Load(),
 	})
 }
 
@@ -109,7 +116,17 @@ func (e *Engine) diagView() EchoDiagView {
 
 type echoState struct {
 	diag atomic.Pointer[EchoDiagView]
-	pair *audio.RefPairer
+	// renderDB is the level (dBFS bits) of what the output stream played in the
+	// last frame, refDB the smoothed level of the reference paired with the
+	// microphone; noRef says that the first was audible while the second was
+	// silent for noRefFrames in a row (see checkReference).
+	renderDB, refDB atomic.Uint64
+	renderProbe     func() float64 // tests only: replaces renderDB (set before the audio starts)
+	noRef           atomic.Bool
+	noRefN          int // capture thread only
+	retargeting     atomic.Bool
+	lastRetarget    atomic.Int64 // unix nanoseconds of the last restart of the loopback
+	pair            *audio.RefPairer
 	// epoch grows when the devices change; the capture thread then restarts
 	// the canceller.
 	epoch atomic.Uint32
@@ -205,6 +222,11 @@ func (e *Engine) evalEcho() {
 	e.echo.want.Store(want)
 	e.audioMu.Lock()
 	e.syncEchoLocked()
+	if e.echo.loop != nil {
+		// The output may have moved to another device: the loopback goes there
+		// at once instead of finding out at its next look at the default device.
+		e.echo.loop.SetDevice(e.loopTarget())
+	}
 	e.audioMu.Unlock()
 	e.notify()
 }
@@ -223,7 +245,7 @@ func (e *Engine) syncEchoLocked() {
 		e.echo.loop = f.NewLoopback(e.echo.pair.Write, e.onLoopState)
 		e.echo.diag.Store(nil)
 		e.echo.use.Store(e.echo.canc)
-		e.echo.loop.Start(e.cfg.Get().OutputDevice)
+		e.echo.loop.Start(e.loopTarget())
 	case !want && e.echo.loop != nil:
 		e.echo.use.Store(nil)
 		e.stopLoopLocked()
@@ -252,6 +274,8 @@ func (e *Engine) stopLoopLocked() {
 // the capture thread is gone. audioMu must be held.
 func (e *Engine) stopEchoLocked() {
 	e.echo.use.Store(nil)
+	e.echo.noRef.Store(false)
+	e.setRenderLevel(dsp.FloorDB)
 	e.stopLoopLocked()
 	if e.echo.canc != nil {
 		e.echo.canc.Close()
@@ -272,6 +296,89 @@ func (e *Engine) onLoopState(st audio.State) {
 		e.echo.pair.Reset()
 		e.echo.epoch.Add(1)
 	}
+}
+
+// The reference is checked against what the app itself plays: when the output
+// stream plays sound (a far-end voice, a cue) at least renderAudibleDB loud and
+// the reference that arrives with it is quieter than refSilentDB for
+// noRefFrames frames (200 ms), the loopback is not capturing the device the
+// sound goes to (it still follows the old default device, or has stalled).
+// Until it is repaired the frames count as echo (bounded by the chain's wait
+// for the reference), the diagnostics say "no reference", and the loopback is
+// reopened on the output's device, at most once per retargetEvery.
+const (
+	renderAudibleDB = -50.0
+	refSilentDB     = -85.0
+	noRefFrames     = 10
+	retargetEvery   = 3 * time.Second
+)
+
+// setRenderLevel is called by the render thread with the frame it played.
+func (e *Engine) setRenderLevel(db float64) { e.echo.renderDB.Store(f64bits(db)) }
+
+// takeRef is the capture chain's source of the reference: the pairer's frame,
+// whose level is noted for checkReference.
+func (e *Engine) takeRef(dst []float32) {
+	e.echo.pair.Take(dst)
+	var s float64
+	for _, v := range dst {
+		s += float64(v) * float64(v)
+	}
+	db := 10 * math.Log10(s/float64(len(dst))+1e-10)
+	e.echo.refDB.Store(f64bits(db))
+}
+
+// checkReference runs on the capture thread after every frame while the
+// canceller is in use.
+func (e *Engine) checkReference() {
+	r, ref := bitsf64(e.echo.renderDB.Load()), bitsf64(e.echo.refDB.Load())
+	if e.echo.renderProbe != nil {
+		r = e.echo.renderProbe()
+	}
+	if r > renderAudibleDB && ref < refSilentDB && e.echo.pair.Ready() {
+		if e.echo.noRefN < noRefFrames {
+			e.echo.noRefN++
+		}
+		if e.echo.noRefN == noRefFrames && !e.echo.noRef.Swap(true) {
+			e.retargetLoop()
+		}
+		return
+	}
+	e.echo.noRefN = 0
+	e.echo.noRef.Store(false)
+}
+
+// retargetLoop reopens the loopback on the device the output plays to, off the
+// capture thread, at most once per retargetEvery.
+func (e *Engine) retargetLoop() {
+	now := time.Now().UnixNano()
+	if now-e.echo.lastRetarget.Load() < int64(retargetEvery) || e.echo.retargeting.Swap(true) {
+		return
+	}
+	e.echo.lastRetarget.Store(now)
+	go func() {
+		defer e.echo.retargeting.Store(false)
+		e.audioMu.Lock()
+		defer e.audioMu.Unlock()
+		if e.echo.loop == nil || !e.audioOn {
+			return
+		}
+		e.stopLoopLocked()
+		e.syncEchoLocked()
+	}()
+}
+
+// loopTarget is the device the loopback is to capture: the configured output,
+// or, for "Default", the device the output stream is really playing to (so
+// that the two cannot follow the default device at different moments).
+func (e *Engine) loopTarget() string {
+	dev := e.cfg.Get().OutputDevice
+	if dev == "" {
+		e.stMu.Lock()
+		dev = e.echo.renDev
+		e.stMu.Unlock()
+	}
+	return dev
 }
 
 // noteDevice records the device of a stream and reports whether it changed.

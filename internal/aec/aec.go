@@ -40,13 +40,19 @@ const (
 
 	refRingLen       = 1 << 16
 	pcmScale         = 32768.0
-	leadTarget       = 480.0  // where the direct echo path should sit in the filter (samples)
-	leadTol          = 360.0  // re-align when it is further away than this
-	estEvery         = 12     // frames between delay estimates (0.24 s)
-	estEveryUnlocked = 4      // and while no delay is locked (0.08 s)
-	warmFrames       = 60     // frames of reference activity (1.2 s) of the warm-up
-	slowBlocks       = 100    // active blocks after a reset in which the residual model learns fast
-	dcRadius         = 0.9997 // DC notch, corner about 2 Hz: negligible phase shift in speech
+	leadTarget       = 480.0 // where the direct echo path should sit in the filter (samples)
+	leadTol          = 360.0 // re-align when it is further away than this
+	estEvery         = 12    // frames between delay estimates (0.24 s)
+	estEveryUnlocked = 4     // and while no delay is locked (0.08 s)
+	warmFrames       = 60    // frames of reference activity (1.2 s) of the warm-up
+	// warmNoEcho is how many frames of reference activity (0.6 s) end the
+	// warm-up early when no delay has been found by then and the filter has
+	// shown nothing: an echo of the reference correlates with it and is found
+	// within half a second, so a reference the microphone does not follow (a
+	// headset, with the cancellation on) is not treated as echo for longer.
+	warmNoEcho = 30
+	slowBlocks = 100    // active blocks after a reset in which the residual model learns fast
+	dcRadius   = 0.9997 // DC notch, corner about 2 Hz: negligible phase shift in speech
 )
 
 // Config selects the canceller's size and features. The zero value of every
@@ -144,6 +150,7 @@ type Canceller struct {
 	micFrameE                    float64
 	refHang                      int
 	warm                         int // frames of reference activity left in which an unproven echo is assumed
+	warmAct                      int // frames of reference activity since Warm
 	echoOnly                     bool
 	noGuard                      bool // tests only: fault injection
 
@@ -219,7 +226,7 @@ func (c *Canceller) EchoOnly() bool { return c.echoOnly }
 // whatever the microphone holds. It is for the moment the output has just
 // switched to loudspeakers, when the first second of an echo cannot be told
 // from near-end speech.
-func (c *Canceller) Warm() { c.warm = warmFrames }
+func (c *Canceller) Warm() { c.warm, c.warmAct = warmFrames, 0 }
 
 // Reset forgets the delay, the filters and all statistics.
 func (c *Canceller) Reset() {
@@ -242,7 +249,7 @@ func (c *Canceller) Reset() {
 	c.frames = 0
 	c.micE = 0
 	c.refDB, c.redD, c.redO, c.redDB = -100, 0, 0, 0
-	c.warm, c.refHang = 0, 0
+	c.warm, c.warmAct, c.refHang = 0, 0, 0
 	c.echoOnly = false
 }
 
@@ -383,8 +390,12 @@ func (c *Canceller) frameStats(_, out []float32) {
 	if c.warm > 0 && c.refHang > 0 {
 		if refAudible {
 			c.warm--
+			c.warmAct++
+			if c.warmAct >= warmNoEcho && !c.trk.valid && !c.echoEvidence() {
+				c.warm = 0 // nothing of the reference is in the microphone
+			}
 		}
-		hold = !c.echoEvidence()
+		hold = c.warm > 0 && !c.echoEvidence()
 	}
 	c.echoOnly = far || hold
 	if far {

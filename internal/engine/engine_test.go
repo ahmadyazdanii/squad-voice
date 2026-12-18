@@ -35,6 +35,9 @@ type fakeCap struct {
 type scriptSrc struct {
 	data []float32
 	pos  int
+	// played is the number of samples handed out so far (readable from any
+	// goroutine; pos is the capture goroutine's own).
+	played atomic.Int64
 }
 
 // setScript starts playing x from its first sample at the next frame.
@@ -64,6 +67,7 @@ func (c *fakeCap) Start(string) {
 					copy(buf, s.data[s.pos:])
 				}
 				s.pos += len(buf)
+				s.played.Store(int64(s.pos))
 				c.onFrame(buf)
 				continue
 			}

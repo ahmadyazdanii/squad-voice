@@ -9,7 +9,10 @@
 //
 //	SQUADVOICE_REALROOM=1                      list devices, analyse existing recordings
 //	SQUADVOICE_REALROOM=1 SQUADVOICE_REALROOM_RECORD=1   also play and record (about 36 s)
-//	SQUADVOICE_REALROOM_DIR                    recordings directory
+//	SQUADVOICE_REALROOM_DIR                    recordings directory (default: this PC's scratch folder);
+//	                                           the analysis skips when it holds no recording, and
+//	                                           fails when the canceller (tag "new") sends more than
+//	                                           2 % of the frames of the far-end-only speech or music
 //	SQUADVOICE_REALROOM_RENDER / _CAPTURE      substring of the device name to use
 //
 // The file only uses API that exists in v2.1.1 and in the new canceller (the
@@ -881,6 +884,11 @@ func TestRealRoomAnalyze(t *testing.T) {
 				lv = fmt.Sprintf("%.1f dBFS", 10*math.Log10(sentE/float64(sentN*frame)+1e-12))
 				rel = fmt.Sprintf("%+.1f dB vs mic (mic %.1f dBFS)", 10*math.Log10((sentE+1e-12)/(micE+1e-12)), 10*math.Log10(micE/float64(sentN*frame)+1e-12))
 			}
+			if v.c != nil && tag == "new" && (s.name == "speech" || s.name == "music") && sentN*50 > tot {
+				// The regression this recording pins down: the far end alone
+				// (the user silent) must not be transmitted, whatever its sound.
+				t.Errorf("[%s] %s: %d of %d frames of far-end-only %s were sent (at most 2%% allowed)", v.name, s.name, sentN, tot, s.name)
+			}
 			t.Logf("   %-9s frames sent %4d of %4d (%.0f%%); of far-end-active frames %d of %d sent; sent level %s; sent/mic %s", s.name, sentN, tot, 100*float64(sentN)/float64(max(tot, 1)), actSent, actN, lv, rel)
 			if s.echoOK {
 				line := "      per window sent frames:"
@@ -898,6 +906,20 @@ func TestRealRoomAnalyze(t *testing.T) {
 					line += fmt.Sprintf(" %g-%gs: %d/%d", w[0], w[1], c, wb-wa)
 				}
 				t.Log(line)
+			}
+		}
+		if v.c != nil && tag == "new" {
+			// The first 1.6 s after the music ended: the room's tail only.
+			a, b := fr(tMusic1), min(fr(tMusic1+1.6), n)
+			tail := 0
+			for i := a; i < b; i++ {
+				if r.send[i] {
+					tail++
+				}
+			}
+			t.Logf("   music tail (%d-%.1f s): %d of %d frames sent", tMusic1, tMusic1+1.6, tail, b-a)
+			if tail*50 > b-a {
+				t.Errorf("[%s] %d of %d frames of the music's tail were sent", v.name, tail, b-a)
 			}
 		}
 		var eo int

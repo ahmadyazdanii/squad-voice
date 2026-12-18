@@ -184,6 +184,7 @@ func (e *Engine) onCapture(frame []float32) {
 
 	send, last := c.chain.Process(frame, e.ptt.Load())
 	if c.applied.echo != nil {
+		e.checkReference()
 		e.publishDiag(c.applied.echo)
 	}
 	pos := c.ringPos
@@ -326,6 +327,7 @@ func (e *Engine) onRender(out []float32) {
 	if deaf {
 		r.cues = cuePlayer{}
 		clear(out)
+		e.setRenderLevel(dsp.FloorDB)
 		return
 	}
 	r.cues.mix(r.mix[:])
@@ -338,6 +340,7 @@ func (e *Engine) onRender(out []float32) {
 	}
 	r.lim.Process(r.mix[:])
 	copy(out, r.mix[:])
+	e.setRenderLevel(dsp.RMSdBFS(out))
 }
 
 // onRenderStereo is the render callback of a stream that plays two channels (the
@@ -363,6 +366,7 @@ func (e *Engine) onRenderStereo(l, rt []float32) {
 		r.cues = cuePlayer{}
 		clear(l)
 		clear(rt)
+		e.setRenderLevel(dsp.FloorDB)
 		return
 	}
 	r.cues.mix(r.mix[:])
@@ -377,6 +381,7 @@ func (e *Engine) onRenderStereo(l, rt []float32) {
 	}
 	r.lim.Process(l)
 	r.lim.Process(rt)
+	e.setRenderLevel(dsp.RMSdBFS(l))
 }
 
 // atomicString is a string readable from any goroutine.

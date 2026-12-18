@@ -803,7 +803,7 @@ func withEchoDiag(status string, d engine.EchoDiagView) string {
 	} else {
 		parts = append(parts, "delay not found")
 	}
-	if !d.RefReady {
+	if !d.RefReady || d.NoReference {
 		parts = append(parts, "no reference")
 	} else if d.RefDB > -70 {
 		parts = append(parts, fmt.Sprintf("reference %.0f dB", d.RefDB))

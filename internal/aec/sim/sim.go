@@ -334,3 +334,48 @@ func NewScene(n int, seed int64, refRMS, echoRMS, rt60, delayMs float64, spk Spe
 
 // Pow10 is 10^x.
 func Pow10(x float64) float64 { return math.Pow(10, x) }
+
+// Music makes n samples of music-like signal with the given rms: a chord
+// every two seconds (decaying harmonic tones, sustained and tonal) over a kick
+// on every beat, a noise snare on the off-beats and a hat between the beats,
+// at 120 bpm.
+func Music(n int, seed int64, rms float64) []float32 {
+	rng := rand.New(rand.NewSource(seed))
+	out := make([]float64, n)
+	chords := [][]float64{{220, 277.18, 329.63}, {174.61, 220, 261.63}, {196, 246.94, 293.66}, {164.81, 207.65, 246.94}}
+	beat := int(fs / 2)
+	for b := 0; b*beat < n; b++ {
+		start := b * beat
+		if b%4 == 0 {
+			for _, f := range chords[(b/4)%len(chords)] {
+				for h := 1; h <= 4; h++ {
+					a := 0.3 / float64(h)
+					for i := 0; i < 2*int(fs) && start+i < n; i++ {
+						env := math.Exp(-float64(i)/fs) * math.Min(1, float64(i)/(0.01*fs))
+						out[start+i] += a * env * math.Sin(2*math.Pi*f*float64(h)*float64(i)/fs)
+					}
+				}
+			}
+		}
+		for i := 0; i < int(fs)/8 && start+i < n; i++ {
+			t := float64(i) / fs
+			out[start+i] += math.Exp(-t*30) * math.Sin(2*math.Pi*(55+90*math.Exp(-t*40))*t)
+			if b%2 == 1 {
+				out[start+i] += 0.5 * math.Exp(-t*25) * rng.NormFloat64()
+			}
+		}
+		h := start + beat/2
+		for i := 0; i < int(fs)/20 && h+i < n; i++ {
+			t := float64(i) / fs
+			out[h+i] += 0.15 * math.Exp(-t*120) * rng.NormFloat64()
+		}
+	}
+	return ScaleRMS(out, rms)
+}
+
+// NewSceneFrom is NewScene for a given reference signal.
+func NewSceneFrom(ref []float32, seed int64, echoRMS, rt60, delayMs float64, spk Speaker) Scene {
+	e := Convolve(spk.Play(ref), RIR(seed+100, rt60, 1), int(delayMs*fs/1000))
+	r := RMS(e)
+	return Scene{Ref: ref, Echo: Scale(e, echoRMS/(r+1e-30))}
+}
