@@ -11,6 +11,12 @@
 #
 # A new test in a split package lands in one slice by its name; a new package
 # lands in "rest". Run it from the repository root. Needs bash and go.
+#
+# It does not run the tests: it prints the arguments for `go test`, one per
+# line (information goes to stderr), and the workflow runs go test itself from
+# PowerShell. Under Git Bash the relay test of a file that stays locked fails
+# (a locked file is read), under PowerShell it passes; so go test must not be
+# a child of bash.
 set -euo pipefail
 export LC_ALL=C
 
@@ -33,22 +39,22 @@ split:*)
 	names=$(go test -list '.*' "./$pkg" | grep -E '^(Test|Example|Fuzz)[A-Za-z0-9_]*$' | sort -u)
 	[ -n "$names" ] || { echo "no tests found in $pkg" >&2; exit 1; }
 	mine=$(echo "$names" | awk -v i="$i" -v n="$n" '(NR - 1) % n == i - 1')
-	echo "== $pkg slice $i/$n: $(echo "$mine" | wc -l) of $(echo "$names" | wc -l) tests"
-	echo "$mine" | sed 's/^/   /'
+	echo "== $pkg slice $i/$n: $(echo "$mine" | wc -l) of $(echo "$names" | wc -l) tests" >&2
+	echo "$mine" | sed 's/^/   /' >&2
 	regex="^($(echo "$mine" | paste -sd'|' -))\$"
-	go test -count=1 -run "$regex" "./$pkg"
+	printf '%s\n' -count=1 -run "$regex" "./$pkg"
 	;;
 group)
-	echo "== packages: ${GROUP_PKGS[*]}"
-	go test -count=1 "${GROUP_PKGS[@]}"
+	echo "== packages: ${GROUP_PKGS[*]}" >&2
+	printf '%s\n' -count=1 "${GROUP_PKGS[@]}"
 	;;
 rest)
 	skip=$(printf '%s\n' "${SPLIT_PKGS[@]}" "${GROUP_PKGS[@]}")
 	pkgs=$(all_pkgs | grep -vxF "$skip")
-	echo "== packages:"
-	echo "$pkgs" | sed 's/^/   /'
+	echo "== packages:" >&2
+	echo "$pkgs" | sed 's/^/   /' >&2
 	# shellcheck disable=SC2086
-	go test -count=1 $pkgs
+	printf '%s\n' -count=1 $pkgs
 	;;
 *)
 	echo "unknown shard $shard" >&2

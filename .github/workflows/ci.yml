@@ -105,11 +105,20 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Test
+      # go test runs from PowerShell, not from bash: see test-shard.sh.
+      - name: Plan the shard
+        id: plan
         shell: bash
         env:
           SHARD: ${{ matrix.spec }}
-        run: .github/scripts/test-shard.sh "$SHARD"
+        run: .github/scripts/test-shard.sh "$SHARD" > go-test-args.txt
+
+      - name: Test
+        shell: pwsh
+        run: |
+          $goArgs = Get-Content go-test-args.txt
+          go test @goArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # The one required check: passes when lint and every shard passed, or when
   # the change is documentation only and they were skipped on purpose.
@@ -241,28 +250,3 @@ jobs:
 
       - name: Check for known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
-
-  exp:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-      - name: pwsh env
-        run: "Get-ChildItem env: | Sort-Object Name | ForEach-Object { \"$($_.Name)=$($_.Value)\" }"
-      - name: bash env
-        shell: bash
-        run: env | sort
-      - name: pwsh calling bash calling go
-        continue-on-error: true
-        run: bash -c 'go test -count=1 -v -run TestReadingAFile ./internal/relay'
-      - name: bash with TMP unset to cmd
-        shell: bash
-        continue-on-error: true
-        run: |
-          echo "TMP=$TMP TEMP=$TEMP TMPDIR=${TMPDIR:-}"
-          TMP='C:\Users\runneradmin\AppData\Local\Temp' go test -count=1 -v -run TestReadingAFile ./internal/relay
