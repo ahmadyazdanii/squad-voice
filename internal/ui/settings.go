@@ -50,19 +50,20 @@ type settingsState struct {
 	hlKey, scrollKey string
 	hlStart          time.Time
 
-	in, out            devSelect
-	inVol, master      widget.Float
-	thr                widget.Float
-	modeVoice          widget.Clickable
-	modePTT            widget.Clickable
-	qLow, qMed, qHigh  widget.Clickable
-	auto               widget.Bool
-	nsOff, nsStd, nsAI widget.Clickable
-	agc, sound         widget.Bool
-	tray               widget.Bool
-	updAuto            widget.Bool
-	micTest            widget.Clickable
-	port, pubAddr      widget.Editor
+	in, out             devSelect
+	inVol, master       widget.Float
+	thr                 widget.Float
+	modeVoice           widget.Clickable
+	modePTT             widget.Clickable
+	qLow, qMed, qHigh   widget.Clickable
+	auto                widget.Bool
+	nsOff, nsStd, nsAI  widget.Clickable
+	ecAuto, ecOn, ecOff widget.Clickable
+	agc, sound          widget.Bool
+	tray                widget.Bool
+	updAuto             widget.Bool
+	micTest             widget.Clickable
+	port, pubAddr       widget.Editor
 
 	rebind    [hotkey.NumActions]widget.Clickable
 	capturing int       // hotkey.Action+1, 0 when idle
@@ -443,6 +444,12 @@ func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings
 			apply(func(c *config.Settings) { c.NoiseMode = mode })
 		}
 	}
+	for _, o := range echoOptions {
+		if a.echoButton(o.mode).Clicked(gtx) {
+			mode := o.mode
+			apply(func(c *config.Settings) { c.EchoMode = mode })
+		}
+	}
 	if st.agc.Update(gtx) {
 		apply(func(c *config.Settings) { c.AutoGain = st.agc.Value })
 	}
@@ -738,6 +745,44 @@ func (a *App) noiseButton(m config.NoiseMode) *widget.Clickable {
 		return &a.settings.nsStd
 	}
 	return &a.settings.nsAI
+}
+
+type echoOption struct {
+	mode config.EchoMode
+	name string
+}
+
+// echoOptions are the choices of "Echo cancellation", in the order shown.
+var echoOptions = [...]echoOption{
+	{config.EchoAuto, "Auto"},
+	{config.EchoOn, "On"},
+	{config.EchoOff, "Off"},
+}
+
+func (a *App) echoButton(m config.EchoMode) *widget.Clickable {
+	switch m {
+	case config.EchoOn:
+		return &a.settings.ecOn
+	case config.EchoOff:
+		return &a.settings.ecOff
+	}
+	return &a.settings.ecAuto
+}
+
+// echoNote is the line under "Echo cancellation": what it does right now. On
+// and Off are answered from the setting itself, so the line follows a click at
+// once; Auto shows what the engine found out about the output device.
+func echoNote(snap engine.Snapshot, m config.EchoMode) string {
+	switch m {
+	case config.EchoOff:
+		return engine.EchoStatusOff
+	case config.EchoOn:
+		return engine.EchoStatusActive
+	}
+	if snap.EchoStatus == "" {
+		return engine.EchoStatusOff
+	}
+	return snap.EchoStatus
 }
 
 var sharePolicies = [...]struct {

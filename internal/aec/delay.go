@@ -80,6 +80,28 @@ func (d *decimator) push(in []float32) {
 	}
 }
 
+// copyWindow makes d hold what src holds for decimated samples from..src.n,
+// at the same ring positions (all the estimator reads).
+func (d *decimator) copyWindow(src *decimator, from int) {
+	d.n = src.n
+	if from < 0 {
+		from = 0
+	}
+	if src.n-from > ring8Len {
+		from = src.n - ring8Len
+	}
+	a, b := from&(ring8Len-1), src.n&(ring8Len-1)
+	if src.n == from {
+		return
+	}
+	if a < b {
+		copy(d.ring[a:b], src.ring[a:b])
+		return
+	}
+	copy(d.ring[a:], src.ring[a:])
+	copy(d.ring[:b], src.ring[:b])
+}
+
 type estimator struct {
 	f      *fft
 	re, im []float32

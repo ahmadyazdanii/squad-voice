@@ -173,6 +173,7 @@ Click a row to open its page. Each page is a list of settings:
   - **Hear yourself**: a mic test that plays your microphone through your output device, so you can check your setup.
   - Input device and microphone volume.
   - **Noise removal**: **Off**, **Standard** (for steady noise such as a fan), or **AI** (default; also removes keyboard and other sudden noise). AI runs locally on your PC and adds 10 ms of delay; Standard adds 5 ms. See [03-audio-pipeline.md](03-audio-pipeline.md#331-noise-suppression-modes).
+  - **Echo cancellation**: **Auto** (default), **On** or **Off**. It removes what your PC plays (other people's voices, music, game sound from the speakers) from your microphone, so the others do not hear it echoed back. On **Auto** it is on for speakers and off for headphones and headsets. The line under it shows what is happening now: **Active (speakers)**, **Active**, **Off (headphones)**, **Off (headset)** or **Off**. It adds 10 ms of delay while active and needs a few seconds of speech to adapt. With headphones, keep **Auto** or **Off**. See [03-audio-pipeline.md](03-audio-pipeline.md#332-echo-cancellation).
   - **Automatic gain** on or off.
   - **Sending**: **Voice activation** or **Push to talk** (with the push-to-talk key). Voice quality is Low (20 kbps), Medium (28 kbps, default) or High (40 kbps) (codec rate). It controls what you send and applies immediately. The host additionally sends everyone's voice to everyone else.
 - **Speakers**: output device and the **Everyone** volume.
@@ -208,6 +209,7 @@ The mic test lets you hear your own microphone through your output device so you
 | Safety codes differ | Interception or a stolen invite | Deny. Ask the host for a new invite over a private channel. |
 | Hotkeys do not work in the game | Game runs as administrator | Run SquadVoice as administrator. |
 | Microphone silent | Wrong input device, or device lost | Select the input device in **Settings → Microphone**. After device loss SquadVoice reopens the device every 500 ms. |
+| Others hear an echo of their own speakers | Echo cancellation is **Off**, or the status says **Off (headphones)** or **Off (headset)** while you use speakers (Windows reports the output as headphones or a headset) | Set **Settings → Microphone → Echo cancellation** to **Auto** or **On**. Talk for a few seconds so it can adapt. Very loud or distorting speakers are only partly covered. |
 | Output device changes not followed | Device is not set to Default | Set the output device to Default to follow default device changes. |
 | Kicked friend cannot rejoin | Kick blocks the device until the host restarts the server | Restart the server, then send a new invite and approve. |
 | Connection drops and returns | Network instability | SquadVoice reconnects automatically after 5 s of silence. Retries start at 0.5 s and are capped at 5 s. |

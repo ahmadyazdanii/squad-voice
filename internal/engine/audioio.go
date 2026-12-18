@@ -32,6 +32,8 @@ type capSettings struct {
 	threshold float64
 	autoSens  bool
 	quality   codec.Quality
+	// echo is the echo canceller to run after the high-pass filter, or nil.
+	echo dsp.EchoCanceller
 }
 
 // remote is one other user's playback state.
@@ -67,6 +69,10 @@ type captureState struct {
 	pkt         [codec.MaxPacketBytes]byte
 	pkt2        [codec.MaxPacketBytes]byte
 	zero        [frameSamples]float32
+	// take fills a frame with the echo reference; echoEp is the device epoch
+	// the canceller was last restarted for.
+	take   func([]float32)
+	echoEp uint32
 	// ring keeps the last three processed frames: the gate can ask for up to
 	// two frames before the one it opens on (see dsp.Gate.LookBack).
 	ring    [3][frameSamples]float32
@@ -87,6 +93,7 @@ func (c *captureState) apply(s *capSettings) {
 	}
 	c.chain.Gate.SetThreshold(s.threshold)
 	c.chain.AutoSens = s.autoSens
+	c.chain.SetEcho(s.echo, c.take)
 }
 
 // renderState is owned by the render thread.
@@ -147,6 +154,10 @@ func (e *Engine) onCapture(frame []float32) {
 	if len(frame) != frameSamples {
 		return
 	}
+	if ep := e.echo.epoch.Load(); ep != c.echoEp {
+		c.echoEp = ep
+		c.chain.ResetEcho() // a device changed: the old echo path is gone
+	}
 	// Adaptive FEC: the controller runs every frame so its 30 s hold-off
 	// passes in real time even while nothing is sent.
 	fecOn, fecHint := c.fec.Update(time.Now(), int(max(e.peerLoss.Load(), e.testLoss.Load())))
@@ -158,6 +169,7 @@ func (e *Engine) onCapture(frame []float32) {
 	if muted && !micTest {
 		// Only the meter runs while muted: no filters, no encoding.
 		dsp.ApplyGain(frame, c.gainLin)
+		c.chain.SkipEcho()
 		e.storeLevel(dsp.RMSdBFS(frame))
 		if c.talking && canSend {
 			e.sendLast(sess)

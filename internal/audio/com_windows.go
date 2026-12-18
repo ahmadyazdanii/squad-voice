@@ -21,6 +21,8 @@ var (
 	iidIAudioRenderClient   = windows.GUID{Data1: 0xF294ACFC, Data2: 0x3146, Data3: 0x4483, Data4: [8]byte{0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}}
 	subtypeIEEEFloat        = windows.GUID{Data1: 0x00000003, Data2: 0x0000, Data3: 0x0010, Data4: [8]byte{0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}}
 	// PKEY_Device_FriendlyName {a45c254e-df1c-4efd-8020-67d146a850e0}, 14
+	// PKEY_AudioEndpoint_FormFactor {1da5d803-d492-4edd-8c23-e0c0ffee7f0e}, 0
+	keyFormFactor   = propertyKey{GUID: windows.GUID{Data1: 0x1DA5D803, Data2: 0xD492, Data3: 0x4EDD, Data4: [8]byte{0x8C, 0x23, 0xE0, 0xC0, 0xFF, 0xEE, 0x7F, 0x0E}}, PID: 0}
 	keyFriendlyName = propertyKey{GUID: windows.GUID{Data1: 0xA45C254E, Data2: 0xDF1C, Data3: 0x4EFD, Data4: [8]byte{0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, PID: 14}
 )
 
@@ -34,6 +36,7 @@ const (
 	clsctxAll = 0x17
 
 	audclntShareModeShared       = 0
+	streamFlagsLoopback          = 0x00020000
 	streamFlagsEventCallback     = 0x00040000
 	streamFlagsAutoConvertPCM    = 0x80000000
 	streamFlagsSrcDefaultQuality = 0x08000000
@@ -42,6 +45,7 @@ const (
 	bufferFlagsSilent            = 0x2
 
 	vtLPWSTR = 31
+	vtUI4    = 19
 
 	waitObject0 = 0
 	waitTimeout = 0x102
@@ -194,6 +198,29 @@ func (d comObj) friendlyName() string {
 	return name
 }
 
+// formFactor reads PKEY_AudioEndpoint_FormFactor (an EndpointFormFactor value).
+func (d comObj) formFactor() (FormFactor, error) {
+	var ps unsafe.Pointer
+	const stgmRead = 0
+	r, _, _ := syscall.Syscall(d.fn(4), 3, uintptr(d.p), stgmRead, uintptr(unsafe.Pointer(&ps)))
+	if err := hrErr("IMMDevice.OpenPropertyStore", r); err != nil {
+		return FormFactorUnknown, err
+	}
+	store := comObj{ps}
+	defer store.release()
+	var pv propVariant
+	r, _, _ = syscall.Syscall(store.fn(5), 3, uintptr(store.p), uintptr(unsafe.Pointer(&keyFormFactor)), uintptr(unsafe.Pointer(&pv)))
+	if err := hrErr("IPropertyStore.GetValue", r); err != nil {
+		return FormFactorUnknown, err
+	}
+	defer propVariantClear(&pv)
+	if pv.vt != vtUI4 {
+		return FormFactorUnknown, nil
+	}
+	// A VT_UI4 keeps its value in the first 4 bytes of the union.
+	return FormFactor(*(*uint32)(unsafe.Pointer(&pv.ptr))), nil
+}
+
 var (
 	ole32         = windows.NewLazySystemDLL("ole32.dll")
 	procCoCreate  = ole32.NewProc("CoCreateInstance")
@@ -251,6 +278,13 @@ func (a comObj) getService(iid *windows.GUID) (comObj, error) {
 // getBuffer returns the packet; frames==0 with nil error means empty.
 func (c comObj) capGetBuffer(data *unsafe.Pointer, frames, flags *uint32) uintptr {
 	r, _, _ := syscall.Syscall6(c.fn(3), 6, uintptr(c.p), uintptr(unsafe.Pointer(data)), uintptr(unsafe.Pointer(frames)), uintptr(unsafe.Pointer(flags)), 0, 0)
+	return r
+}
+
+// capGetBufferTS is capGetBuffer that also returns the device position and the
+// QPC time (100 ns units) of the first frame.
+func (c comObj) capGetBufferTS(data *unsafe.Pointer, frames, flags *uint32, devPos, qpc *uint64) uintptr {
+	r, _, _ := syscall.Syscall6(c.fn(3), 6, uintptr(c.p), uintptr(unsafe.Pointer(data)), uintptr(unsafe.Pointer(frames)), uintptr(unsafe.Pointer(flags)), uintptr(unsafe.Pointer(devPos)), uintptr(unsafe.Pointer(qpc)))
 	return r
 }
 

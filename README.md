@@ -57,6 +57,7 @@ Host from your own PC, for up to 16 people.
 - Opus CBR at 20, 28 (default) or 40 kbps, selectable in **Settings → Microphone**, with a jitter buffer and loss recovery.
 - Voice activation or push-to-talk.
 - Noise suppression: AI (default, also removes keyboard clicks and other sudden noise, runs locally), Standard, or Off.
+- Echo cancellation: on by default for speakers, so you do not need headphones. It removes what your PC plays (others' voices, music, game sound) from your microphone. Auto, On or Off in **Settings → Microphone**.
 - Automatic gain control.
 - Per-user volume and local mute.
 - Mic test.
@@ -171,7 +172,7 @@ Known limits:
 - **Metadata is visible.** The forwarder or relay operator can see who is in the room, who talks, shares or plays music, and when, with IP addresses, packet sizes and timing. Content stays hidden.
 - **Participants see the host's IP address** when you host on your PC, because it is included in the invite. A private relay does not expose it.
 - **No independent external security review** has been made.
-- **Use headphones.** Echo cancellation is not included.
+- **Echo cancellation is partial.** It needs a few seconds of speech to adapt, and very loud or distorting speakers are only partly covered. With headphones, keep it on Auto or Off.
 
 For the full threat model and design, see [docs/07-security.md](docs/07-security.md).
 

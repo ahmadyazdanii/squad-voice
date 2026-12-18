@@ -123,6 +123,7 @@ Items to verify before a release:
 - **What a member already received stays readable to it** after it is removed or leaves. A watcher who leaves keeps the frames it got.
 - **A short overlap.** For up to 5 s the previous epoch's keys still open packets in flight; a removed member never gets a new key.
 - **Participants see the host's IP address.** The invite contains the host's candidate addresses.
+- **The echo reference is processed locally.** With echo cancellation active (03-audio-pipeline.md, 3.3.2), this PC reads a loopback of everything it plays (other members' voices, music, shared screen sound, the game). It is used in memory only: never stored and never sent. The output guard keeps the canceller from putting a copy of it into the voice that is sent.
 - **Malware on a participant's PC is not protected against.**
 - **Denial of service by flooding** a link is not prevented.
 - **Unsigned executable.** Windows SmartScreen warns on first run. (The in-app updater does not rely on code signing: it verifies its own signature, section 7.9.)

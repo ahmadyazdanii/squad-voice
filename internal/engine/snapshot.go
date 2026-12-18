@@ -152,6 +152,10 @@ type Snapshot struct {
 	// automatic one, or the manual one.
 	ThresholdDB float64
 
+	// EchoStatus says what echo cancellation does now: "Active (speakers)",
+	// "Active", "Off (headphones)", "Off (headset)" or "Off".
+	EchoStatus string
+
 	// Data is set while in a room.
 	Data DataView
 
@@ -219,6 +223,7 @@ func (e *Engine) Snapshot() Snapshot {
 		s.MicLevelDB, s.MicPeakDB = dsp.FloorDB, dsp.FloorDB
 	}
 	s.AudioError = e.audioError()
+	s.EchoStatus = e.echo.statusText()
 	s.ThresholdDB = bitsf64(e.thrBits.Load())
 
 	if sess == nil {

@@ -26,6 +26,7 @@ var settingsIndex = []settingEntry{
 	{"mic.device", "Input device", []string{"microphone", "mic", "headset", "select", "input"}, pageMic},
 	{"mic.volume", "Microphone volume", []string{"input volume", "gain", "loudness", "level"}, pageMic},
 	{"mic.noise", "Noise removal", []string{"noise", "keyboard", "fan", "suppression", "rnnoise", "ai", "standard", "clean up"}, pageMic},
+	{"mic.echo", "Echo cancellation", []string{"echo", "speakers", "feedback", "loopback", "headphones", "others hear themselves", "acoustic"}, pageMic},
 	{"mic.agc", "Automatic gain", []string{"agc", "evens out", "loud", "quiet", "level"}, pageMic},
 	{"mic.mode", "Voice activation or push to talk", []string{"mode", "ptt", "vox", "gate", "sending", "open mic"}, pageMic},
 	{"mic.ptt", "Push-to-talk key", []string{"ptt", "hotkey", "shortcut", "key", "button", "mouse"}, pageMic},

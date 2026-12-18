@@ -67,6 +67,15 @@ func (a *App) micPage(d pageCtx) []pageItem {
 			nsel, nline = i, o.line
 		}
 	}
+	var eb [len(echoOptions)]*widget.Clickable
+	var el [len(echoOptions)]string
+	esel := 0
+	for i, o := range echoOptions {
+		eb[i], el[i] = a.echoButton(o.mode), o.name
+		if o.mode == s.EchoMode {
+			esel = i
+		}
+	}
 	modeB := []*widget.Clickable{&st.modeVoice, &st.modePTT}
 	modeL := []string{"Voice activation", "Push to talk"}
 	msel := 0
@@ -108,6 +117,7 @@ func (a *App) micPage(d pageCtx) []pageItem {
 		),
 		a.group("Clean up",
 			setRow{keys: []string{"mic.noise"}, w: a.segRow("Noise removal", nline, nb[:], nl[:], nsel)},
+			setRow{keys: []string{"mic.echo"}, w: a.segRow("Echo cancellation", echoNote(snap, s.EchoMode), eb[:], el[:], esel)},
 			setRow{keys: []string{"mic.agc"}, w: a.toggleLine("Automatic gain", "Evens out how loud you are.", &st.agc, true)},
 		),
 		a.group("Sending", sending...),

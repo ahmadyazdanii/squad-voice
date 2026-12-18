@@ -45,7 +45,7 @@ func floodTo(t *testing.T, target netip.AddrPort, size, rate int, stop <-chan st
 
 // delivered runs one room, optionally floods the guest's socket, and returns
 // how many voice frames of the host reached the guest in dur.
-func delivered(t *testing.T, size int, dur time.Duration) (got int, flooded int64) {
+func delivered(t *testing.T, size int, dur time.Duration) (got int, flooded int64, kept bool) {
 	r := newRoom(t)
 	g := r.join("Guest", true)
 	if !hears(t, r.host, g, 10*time.Second) {
@@ -54,8 +54,8 @@ func delivered(t *testing.T, size int, dur time.Duration) (got int, flooded int6
 	stop := make(chan struct{})
 	defer close(stop)
 	var sent *atomic.Int64
+	to := g.s.TestLocalAddr()
 	if size > 0 {
-		to := g.s.TestLocalAddr()
 		if !to.IsValid() {
 			t.Fatal("no local address")
 		}
@@ -73,25 +73,38 @@ func delivered(t *testing.T, size int, dur time.Duration) (got int, flooded int6
 	if sent != nil {
 		flooded = sent.Load()
 	}
-	return g.got(r.host.uid()) - before, flooded
+	// A read error that ends the link makes the client reconnect on a new
+	// socket, so the address it receives on changes.
+	return g.got(r.host.uid()) - before, flooded, g.s.TestLocalAddr() == to
 }
 
 // TestOversizedDatagramsDoNotSilenceTheClient: a stranger who finds the
 // client's port and sends datagrams bigger than its read buffer must not stop
 // the room's voice from reaching it. Judged against a control run.
+//
+// The bug this guards against made a failed read end the link: the client
+// reconnected on a new socket, and some voice was lost (69/99 frames with the
+// bug put back). So the test checks that the socket survives the flood. The
+// voice count only has to show the client is not silenced: the flood also
+// fills the socket's kernel buffer, and a loaded machine that reads slowly
+// loses some voice there, which no program can prevent (99/99 on an idle PC,
+// 73-80 of about 82 under heavy CPU load, 77/99 once in CI).
 func TestOversizedDatagramsDoNotSilenceTheClient(t *testing.T) {
 	const dur = 2 * time.Second
-	control, _ := delivered(t, 0, dur)
+	control, _, _ := delivered(t, 0, dur)
 	if control < 60 {
 		t.Fatalf("control run delivered only %d frames", control)
 	}
 	for _, size := range []int{1501, 9000} {
-		got, flooded := delivered(t, size, dur)
+		got, flooded, kept := delivered(t, size, dur)
 		t.Logf("size %d: flooded %d, voice %d/%d", size, flooded, got, control)
 		if flooded < 1000 {
 			t.Fatalf("size %d: the flood only sent %d datagrams", size, flooded)
 		}
-		if got*10 < control*8 {
+		if !kept {
+			t.Fatalf("size %d: the flood broke the client's socket (it reconnected)", size)
+		}
+		if got*2 < control {
 			t.Fatalf("size %d: flood silenced the client: %d/%d frames", size, got, control)
 		}
 	}
