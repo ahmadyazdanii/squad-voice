@@ -88,3 +88,4 @@ Keep the first line short, in the imperative ("add", not "added"), and write mes
 ## License
 
 SquadVoice is licensed under the PolyForm Noncommercial License 1.0.0 (see `LICENSE.md`). By contributing, you agree that your contributions are provided under the same license.
+
