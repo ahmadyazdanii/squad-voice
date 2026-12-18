@@ -291,11 +291,13 @@ func (c *Conn) WriteToUDPAddrPort(b []byte, to netip.AddrPort) (int, error) {
 	n := c.h.n
 	to = netip.AddrPortFrom(to.Addr().Unmap(), to.Port())
 	dstIP := to.Addr()
+	srcIP := c.h.ip
 	if dstIP.IsLoopback() || dstIP.IsUnspecified() {
-		dstIP = c.h.ip
+		// Loopback: the datagram stays on this host and arrives from 127.0.0.1.
+		dstIP, srcIP = c.h.ip, netip.AddrFrom4([4]byte{127, 0, 0, 1})
 	}
 	data := append([]byte(nil), b...)
-	from := netip.AddrPortFrom(c.h.ip, c.port)
+	from := netip.AddrPortFrom(srcIP, c.port)
 
 	n.mu.Lock()
 	l, ok := n.links[[2]netip.Addr{c.h.ip, dstIP}]

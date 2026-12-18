@@ -69,6 +69,8 @@ type Options struct {
 	ServerHook    func(*server.Config)
 	ClientTimings client.Timings
 	ClientBind4   string
+	// ClientNetwork opens the sockets of the client sessions (nil: the real network).
+	ClientNetwork udpsock.Network
 	// VoiceTap, if set, sees every relayed voice packet before it is queued.
 	VoiceTap       func(user uint8, seq uint16, flags byte, opusBytes int)
 	DisableHotkeys bool
@@ -440,7 +442,7 @@ func (e *Engine) newSession(key proto.Keypair, dev identity.Device, rooms *clien
 	x := dev.X25519
 	cc := client.Config{
 		Key: key, E2EKey: &x, Sign: dev.Sign, Host: host, Name: e.userName(), Rooms: rooms, Timings: e.opt.ClientTimings,
-		Bind4: e.opt.ClientBind4, Logger: e.log,
+		Bind4: e.opt.ClientBind4, Network: e.opt.ClientNetwork, Logger: e.log,
 		OnVoice: e.onVoice, Meter: m,
 		OnVideo: e.onVideo, OnSharerFeedback: e.onSharerFeedback, OnShareAudio: e.onShareAudio,
 		OnShareKeyframe: e.onShareKeyframe, OnShareKeyIn: e.onShareKeyIn, OnRoomRekey: e.onRoomRekey,
