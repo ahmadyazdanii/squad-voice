@@ -82,7 +82,7 @@ Target state. The CI work is a separate change.
 
 - Tests run in parallel shards. One aggregate check named `test` reports the result.
 - Docs-only changes skip the test shards.
-- A nightly job runs the deterministic tiers many times with `-shuffle=on`.
+- A nightly job (`.github/workflows/nightly.yml`) runs the packages that have moved to virtual time 50 times with `-shuffle=on`, on Windows and Linux, and 3 times with the race detector on Linux. Add a package to it when its migration is done.
 - Real-socket smoke tests (build tag `smoke`, named `TestSmoke*`) run in their own shard, one package at a time. The shard finds the packages by the build tag. Done.
 
 ## 13.7 Migration plan

@@ -1,0 +1,66 @@
+name: Nightly tests
+
+# Looks for tests that fail now and then before they block a pull request: the
+# deterministic packages (docs/13-testing.md) many times in a random order, and
+# once with the race detector. A failure here is a bug in a test or in the code,
+# never a reason to run it again.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+  # A change of this file is tried out in its own pull request.
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repeat:
+    name: Repeat (${{ matrix.os }}, ${{ matrix.pkg }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        # Add a package here when its tests have moved to virtual time.
+        pkg: [server, relay]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run the tests 50 times in a random order
+        run: go test -count=50 -shuffle=on -timeout=40m ./internal/${{ matrix.pkg }}
+
+  race:
+    name: Race detector (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Test with the race detector
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=3 -shuffle=on -timeout=40m ./internal/server ./internal/relay
