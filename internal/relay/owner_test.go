@@ -80,7 +80,6 @@ func writeEverything(t *testing.T, st *relay.Store) (writes int) {
 // read: they go to the owner and group of the data directory, each one before it
 // is put in place. Everyone else's files already belong to the right user.
 func TestRootHandsItsFilesToTheDirectoryOwner(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	sys := &fakeSys{euid: 0, uid: 1000, gid: 1001}
 	st, err := relay.OpenDirWith(dir, sys)
@@ -193,62 +192,62 @@ func snapshot(t *testing.T, dir string) map[string]string {
 // The status command looks and touches nothing: not the files that are out of
 // date or unfinished, not their modes.
 func TestStatusNeverChangesAFile(t *testing.T) {
-	t.Parallel()
-	dir, _ := claimedDir(t)
-	st, err := relay.OpenDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases := map[string]func(){
-		"an interrupted reset": func() {
-			_, rec, _ := relay.NewClaim(time.Now().Add(time.Minute), true)
-			if err := st.SaveClaim(rec); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"an old reset record": func() {
-			_, rec, _ := relay.NewClaim(time.Now().Add(-time.Hour), true)
-			if err := st.SaveClaim(rec); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"a claim left behind": func() {
-			_, rec, _ := relay.NewClaim(time.Now(), false)
-			if err := st.SaveClaim(rec); err != nil {
-				t.Fatal(err)
-			}
-		},
-	}
-	if runtime.GOOS != "windows" { // a file that others could read must not be fixed by looking at it
-		cases["a loose mode"] = func() {
-			if err := os.Chmod(filepath.Join(dir, relay.InvitesFile), 0o644); err != nil {
-				t.Fatal(err)
-			}
+	bubble(t, func(t *testing.T) {
+		dir, _ := claimedDir(t)
+		st, err := relay.OpenDir(dir)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	for name, setup := range cases {
-		setup()
-		before := snapshot(t, dir)
-		if c, out, e := cli(t, "status", "--data", dir); c != 0 && name != "an interrupted reset" || strings.Contains(out, "DAMAGED") {
-			t.Fatalf("%s: status exit %d: %s %s", name, c, out, e)
+		cases := map[string]func(){
+			"an interrupted reset": func() {
+				_, rec, _ := relay.NewClaim(time.Now().Add(time.Minute), true)
+				if err := st.SaveClaim(rec); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"an old reset record": func() {
+				_, rec, _ := relay.NewClaim(time.Now().Add(-time.Hour), true)
+				if err := st.SaveClaim(rec); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"a claim left behind": func() {
+				_, rec, _ := relay.NewClaim(time.Now(), false)
+				if err := st.SaveClaim(rec); err != nil {
+					t.Fatal(err)
+				}
+			},
 		}
-		time.Sleep(20 * time.Millisecond)
-		if after := snapshot(t, dir); len(after) != len(before) {
-			t.Fatalf("%s: status changed the set of files: %v -> %v", name, keys(before), keys(after))
-		} else {
-			for k, v := range before {
-				if after[k] != v {
-					t.Fatalf("%s: status changed %s", name, k)
+		if runtime.GOOS != "windows" { // a file that others could read must not be fixed by looking at it
+			cases["a loose mode"] = func() {
+				if err := os.Chmod(filepath.Join(dir, relay.InvitesFile), 0o644); err != nil {
+					t.Fatal(err)
 				}
 			}
 		}
-	}
-	// the interrupted reset is shown as it will be after the next start: no owner
-	_, rec, _ := relay.NewClaim(time.Now().Add(time.Minute), true)
-	st.SaveClaim(rec)
-	if _, out, _ := cli(t, "status", "--data", dir); !strings.Contains(out, "owner: not set") {
-		t.Fatalf("status of an interrupted reset: %q", out)
-	}
+		for name, setup := range cases {
+			setup()
+			before := snapshot(t, dir)
+			if c, out, e := cli(t, "status", "--data", dir); c != 0 && name != "an interrupted reset" || strings.Contains(out, "DAMAGED") {
+				t.Fatalf("%s: status exit %d: %s %s", name, c, out, e)
+			}
+			if after := snapshot(t, dir); len(after) != len(before) {
+				t.Fatalf("%s: status changed the set of files: %v -> %v", name, keys(before), keys(after))
+			} else {
+				for k, v := range before {
+					if after[k] != v {
+						t.Fatalf("%s: status changed %s", name, k)
+					}
+				}
+			}
+		}
+		// the interrupted reset is shown as it will be after the next start: no owner
+		_, rec, _ := relay.NewClaim(time.Now().Add(time.Minute), true)
+		st.SaveClaim(rec)
+		if _, out, _ := cli(t, "status", "--data", dir); !strings.Contains(out, "owner: not set") {
+			t.Fatalf("status of an interrupted reset: %q", out)
+		}
+	})
 }
 
 func keys(m map[string]string) []string {
@@ -261,52 +260,76 @@ func keys(m map[string]string) []string {
 
 // reset-owner tells the operator what a running relay did: it confirms that the
 // relay has no owner, or says that the old owner may still be in control.
-func TestResetOwnerReportsWhatTheRunningRelayDid(t *testing.T) { // serial: it changes ResetWait
-	// a running relay confirms
-	g := newRig(t, relaytest.Options{})
-	c, out, errOut := cli(t, "reset-owner", "--data", g.r.Dir)
-	if c != 0 || !strings.Contains(out, "has confirmed that it has no owner") || errOut != "" {
-		t.Fatalf("running relay: exit %d\n%s\n%s", c, out, errOut)
-	}
-	if g.r.Srv().RelayInfo().OwnerSet {
-		t.Fatal("the relay still has its owner after it confirmed")
-	}
+func TestResetOwnerReportsWhatTheRunningRelayDid(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		// a running relay (it looks at its claim file every second) confirms
+		g := newRig(t, relaytest.Options{Watch: productWatch, StatusEvery: productStatus})
+		// An operator runs reset-owner some time after the claim. On virtual time the
+		// claim takes no time at all, and the status the relay wrote at its start (no
+		// owner yet, same millisecond) would look like a confirmation.
+		time.Sleep(productStatus + time.Second)
+		start := time.Now()
+		c, out, errOut := cli(t, "reset-owner", "--data", g.r.Dir)
+		if c != 0 || !strings.Contains(out, "has confirmed that it has no owner") || errOut != "" {
+			t.Fatalf("running relay: exit %d\n%s\n%s", c, out, errOut)
+		}
+		if g.r.Srv().RelayInfo().OwnerSet {
+			t.Fatal("the relay still has its owner after it confirmed")
+		}
+		if d := time.Since(start); d > productWatch+100*time.Millisecond {
+			t.Fatalf("the confirmation took %v of virtual time, more than one look at the claim file", d)
+		}
 
-	// no relay is running
-	dir := filepath.Join(t.TempDir(), "data")
-	cli(t, "init", "--public", "203.0.113.5", "--data", dir)
-	c, out, errOut = cli(t, "reset-owner", "--data", dir)
-	if c != 0 || !strings.Contains(out, "No running relay") {
-		t.Fatalf("no relay: exit %d\n%s\n%s", c, out, errOut)
-	}
+		// no relay is running
+		dir := filepath.Join(t.TempDir(), "data")
+		cli(t, "init", "--public", "203.0.113.5", "--data", dir)
+		start = time.Now()
+		c, out, errOut = cli(t, "reset-owner", "--data", dir)
+		if c != 0 || !strings.Contains(out, "No running relay") {
+			t.Fatalf("no relay: exit %d\n%s\n%s", c, out, errOut)
+		}
+		if d := time.Since(start); d != 0 {
+			t.Fatalf("no relay: waited %v", d)
+		}
 
-	// a relay that is there (its status is fresh) and says it still has an owner
-	old := relay.ResetWait
-	relay.ResetWait = 600 * time.Millisecond
-	defer func() { relay.ResetWait = old }()
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for {
+		// a relay that is there (its status is fresh) and says it still has an owner
+		writeStatus := func() {
 			s := relay.StatusJSON{Version: 1, PID: 4321, Updated: time.Now().Unix(), UpdatedMs: time.Now().UnixMilli(), Started: time.Now().Unix(), OwnerSet: true}
 			b, _ := json.Marshal(s)
-			os.WriteFile(filepath.Join(dir, relay.StatusFile), b, 0o600)
-			select {
-			case <-stop:
-				return
-			case <-time.After(30 * time.Millisecond):
+			if err := os.WriteFile(filepath.Join(dir, relay.StatusFile), b, 0o600); err != nil {
+				t.Error(err)
 			}
 		}
-	}()
-	c, out, errOut = cli(t, "reset-owner", "--data", dir)
-	close(stop)
-	wg.Wait()
-	if c == 0 || !strings.Contains(errOut, "may still be in control") || !strings.Contains(errOut, "restart") || !strings.Contains(errOut, "4321") {
-		t.Fatalf("an unconfirmed reset: exit %d\n%s\n%s", c, out, errOut)
-	}
-	if !strings.Contains(out, "Claim the relay again") {
-		t.Fatalf("the new claim code is not shown: %q", out)
-	}
+		// The first status is there before reset-owner looks: it looks at once, and
+		// file I/O is not ordered by virtual time.
+		writeStatus()
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(time.Second):
+					writeStatus()
+				}
+			}
+		}()
+		start = time.Now()
+		c, out, errOut = cli(t, "reset-owner", "--data", dir)
+		close(stop)
+		wg.Wait()
+		if c == 0 || !strings.Contains(errOut, "may still be in control") || !strings.Contains(errOut, "restart") || !strings.Contains(errOut, "4321") {
+			t.Fatalf("an unconfirmed reset: exit %d\n%s\n%s", c, out, errOut)
+		}
+		if !strings.Contains(out, "Claim the relay again") {
+			t.Fatalf("the new claim code is not shown: %q", out)
+		}
+		// it waited for the whole of ResetWait, in virtual time
+		if d := time.Since(start); d < relay.ResetWait || d > relay.ResetWait+100*time.Millisecond {
+			t.Fatalf("reset-owner waited %v, want %v", d, relay.ResetWait)
+		}
+	})
 }

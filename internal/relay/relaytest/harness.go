@@ -48,9 +48,15 @@ type Options struct {
 	// its own. Use it inside a synctest bubble.
 	Net *memnet.Network
 	// Watch and StatusEvery set how often the relay reads its claim file and writes
-	// its status file (default 50 ms and 100 ms). Both are disk I/O (an fsync) in
-	// real time, so a test on virtual time sets them long.
+	// its status file (default 50 ms and 100 ms on real sockets; with Net, an hour).
+	// Both are disk I/O (an fsync) in real time, so a test on virtual time keeps
+	// them long unless it is about them.
 	Watch, StatusEvery time.Duration
+	// Product runs a relay on real sockets with the product's timers and the
+	// product's dial timers (the smoke tests; with Net this is always so).
+	Product bool
+	// Logger receives the relay's log (default: discarded).
+	Logger *slog.Logger
 }
 
 // Timings are the short timers harness relays use. UnconfirmedTTL and
@@ -116,12 +122,30 @@ func (r *Relay) start() {
 	if r.Opts.Net != nil {
 		nw = r.Opts.Net
 	}
-	tm := Timings(r.Opts.ReconnectWindow)
+	// On real sockets the harness shortens some timers (Timings). Over the
+	// in-memory network the relay runs on the product's timings: virtual time
+	// costs nothing.
+	var tm server.Timings
+	watch, status := orDur(r.Opts.Watch, 50*time.Millisecond), orDur(r.Opts.StatusEvery, 100*time.Millisecond)
+	if r.Opts.Net == nil && !r.Opts.Product {
+		tm = Timings(r.Opts.ReconnectWindow)
+	} else {
+		tm.ReconnectWindow = r.Opts.ReconnectWindow
+		if r.Opts.Net != nil {
+			watch, status = orDur(r.Opts.Watch, time.Hour), orDur(r.Opts.StatusEvery, time.Hour)
+		} else {
+			watch, status = orDur(r.Opts.Watch, time.Second), orDur(r.Opts.StatusEvery, 2*time.Second)
+		}
+	}
 	if r.Opts.SilenceTimeout > 0 {
 		tm.SilenceTimeout = r.Opts.SilenceTimeout
 	}
+	logger := r.Opts.Logger
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 	run, err := relay.Start(relay.RunOptions{Dir: r.Dir, Listen: listen, MaxMembers: r.Opts.MaxMembers, MaxMbps: r.Opts.MaxMbps,
-		Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Timings: tm, Watch: orDur(r.Opts.Watch, 50*time.Millisecond), StatusEvery: orDur(r.Opts.StatusEvery, 100*time.Millisecond), Tap: r.Opts.Tap, Network: nw})
+		Version: "test", Logger: logger, Timings: tm, Watch: watch, StatusEvery: status, Tap: r.Opts.Tap, Network: nw})
 	if err != nil {
 		r.T.Fatal(err)
 	}
@@ -218,13 +242,32 @@ func NewOwner(t testing.TB) *Owner {
 	return o
 }
 
-func (r *Relay) cfg(d *Device) relayctl.DialConfig {
+// DialConfig is the dial configuration of a device. On real sockets it has short
+// timers (handshake 0.9 s, ping 100 ms); over the in-memory network it has the
+// product's (zero values) and the device's own in-memory host.
+func (r *Relay) DialConfig(d *Device) relayctl.DialConfig {
 	a := r.Addr
-	cfg := relayctl.DialConfig{Relay: &a, Key: d.Key, HandshakeTimeout: 900 * time.Millisecond, PingEvery: 100 * time.Millisecond}
+	cfg := relayctl.DialConfig{Relay: &a, Key: d.Key}
 	if r.Opts.Net != nil {
 		cfg.Network = r.deviceHost(d)
+	} else if !r.Opts.Product {
+		cfg.HandshakeTimeout, cfg.PingEvery = 900*time.Millisecond, 100*time.Millisecond
 	}
 	return cfg
+}
+
+func (r *Relay) cfg(d *Device) relayctl.DialConfig { return r.DialConfig(d) }
+
+// DeviceHost is the in-memory host a device dials from (Options.Net).
+func (r *Relay) DeviceHost(d *Device) *memnet.Host { return r.deviceHost(d).(*memnet.Host) }
+
+// patient is Patient on real sockets; over the in-memory network the product's
+// handshake timeout is long enough (virtual time is not loaded).
+func (r *Relay) patient(cfg relayctl.DialConfig) relayctl.DialConfig {
+	if r.Opts.Net != nil {
+		return cfg
+	}
+	return Patient(cfg)
 }
 
 // deviceHost is the in-memory host of a device (Options.Net): 10.0.1.n, in the
@@ -262,7 +305,7 @@ func (r *Relay) Claim(o *Owner) *relayctl.Conn {
 // ClaimWith claims with an explicit code.
 func (r *Relay) ClaimWith(o *Owner, code string) *relayctl.Conn {
 	r.T.Helper()
-	c, err := relayctl.Claim(context.Background(), Patient(r.cfg(o.Device)), code, o.Sign, o.Room)
+	c, err := relayctl.Claim(context.Background(), r.patient(r.cfg(o.Device)), code, o.Sign, o.Room)
 	if err != nil {
 		r.T.Fatalf("claim: %v", err)
 	}
@@ -282,7 +325,7 @@ func (r *Relay) TryClaim(o *Owner, code string) (*relayctl.Conn, error) {
 // DialOwner connects the owner (member mode, owner key).
 func (r *Relay) DialOwner(o *Owner) *relayctl.Conn {
 	r.T.Helper()
-	c, err := relayctl.Dial(context.Background(), Patient(r.cfg(o.Device)))
+	c, err := relayctl.Dial(context.Background(), r.patient(r.cfg(o.Device)))
 	if err != nil {
 		r.T.Fatalf("dial owner: %v", err)
 	}
@@ -293,7 +336,7 @@ func (r *Relay) DialOwner(o *Owner) *relayctl.Conn {
 // DialMember connects a device in member mode that is expected to be let in:
 // it waits as long as Patient does.
 func (r *Relay) DialMember(d *Device) (*relayctl.Conn, error) {
-	c, err := relayctl.Dial(context.Background(), Patient(r.cfg(d)))
+	c, err := relayctl.Dial(context.Background(), r.patient(r.cfg(d)))
 	if err == nil {
 		r.T.Cleanup(c.Abandon)
 	}
@@ -312,7 +355,7 @@ func (r *Relay) TryDial(d *Device) (*relayctl.Conn, error) {
 
 // DialInvite connects a device with an invite that is expected to work.
 func (r *Relay) DialInvite(d *Device, inv *relayctl.Invite) (*relayctl.Conn, error) {
-	return r.dialInvite(Patient(r.cfg(d)), inv)
+	return r.dialInvite(r.patient(r.cfg(d)), inv)
 }
 
 // TryDialInvite is DialInvite for an invite that is expected to be refused: it

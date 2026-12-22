@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"squadvoice/internal/memnet"
 	"squadvoice/internal/relay"
 	"squadvoice/internal/relay/relaytest"
 	"squadvoice/internal/relayctl"
@@ -25,7 +27,6 @@ func cli(t *testing.T, args ...string) (code int, out, errOut string) {
 }
 
 func TestCLIInitStatusAddressVersionReset(t *testing.T) {
-	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "data")
 	if c, out, _ := cli(t, "version"); c != 0 || !strings.Contains(out, "9.9.9-test") || !strings.Contains(out, "protocol 2") {
 		t.Fatalf("version: %d %q", c, out)
@@ -103,104 +104,116 @@ func TestCLIInitStatusAddressVersionReset(t *testing.T) {
 
 func isWindows() bool { return os.PathSeparator == '\\' }
 
-// `run` through the command line: starts, writes the status file, stops on cancel.
-func TestCLIRunAndStatusOfARunningRelay(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	if c, _, errOut := cli(t, "init", "--public", "127.0.0.1", "--data", dir); c != 0 {
-		t.Fatal(errOut)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan int, 1)
-	var out, errOut bytes.Buffer
-	go func() {
-		done <- relay.Main(ctx, []string{"run", "--data", dir, "--listen", "127.0.0.1:0", "--max-mbps", "5", "--log-ips"}, &out, &errOut, "9.9.9-test")
-	}()
-	relaytest.Eventually(t, 5*time.Second, "status file", func() bool {
-		_, err := os.Stat(filepath.Join(dir, relay.StatusFile))
-		return err == nil
-	})
-	c, o, _ := cli(t, "status", "--data", dir)
-	if c != 0 || !strings.Contains(o, "running: yes") || !strings.Contains(o, "9.9.9-test") {
-		t.Fatalf("status of a running relay: %d %q", c, o)
-	}
-	cancel()
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("run exited with %d: %s", code, errOut.String())
+// A running relay writes its status file as soon as it starts and removes it when it
+// stops, and `status` tells a running relay from one that is not. (`run` itself,
+// with real sockets, is in smoke_test.go.)
+func TestStatusOfARunningRelay(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		dir := t.TempDir()
+		if c, _, errOut := cli(t, "init", "--public", "127.0.0.1", "--data", dir); c != 0 {
+			t.Fatal(errOut)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("run did not stop")
-	}
-	if _, err := os.Stat(filepath.Join(dir, relay.StatusFile)); !os.IsNotExist(err) {
-		t.Fatal("the status file stays after the stop")
-	}
-	log := errOut.String()
-	if !strings.Contains(log, "relay started") || !strings.Contains(log, "relay stopped") {
-		t.Fatalf("log: %q", log)
-	}
+		var log syncBuf
+		ctx, cancel := context.WithCancel(context.Background())
+		stopped := make(chan error, 1)
+		go func() {
+			stopped <- relay.Run(ctx, relay.RunOptions{Dir: dir, Listen: "10.0.0.1:7788", Network: memnet.New(1), Version: "9.9.9-test",
+				Logger: slogTo(&log), MaxMbps: 5, LogIPs: true})
+		}()
+		synctest.Wait()
+		if _, err := os.Stat(filepath.Join(dir, relay.StatusFile)); err != nil {
+			t.Fatalf("no status file right after the start: %v", err)
+		}
+		c, o, _ := cli(t, "status", "--data", dir)
+		if c != 0 || !strings.Contains(o, "running: yes") || !strings.Contains(o, "9.9.9-test") {
+			t.Fatalf("status of a running relay: %d %q", c, o)
+		}
+		// the status goes stale when nobody refreshes it: the product refreshes it every 2 s
+		time.Sleep(3 * productStatus)
+		if c, o, _ := cli(t, "status", "--data", dir); c != 0 || !strings.Contains(o, "running: yes") {
+			t.Fatalf("status after a minute of running: %d %q", c, o)
+		}
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, relay.StatusFile)); !os.IsNotExist(err) {
+			t.Fatal("the status file stays after the stop")
+		}
+		if c, o, _ := cli(t, "status", "--data", dir); c != 0 || !strings.Contains(o, "running: no") {
+			t.Fatalf("status after the stop: %d %q", c, o)
+		}
+		s := log.String()
+		if !strings.Contains(s, "relay started") || !strings.Contains(s, "relay stopped") {
+			t.Fatalf("log: %q", s)
+		}
+	})
 }
 
 // reset-owner through the command line closes a running relay's room.
 func TestCLIResetOwnerOnARunningRelay(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, relaytest.Options{})
-	c, out, _ := cli(t, "reset-owner", "--data", g.r.Dir)
-	if c != 0 {
-		t.Fatal("reset-owner failed")
-	}
-	var code string
-	for _, l := range strings.Split(out, "\n") {
-		if _, _, err := relaywire.ParseClaimCode(strings.TrimSpace(l)); err == nil {
-			code = strings.TrimSpace(l)
+	bubble(t, func(t *testing.T) {
+		g := newRig(t, relaytest.Options{Watch: productWatch, StatusEvery: productStatus})
+		c, out, _ := cli(t, "reset-owner", "--data", g.r.Dir)
+		if c != 0 {
+			t.Fatal("reset-owner failed")
 		}
-	}
-	relaytest.Eventually(t, 5*time.Second, "owner forgotten", func() bool { return !g.r.Srv().RelayInfo().OwnerSet })
-	n := relaytest.NewOwner(t)
-	g.r.ClaimWith(n, code)
+		var code string
+		for _, l := range strings.Split(out, "\n") {
+			if _, _, err := relaywire.ParseClaimCode(strings.TrimSpace(l)); err == nil {
+				code = strings.TrimSpace(l)
+			}
+		}
+		until(t, productWatch+100*time.Millisecond, "owner forgotten", func() bool { return !g.r.Srv().RelayInfo().OwnerSet })
+		n := relaytest.NewOwner(t)
+		g.r.ClaimWith(n, code)
+	})
 }
 
 func TestLogsHoldNoNamesAndNoAddressesUnlessAsked(t *testing.T) {
-	t.Parallel()
-	for _, logIPs := range []bool{false, true} {
-		dir := t.TempDir()
-		res, err := relay.Init(relay.InitOptions{Dir: dir, Public: "127.0.0.1"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var log syncBuf
-		r, err := relay.Start(relay.RunOptions{Dir: dir, Listen: "127.0.0.1:0", Timings: relaytest.Timings(0), LogIPs: logIPs, Logger: slogTo(&log)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		st, _ := relay.OpenDir(dir)
-		k, _ := st.LoadKey()
-		a := relaywire.Address{Key: k.Public, Candidates: []netip.AddrPort{r.Addr}}
-		code := res.ClaimCode
-		o := relaytest.NewOwner(t)
-		c, err := relayctl.Claim(context.Background(), relayctl.DialConfig{Relay: &a, Key: o.Key, HandshakeTimeout: time.Second}, code, o.Sign, o.Room)
-		if err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(200 * time.Millisecond)
-		c.Close()
-		time.Sleep(200 * time.Millisecond)
-		r.Stop()
-		s := log.String()
-		if strings.Contains(s, code) || strings.Contains(s, "SQR1") {
-			t.Fatalf("the log shows a secret: %q", s)
-		}
-		hasIP := strings.Contains(s, "127.0.0.1")
-		if hasIP != logIPs {
-			t.Fatalf("log-ips=%v but addresses in the log = %v:\n%s", logIPs, hasIP, s)
-		}
-		for _, want := range []string{"relay started", "relay claimed", "owner connected", "members", "relay stopped"} {
-			if !strings.Contains(s, want) {
-				t.Fatalf("log-ips=%v: no %q in the log:\n%s", logIPs, want, s)
+	bubble(t, func(t *testing.T) {
+		deviceIP := netip.MustParseAddr("10.0.1.7")
+		for _, logIPs := range []bool{false, true} {
+			dir := t.TempDir()
+			res, err := relay.Init(relay.InitOptions{Dir: dir, Public: "127.0.0.1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var log syncBuf
+			nw := memnet.New(1)
+			r, err := relay.Start(relay.RunOptions{Dir: dir, Listen: "10.0.0.1:7788", Network: nw, LogIPs: logIPs, Logger: slogTo(&log),
+				Watch: time.Hour, StatusEvery: time.Hour})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, _ := relay.OpenDir(dir)
+			k, _ := st.LoadKey()
+			a := relaywire.Address{Key: k.Public, Candidates: []netip.AddrPort{r.Addr}}
+			code := res.ClaimCode
+			o := relaytest.NewOwner(t)
+			c, err := relayctl.Claim(context.Background(), relayctl.DialConfig{Relay: &a, Key: o.Key, Network: nw.Host(deviceIP)}, code, o.Sign, o.Room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			c.Close()
+			synctest.Wait()
+			r.Stop()
+			s := log.String()
+			if strings.Contains(s, code) || strings.Contains(s, "SQR1") {
+				t.Fatalf("the log shows a secret: %q", s)
+			}
+			hasIP := strings.Contains(s, deviceIP.String()) // the owner's address
+			if hasIP != logIPs {
+				t.Fatalf("log-ips=%v but addresses in the log = %v:\n%s", logIPs, hasIP, s)
+			}
+			for _, want := range []string{"relay started", "relay claimed", "owner connected", "members", "relay stopped"} {
+				if !strings.Contains(s, want) {
+					t.Fatalf("log-ips=%v: no %q in the log:\n%s", logIPs, want, s)
+				}
 			}
 		}
-	}
+	})
 }
 
 type syncBuf struct {
