@@ -23,9 +23,15 @@ func TestCapsFollowEveryRoster(t *testing.T) {
 				continue
 			}
 			rosters++
-			if i+1 < len(a.in) {
-				if a.in[i+1].p[0] != proto.MsgCaps {
-					t.Fatalf("roster followed by type %#x, want Caps", a.in[i+1].p[0])
+			// The answer to a ping comes from the server's reader, not from its
+			// maintenance goroutine, and may land between the two.
+			next := i + 1
+			for next < len(a.in) && a.in[next].p[0] == proto.MsgPong {
+				next++
+			}
+			if next < len(a.in) {
+				if a.in[next].p[0] != proto.MsgCaps {
+					t.Fatalf("roster followed by type %#x, want Caps", a.in[next].p[0])
 				}
 				caps++
 			}
