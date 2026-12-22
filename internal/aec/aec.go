@@ -51,6 +51,10 @@ const (
 	// within half a second, so a reference the microphone does not follow (a
 	// headset, with the cancellation on) is not treated as echo for longer.
 	warmNoEcho = 30
+	// warmExtra is how many frames of reference activity (1.5 s) the warm-up may
+	// be prolonged by while the coupling of the microphone to the reference is
+	// likely but not proven (see coupling.go).
+	warmExtra  = 75
 	slowBlocks = 100    // active blocks after a reset in which the residual model learns fast
 	dcRadius   = 0.9997 // DC notch, corner about 2 Hz: negligible phase shift in speech
 )
@@ -113,6 +117,11 @@ type Stats struct {
 	// residual echo and must not open a voice gate. It is also set while the
 	// canceller is warming up (see Warm) and has no evidence of an echo yet.
 	EchoOnly bool
+	// Coupled reports that the microphone's level follows the reference's (see
+	// coupling.go), CouplingR is the correlation of the two levels at the best
+	// lag (0 while there is not enough to judge).
+	Coupled   bool
+	CouplingR float64
 }
 
 type chanState struct {
@@ -149,10 +158,12 @@ type Canceller struct {
 	refDB, redD, redO, redDB     float64
 	micFrameE                    float64
 	refHang                      int
-	warm                         int // frames of reference activity left in which an unproven echo is assumed
-	warmAct                      int // frames of reference activity since Warm
+	warm                         int  // frames of reference activity left in which an unproven echo is assumed
+	warmOn                       bool // the warm-up is armed and not over
+	warmAct                      int  // frames of reference activity since Warm
 	echoOnly                     bool
 	noGuard                      bool // tests only: fault injection
+	cp                           coupling
 
 	// Asynchronous delay estimation (Config.AsyncDelay).
 	async  bool
@@ -226,7 +237,7 @@ func (c *Canceller) EchoOnly() bool { return c.echoOnly }
 // whatever the microphone holds. It is for the moment the output has just
 // switched to loudspeakers, when the first second of an echo cannot be told
 // from near-end speech.
-func (c *Canceller) Warm() { c.warm, c.warmAct = warmFrames, 0 }
+func (c *Canceller) Warm() { c.warm, c.warmAct, c.warmOn = warmFrames, 0, true }
 
 // Reset forgets the delay, the filters and all statistics.
 func (c *Canceller) Reset() {
@@ -249,13 +260,14 @@ func (c *Canceller) Reset() {
 	c.frames = 0
 	c.micE = 0
 	c.refDB, c.redD, c.redO, c.redDB = -100, 0, 0, 0
-	c.warm, c.warmAct, c.refHang = 0, 0, 0
+	c.warm, c.warmAct, c.refHang, c.warmOn = 0, 0, 0, false
+	c.cp.reset()
 	c.echoOnly = false
 }
 
 // Stats returns the current estimates.
 func (c *Canceller) Stats() Stats {
-	s := Stats{ERLE: c.m.erleDB, DoubleTalk: c.m.dt, RefDB: c.refDB, ReductionDB: c.redDB, Evidence: c.echoEvidence(), EchoOnly: c.echoOnly}
+	s := Stats{ERLE: c.m.erleDB, DoubleTalk: c.m.dt, RefDB: c.refDB, ReductionDB: c.redDB, Evidence: c.echoEvidence(), EchoOnly: c.echoOnly, Coupled: c.cp.on, CouplingR: c.cp.R}
 	s.Converged = c.m.activeBlocks > 8 && c.m.erleDB >= 10
 	if c.trk.valid {
 		s.DelayLocked = true
@@ -379,25 +391,46 @@ func (c *Canceller) frameStats(_, out []float32) {
 	}
 	rdb := 10 * math.Log10(rp/FrameSize+1e-10)
 	c.refDB += 0.5 * (rdb - c.refDB)
+	c.cp.push(10*math.Log10(c.micFrameE/FrameSize+1e-10), rdb)
 	refAudible := rdb > -70
 	far := c.r.farActive && !c.r.nearEnd
 	hold := false
 	if refAudible {
-		c.refHang = 15 // the echo outlasts the reference
+		// The echo outlasts the reference by the room's tail and by the delay of
+		// the path (a wireless speaker can add 300 ms).
+		c.refHang = 15
+		if c.trk.valid {
+			c.refHang += int(math.Max(0, math.Min(c.trk.predict(float64(c.mCount))*50/SampleRate, 25)))
+		}
 	} else if c.refHang > 0 {
 		c.refHang--
 	}
-	if c.warm > 0 && c.refHang > 0 {
+	if c.warmOn && c.refHang > 0 {
+		// The warm-up is over after warmFrames frames of reference activity, or
+		// earlier when nothing of the reference is in the microphone; it goes on
+		// (for warmExtra frames at most) while the levels look coupled but the
+		// coupling is not proven yet.
+		pending := !c.cp.on && c.cp.R >= couplingPending && c.warmAct < warmFrames+warmExtra
 		if refAudible {
-			c.warm--
 			c.warmAct++
-			if c.warmAct >= warmNoEcho && !c.trk.valid && !c.echoEvidence() {
+			if c.warm > 0 {
+				c.warm--
+			}
+			if c.warmAct >= warmNoEcho && !c.trk.valid && !c.echoEvidence() && !pending {
 				c.warm = 0 // nothing of the reference is in the microphone
 			}
 		}
-		hold = c.warm > 0 && !c.echoEvidence()
+		if c.warm == 0 && !pending {
+			c.warmOn = false
+		}
+		hold = c.warmOn && !c.echoEvidence()
 	}
-	c.echoOnly = far || hold
+	// The microphone follows the reference's level but the filter has not
+	// learned the path (misaligned, jittering or distorted beyond what a linear
+	// filter can show): the echo is there and nothing else can be told about the
+	// output, so it does not open the gate either.
+	coupled := c.cp.on && c.refHang > 0 && !c.linearEvidence()
+	c.echoOnly = far || hold || coupled
 	if far {
 		c.redD = 0.9*c.redD + 0.1*c.micFrameE
 		c.redO = 0.9*c.redO + 0.1*op
@@ -430,8 +463,14 @@ func filterBlock(s *chanState, in, out []float32, sanitize bool) {
 }
 
 // echoEvidence says that the microphone does hold an echo of the reference:
-// the linear filter has made a difference (3 dB).
+// the linear filter has made a difference (3 dB), or the microphone's level
+// follows the reference's (coupling.go), which needs no filter at all.
 func (c *Canceller) echoEvidence() bool {
+	return c.linearEvidence() || c.cp.on
+}
+
+// linearEvidence is the part of the evidence that the filter provides.
+func (c *Canceller) linearEvidence() bool {
 	return c.m.activeBlocks > 8 && c.m.erleHold >= 3
 }
 

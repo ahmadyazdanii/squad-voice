@@ -30,6 +30,10 @@ type fakeCap struct {
 	// script, if set, replaces the tone: its samples are played once, then
 	// silence. Only the capture goroutine advances pos.
 	script atomic.Pointer[scriptSrc]
+	// tick, set before Start, runs on the capture goroutine in front of every
+	// frame with the script that frame is taken from (nil: the tone). It is how
+	// a fake loopback shares the capture's clock (see echoFake).
+	tick func(*scriptSrc)
 }
 
 type scriptSrc struct {
@@ -61,7 +65,11 @@ func (c *fakeCap) Start(string) {
 				return
 			case <-tk.C:
 			}
-			if s := c.script.Load(); s != nil {
+			s := c.script.Load()
+			if c.tick != nil {
+				c.tick(s)
+			}
+			if s != nil {
 				clear(buf)
 				if s.pos < len(s.data) {
 					copy(buf, s.data[s.pos:])

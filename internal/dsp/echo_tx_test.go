@@ -62,6 +62,16 @@ func newTxChain() *CaptureChain {
 // talker speaks from 2 s after the switch on (double talk) and nearGain is
 // measured over the sent frames there.
 func txRun(s txScn, sec float64, nearTalk bool, seed int64) (r txResult, ch *CaptureChain) {
+	return txRunRef(s, sec, nearTalk, seed, nil)
+}
+
+// refMangle fills dst with the reference the canceller is given for frame i,
+// instead of the frame of ref that was really played with it: a reference that
+// the pairing of the two capture streams got wrong.
+type refMangle func(ref []float32, i int, dst []float32)
+
+// txRunRef is txRun with a reference that may be mangled (nil: as played).
+func txRunRef(s txScn, sec float64, nearTalk bool, seed int64, mangle refMangle) (r txResult, ch *CaptureChain) {
 	n := int((txPre+sec)*sim.Rate) / chainFrame * chainFrame
 	echoRMS := txNearRMS * math.Pow(10, s.overDB/20)
 	sc := sim.NewScene(n, seed, 0.1, echoRMS, s.rt60, s.delay, s.spk)
@@ -84,6 +94,9 @@ func txRun(s txScn, sec float64, nearTalk bool, seed int64) (r txResult, ch *Cap
 	f0 := n0 / chainFrame
 	cur := 0
 	ref := func(dst []float32) { copy(dst, sc.Ref[cur*chainFrame:(cur+1)*chainFrame]) }
+	if mangle != nil {
+		ref = func(dst []float32) { mangle(sc.Ref, cur, dst) }
+	}
 	buf := make([]float32, chainFrame)
 	// sent[i] says the processed frame i is transmitted (also through look-back).
 	sent := make([]bool, frames)

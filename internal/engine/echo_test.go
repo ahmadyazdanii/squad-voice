@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,13 +25,58 @@ type echoFake struct {
 	// refScript, when set, is what a loopback delivers instead of silence (once,
 	// from its first sample at the next frame; silence afterwards).
 	refScript atomic.Pointer[scriptSrc]
+	// refAligned, when set, is what a loopback delivers instead, sample for
+	// sample at the position of the microphone script (see tickLoops).
+	refAligned atomic.Pointer[[]float32]
+	// loopDrop, when set, is asked at every frame (counted from 0 since it was
+	// set) whether the loopback loses it: a device that stalls under load
+	// delivers nothing for 20 ms and the pairing moves by that much.
+	loopDrop atomic.Pointer[func(n int) bool]
+	dropN    atomic.Int64
 }
 
 func (f *echoFake) NewCapture(on func([]float32), st func(audio.State)) audio.CaptureStream {
 	f.mu.Lock()
 	f.capState = st
 	f.mu.Unlock()
-	return f.fakeFactory.NewCapture(on, st)
+	cs := f.fakeFactory.NewCapture(on, st)
+	cs.(*fakeCap).tick = f.tickLoops
+	return cs
+}
+
+// tickLoops runs on the capture goroutine in front of each microphone frame
+// and delivers the frame of every running loopback. A real microphone and the
+// loopback of the speakers are both paced by audio hardware and so by one
+// time; two wall-clock tickers (as the fake used to have) drift against each
+// other by whole frames when the machine is busy, which a real pair of streams
+// does not (they buffer, they do not lose time), and that made the canceller's
+// input depend on the load of the machine running the test. Here the loopback
+// frame is delivered by the microphone's own tick, and what it carries is
+// taken at the microphone script's position, so the reference and the echo
+// stay in the relation they were made in.
+func (f *echoFake) tickLoops(ms *scriptSrc) {
+	f.mu.Lock()
+	loops := append([]*fakeLoop(nil), f.loops...)
+	f.mu.Unlock()
+	buf := make([]float32, audio.FrameSamples)
+	for _, l := range loops {
+		clear(buf)
+		if d := f.loopDrop.Load(); d != nil && (*d)(int(f.dropN.Add(1)-1)) {
+			continue
+		}
+		if ref := f.refAligned.Load(); ref != nil {
+			if ms != nil && ms.pos < len(*ref) {
+				copy(buf, (*ref)[ms.pos:])
+			}
+		} else if sc := f.refScript.Load(); sc != nil {
+			if sc.pos < len(sc.data) {
+				copy(buf, sc.data[sc.pos:])
+			}
+			sc.pos += len(buf)
+			sc.played.Store(int64(sc.pos))
+		}
+		l.emit(buf)
+	}
 }
 
 func (f *echoFake) NewRender(fill func([]float32), st func(audio.State)) audio.RenderStream {
@@ -53,7 +99,7 @@ func (f *echoFake) OutputFormFactor(id string) (audio.FormFactor, error) {
 }
 
 func (f *echoFake) NewLoopback(on func([]float32), st func(audio.State)) audio.LoopbackStream {
-	l := &fakeLoop{on: on, st: st, script: &f.refScript}
+	l := &fakeLoop{on: on, st: st}
 	f.mu.Lock()
 	f.loops = append(f.loops, l)
 	f.mu.Unlock()
@@ -95,21 +141,28 @@ func (f *echoFake) sendRenState(s audio.State) {
 	fn(s)
 }
 
-// fakeLoop delivers 20 ms of silence every 20 ms while running.
+// fakeLoop delivers 20 ms of silence (or of a script) with every frame of the
+// microphone while running; the frames come from echoFake.tickLoops.
 type fakeLoop struct {
 	on      func([]float32)
 	st      func(audio.State)
-	script  *atomic.Pointer[scriptSrc]
 	run     atomic.Bool
 	dev     atomic.Pointer[string]
 	starts  atomic.Int32
-	stop    chan struct{}
-	done    chan struct{}
+	emu     sync.Mutex // an emit is not running while Stop returns
 	mu      sync.Mutex
 	closeds int
 }
 
 func (l *fakeLoop) isRunning() bool { return l.run.Load() }
+
+func (l *fakeLoop) emit(buf []float32) {
+	l.emu.Lock()
+	defer l.emu.Unlock()
+	if l.run.Load() {
+		l.on(buf)
+	}
+}
 
 func (l *fakeLoop) Start(id string) {
 	if l.run.Swap(true) {
@@ -117,41 +170,15 @@ func (l *fakeLoop) Start(id string) {
 	}
 	l.starts.Add(1)
 	l.dev.Store(&id)
-	l.stop, l.done = make(chan struct{}), make(chan struct{})
 	l.st(audio.State{Phase: audio.PhaseRunning, DeviceID: "loop-" + id})
-	go func() {
-		defer close(l.done)
-		tk := time.NewTicker(20 * time.Millisecond)
-		defer tk.Stop()
-		buf := make([]float32, audio.FrameSamples)
-		for {
-			select {
-			case <-l.stop:
-				return
-			case <-tk.C:
-				clear(buf)
-				if l.script != nil {
-					if sc := l.script.Load(); sc != nil {
-						if sc.pos < len(sc.data) {
-							copy(buf, sc.data[sc.pos:])
-						}
-						sc.pos += len(buf)
-						sc.played.Store(int64(sc.pos))
-					}
-				}
-				l.on(buf)
-			}
-		}
-	}()
 }
 
 func (l *fakeLoop) SetDevice(id string) { l.dev.Store(&id) }
 func (l *fakeLoop) State() audio.State  { return audio.State{} }
 func (l *fakeLoop) Stop() {
-	if l.run.Swap(false) {
-		close(l.stop)
-		<-l.done
-	}
+	l.run.Store(false)
+	l.emu.Lock() // waits for the frame being delivered
+	l.emu.Unlock()
 }
 func (l *fakeLoop) Close() { l.mu.Lock(); l.closeds++; l.mu.Unlock() }
 
@@ -363,6 +390,21 @@ func TestEchoNeedsLoopbackSupport(t *testing.T) {
 // speakers, and the far end must not hear itself. The canceller has to become
 // active by itself and the frames that follow must be suppressed.
 func TestEchoOutputSwitchesToSpeakersMidCall(t *testing.T) {
+	switchToSpeakersMidCall(t, nil)
+}
+
+// The same, with a loopback that loses two frames every 0.5 s from the second
+// second on (a device that stalls under load, the way a busy PC does it): the
+// pairing of the reference with the microphone moves each time. The far end must
+// not hear itself all the same. (The case in which the filter never learns the
+// path is TestFarEndOnlyNotSentWhenTheFilterCannotConverge in internal/dsp.)
+func TestEchoOutputSwitchesToSpeakersWithStallingLoopback(t *testing.T) {
+	switchToSpeakersMidCall(t, func(n int) bool { return n >= 50 && n%25 < 2 })
+}
+
+// switchToSpeakersMidCall is the scene of both tests; drop, when set, makes the
+// loopback lose frames (see echoFake.loopDrop).
+func switchToSpeakersMidCall(t *testing.T, drop func(n int) bool) {
 	n, f := echoNode(t, config.EchoAuto, "", map[string]audio.FormFactor{"": audio.FormFactorHeadphones, "spk": audio.FormFactorSpeakers})
 	n.e.SetMicTest(true)
 	waitFor(t, "audio", func() bool { return n.e.Snapshot().AudioRunning })
@@ -391,13 +433,18 @@ func TestEchoOutputSwitchesToSpeakersMidCall(t *testing.T) {
 	// below is counted in samples played, not in wall-clock time, so a slow
 	// machine only makes the test longer.
 	ms := &scriptSrc{data: mic}
-	f.refScript.Store(&scriptSrc{data: sc.Ref})
+	if drop != nil {
+		f.loopDrop.Store(&drop)
+	}
+	f.refAligned.Store(&sc.Ref)
 	f.c().script.Store(ms)
 
 	// From 1.5 s to 6.5 s of the script the microphone level after the
 	// canceller must be far below the echo (-21 dBFS), the diagnostics must
 	// report it, and the reference must not be silent while the echo is there.
 	var loud, total, audibleRef int
+	var trace []string
+	nextTrace := int64(0)
 	deadline := time.Now().Add(90 * time.Second)
 	for ms.played.Load() < 6.5*audio.SampleRate {
 		if time.Now().After(deadline) {
@@ -409,6 +456,11 @@ func TestEchoOutputSwitchesToSpeakersMidCall(t *testing.T) {
 		}
 		total++
 		snap := n.e.Snapshot()
+		if p := ms.played.Load(); p >= nextTrace {
+			nextTrace = p + audio.SampleRate/2
+			ps := n.e.echo.pair.Stats()
+			trace = append(trace, fmt.Sprintf("at %.1fs fill %d under %d slips %d | lvl %.0f diag %+v", float64(p)/audio.SampleRate, ps.Fill, ps.Underruns, ps.Slips, snap.MicLevelDB, snap.EchoDiag))
+		}
 		if snap.MicLevelDB > -45 {
 			loud++
 		}
@@ -417,6 +469,13 @@ func TestEchoOutputSwitchesToSpeakersMidCall(t *testing.T) {
 		}
 	}
 	d := n.e.Snapshot().EchoDiag
+	defer func() {
+		if t.Failed() {
+			for _, l := range trace {
+				t.Log(l)
+			}
+		}
+	}()
 	t.Logf("after the switch: %d of %d level samples above -45 dBFS, the reference audible in %d of them; diag %+v", loud, total, audibleRef, d)
 	// Speech has pauses, so the reference is quiet in some samples; it must not
 	// be silent throughout (the echo was there, nothing to subtract it with).
