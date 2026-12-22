@@ -200,9 +200,8 @@ func TestInteropWithV100(t *testing.T) {
 			b.e.ApplyConfig()
 			b.e.testLoss.Store(c.loss)
 			waitFor(t, "packets of the new size", func() bool { return a.steadyAt(c.size, 20) })
-			// Measure over a number of frames, not a fixed 400 ms: on a starved
-			// machine the 20 ms senders and receivers fall behind in wall time,
-			// but the share of loud frames among those decoded does not.
+			// Measure over a number of frames: the share of loud frames among
+			// those decoded is what counts.
 			const frames = 25
 			oldLoud0, oldTotal0 := old.heard(bobID)
 			avgA := a.fac.r().avgFrames(t, frames)
@@ -230,8 +229,7 @@ func TestInteropWithV100(t *testing.T) {
 	})
 }
 
-// avgFrames returns the mean RMS of the next n frames played, however long
-// they take (up to a generous limit).
+// avgFrames returns the mean RMS of the next n frames played.
 func (r *fakeRen) avgFrames(t *testing.T, n int) float64 {
 	t.Helper()
 	r.mu.Lock()

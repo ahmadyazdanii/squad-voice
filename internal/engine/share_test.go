@@ -508,10 +508,12 @@ func TestVoiceKeepsFlowingWhileVideoRuns(t *testing.T) {
 		waitFor(t, "video flowing", func() bool { _, st, _ := bob.e.VideoFrame(aliceID); return st.State == share.ViewerLive })
 
 		gaps := func(d time.Duration) (n int, maxGap time.Duration) {
+			settled(t)
 			bob.tapMu.Lock()
 			from := len(bob.pkts)
 			bob.tapMu.Unlock()
 			time.Sleep(d)
+			settled(t)
 			bob.tapMu.Lock()
 			defer bob.tapMu.Unlock()
 			var prev time.Time
@@ -528,10 +530,10 @@ func TestVoiceKeepsFlowingWhileVideoRuns(t *testing.T) {
 		_, st, _ := bob.e.VideoFrame(aliceID)
 		t.Logf("voice during video: %d packets in 4 s (50/s expected), longest gap %v; video %d kbps, %.0f fps",
 			n, gap.Round(time.Millisecond), st.Kbps, st.FPS)
-		if n < 4*50*9/10 {
+		if n != 4*50 {
 			t.Fatalf("voice packets %d in 4 s", n)
 		}
-		if gap > 120*time.Millisecond {
+		if gap != 20*time.Millisecond {
 			t.Fatalf("voice stalled for %v while video ran", gap)
 		}
 		if st.Kbps < 100 {

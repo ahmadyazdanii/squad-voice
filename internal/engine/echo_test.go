@@ -47,10 +47,9 @@ func (f *echoFake) NewCapture(on func([]float32), st func(audio.State)) audio.Ca
 // tickLoops runs on the capture goroutine in front of each microphone frame
 // and delivers the frame of every running loopback. A real microphone and the
 // loopback of the speakers are both paced by audio hardware and so by one
-// time; two wall-clock tickers (as the fake used to have) drift against each
-// other by whole frames when the machine is busy, which a real pair of streams
-// does not (they buffer, they do not lose time), and that made the canceller's
-// input depend on the load of the machine running the test. Here the loopback
+// time; two tickers of their own (as the fake used to have) can be a frame
+// apart, which a real pair of streams is not (they buffer, they do not lose
+// time), and that would change the canceller's input. Here the loopback
 // frame is delivered by the microphone's own tick, and what it carries is
 // taken at the microphone script's position, so the reference and the echo
 // stay in the relation they were made in.
@@ -448,8 +447,7 @@ func switchToSpeakersMidCall(t *testing.T, drop func(n int) bool) {
 	waitFor(t, "loopback", func() bool { r, _ := f.running(); return r == 1 })
 	// The far end and its echo start together (the reference must not run ahead
 	// of the microphone while the test waits for the loopback), and everything
-	// below is counted in samples played, not in wall-clock time, so a slow
-	// machine only makes the test longer.
+	// below is counted in samples played.
 	ms := &scriptSrc{data: mic}
 	if drop != nil {
 		f.loopDrop.Store(&drop)

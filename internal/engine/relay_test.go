@@ -224,7 +224,7 @@ func TestRelayTransitionsHaveNoAudibleGap(t *testing.T) {
 			}
 		})
 		t.Logf("gap when the owner leaves: played silence %v, no packet for %v", gap1, pk1)
-		if gap1 > time.Second || pk1 > time.Second {
+		if gap1 != 0 || pk1 > 20*time.Millisecond {
 			t.Fatalf("audio gap when the owner leaves: %v, %v", gap1, pk1)
 		}
 		hears(t, dave, carol, "Dave hears Carol")
@@ -240,7 +240,7 @@ func TestRelayTransitionsHaveNoAudibleGap(t *testing.T) {
 			}
 		})
 		t.Logf("gap when the owner returns: played silence %v, no packet for %v", gap2, pk2)
-		if gap2 > time.Second || pk2 > time.Second {
+		if gap2 != 0 || pk2 > 20*time.Millisecond {
 			t.Fatalf("audio gap when the owner returns: %v, %v", gap2, pk2)
 		}
 		hears(t, alice, dave, "Alice hears Dave")

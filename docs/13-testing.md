@@ -93,7 +93,7 @@ Each phase is its own pull request with green CI.
 1. **Server.** Move the server integration tests to bubbles. Extract unit tests for the pacer, link loss and limiter assertions. (Done.)
 2. **Client.** Same treatment. (Done.)
 3. **Relay and relayctl.** Same treatment. (Relay: done.)
-4. **Engine.** Same treatment.
+4. **Engine.** Same treatment. (Done.)
 5. **Components.** Fix the places that are not fake today:
    - `internal/share/fakes_test.go` runs on real time. Make it use the bubble.
    - The music player uses a real ticker. Make the interval injectable.

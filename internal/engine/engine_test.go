@@ -454,10 +454,9 @@ func TestMuteSendsLastFrame(t *testing.T) {
 		waitFor(t, "silence", func() bool { return b.fac.r().avg(100*time.Millisecond) < 0.001 })
 		waitFor(t, "B sees mute", func() bool { u, _ := b.userByName("Alice"); return u.Muted })
 		st := rm.buf.Stats()
-		// A run-out needs 5 concealed frames in a row; the last frame ends the
-		// talkspurt without one. A late frame on a loaded machine may still be
-		// concealed once or twice mid-talkspurt, which is not what is tested.
-		if st.RunOuts != before.RunOuts || st.Concealed-before.Concealed >= 5 {
+		// The last frame ends the talkspurt: nothing is concealed after it and the
+		// buffer does not run out.
+		if st.RunOuts != before.RunOuts || st.Concealed != before.Concealed {
 			t.Fatalf("talkspurt must end with a last frame, not PLC run-out: before %+v after %+v", before, st)
 		}
 		waitFor(t, "speaking indicator off", func() bool { u, _ := b.userByName("Alice"); return !u.Speaking })
@@ -751,7 +750,8 @@ func TestCloseWhileHostingIsFast(t *testing.T) {
 		a.e.SetMicTest(true)
 		start := time.Now()
 		a.e.Close()
-		if d := time.Since(start); d > 3*time.Second {
+		// Nothing in Close waits for a timer: it takes no virtual time.
+		if d := time.Since(start); d != 0 {
 			t.Fatalf("close took %v", d)
 		}
 		waitFor(t, "guest told", func() bool { return b.e.Snapshot().EndReason == client.ReasonHostClosed })

@@ -296,14 +296,7 @@ func TestMusicEndToEnd(t *testing.T) {
 		dave.fac.c().setAmp(0.2)
 		waitFor(t, "Alice hears Dave", func() bool { return alice.fac.r().avg(200*time.Millisecond) > 0.1 })
 		time.Sleep(300 * time.Millisecond)
-		// On a loaded machine a window can catch a jitter-buffer gap in the voice,
-		// so measure again (a few times) until a window has steady voice.
-		for try := 0; ; try++ {
-			l, r = recordClean(alice, 600*time.Millisecond)
-			if v := tone(l, 440); (v > 0.15 && v < 0.25) || try == 9 {
-				break
-			}
-		}
+		l, r = recordClean(alice, 600*time.Millisecond)
 		t.Logf("ducked: voice L 440 Hz %.3f, music L 523 Hz %.3f (full 0.30, floor %.2f)", tone(l, 440), tone(l, 523), 0.3*music.DuckFloor)
 		near(t, "voice", tone(l, 440), 0.20, 0.05)
 		near(t, "ducked music left", tone(l, 523), 0.30*music.DuckFloor, 0.03)
