@@ -68,57 +68,62 @@ func floodInits(t testing.TB, h *host, victim netip.Addr, rate int) (stop func()
 // first attempt (which is a few retransmits of one Init) may be unlucky, so the
 // member tries again, as its user would, and must be in within 2 s.
 func TestCookieKeepsAMemberInDuringAHandshakeFlood(t *testing.T) {
-	h := newHost(t, hostOpts{})
-	key := kp(t)
-	h.mem.Add(key.Public, "m", time.Now())
-	stop := floodInits(t, h, netip.MustParseAddr("127.0.0.1"), 2000)
-	time.Sleep(500 * time.Millisecond) // the flood has drained every shared bucket by now
-	start := time.Now()
-	connected := false
-	for tries := 0; !connected && time.Since(start) < 2*time.Second; tries++ {
-		p := newPeerKey(t, "Member", key)
-		if err := p.ConnectRoom(h.room()); err != nil {
-			t.Fatal(err)
-		}
-		for dl := time.Now().Add(700 * time.Millisecond); time.Now().Before(dl) && time.Since(start) < 2*time.Second; time.Sleep(5 * time.Millisecond) {
-			if connected = p.State() == client.StateConnected; connected {
-				break
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		key := kp(t)
+		h.mem.Add(key.Public, "m", time.Now())
+		stop := floodInits(t, h, netip.MustParseAddr("127.0.0.1"), 2000)
+		advance(500 * time.Millisecond) // the flood has drained every shared bucket by now
+		start := time.Now()
+		connected := false
+		for tries := 0; !connected && time.Since(start) < 2*time.Second; tries++ {
+			p := newPeerKey(t, "Member", key)
+			if err := p.ConnectRoom(h.room()); err != nil {
+				t.Fatal(err)
+			}
+			for dl := time.Now().Add(700 * time.Millisecond); time.Now().Before(dl) && time.Since(start) < 2*time.Second; advance(5 * time.Millisecond) {
+				if connected = p.State() == client.StateConnected; connected {
+					break
+				}
+			}
+			if !connected {
+				p.Close()
 			}
 		}
 		if !connected {
-			p.Close()
+			t.Fatal("the member could not connect within 2 s of a handshake flood")
 		}
-	}
-	if !connected {
-		t.Fatal("the member could not connect within 2 s of a handshake flood")
-	}
-	t.Logf("connected after %v", time.Since(start))
-	if n := stop(); n < 800 {
-		t.Fatalf("the flood fed only %d Inits", n)
-	}
+		t.Logf("connected after %v", time.Since(start))
+		if n := stop(); n < 800 {
+			t.Fatalf("the flood fed only %d Inits", n)
+		}
+	})
 }
 
 // A stranger without the host's key gets nothing at all, flood or not.
 func TestStrangerWithoutTheKeyGetsNothingEvenWhenBusy(t *testing.T) {
-	h := newHost(t, hostOpts{})
-	stop := floodInits(t, h, netip.MustParseAddr("127.0.0.1"), 4000)
-	defer stop()
-	time.Sleep(300 * time.Millisecond)
-	c := rawSocket(t)
-	rng := rand.New(rand.NewSource(9))
-	wrong := kp(t).Public
-	for i := 0; i < 200; i++ {
-		c.WriteToUDPAddrPort(garbageInit(rng, wrong), h.addr()) // mac1 of another key
-		b := make([]byte, proto.InitLen)
-		rng.Read(b)
-		b[0], b[1] = proto.TypeInit, proto.Version
-		c.WriteToUDPAddrPort(b, h.addr())
-	}
-	c.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-	buf := make([]byte, 2000)
-	if n, _, err := c.ReadFromUDPAddrPort(buf); err == nil {
-		t.Fatalf("a stranger without the key got %d bytes: % x", n, buf[:min(n, 8)])
-	}
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		stop := floodInits(t, h, netip.MustParseAddr("127.0.0.1"), 4000)
+		defer stop()
+		advance(300 * time.Millisecond)
+		c := rawSocket(t)
+		rng := rand.New(rand.NewSource(9))
+		wrong := kp(t).Public
+		for i := 0; i < 200; i++ {
+			c.WriteToUDPAddrPort(garbageInit(rng, wrong), h.addr()) // mac1 of another key
+			b := make([]byte, proto.InitLen)
+			rng.Read(b)
+			b[0], b[1] = proto.TypeInit, proto.Version
+			c.WriteToUDPAddrPort(b, h.addr())
+		}
+		settle() // everything the server sent has arrived: what is not queued now never comes
+		c.SetReadDeadline(time.Now())
+		buf := make([]byte, 2000)
+		if n, _, err := c.ReadFromUDPAddrPort(buf); err == nil {
+			t.Fatalf("a stranger without the key got %d bytes: % x", n, buf[:min(n, 8)])
+		}
+	})
 }
 
 // drainUnproven empties the shared bucket of Inits that did not prove their address.
@@ -131,40 +136,42 @@ func drainUnproven(h *host) {
 // Init) and no curve work; repeating it with the cookie gets the Response. The
 // cookie is only good for the address and port it was given to.
 func TestBusyHostAnswersWithACookieAndAcceptsItOnce(t *testing.T) {
-	h := newHost(t, hostOpts{})
-	key := kp(t)
-	c := h.rawMember(t, key, uint64(time.Now().UnixMilli()))
-	before := len(h.srv.sessionsSnapshot())
-	drainUnproven(h)
-	c.conn.WriteToUDPAddrPort(c.in.Datagram(), h.addr())
-	d := c.read(2 * time.Second)
-	if len(d) != proto.CookieReplyLen || d[0] != proto.TypeCookieReply || len(d) >= proto.InitLen {
-		t.Fatalf("expected a cookie reply, got %d bytes", len(d))
-	}
-	ck, ok := c.in.AcceptCookieReply(d)
-	if !ok {
-		t.Fatal("the reply does not answer our Init")
-	}
-	if n := len(h.srv.sessionsSnapshot()); n != before {
-		t.Fatalf("a busy host did handshake work: %d sessions", n)
-	}
-	// the Init again, with mac2
-	drainUnproven(h)
-	c.conn.WriteToUDPAddrPort(c.in.DatagramWithCookie(ck), h.addr())
-	d = c.read(2 * time.Second)
-	if len(d) != proto.ResponseLen || d[0] != proto.TypeResponse {
-		t.Fatalf("expected the Response, got %d bytes", len(d))
-	}
-	// the same Init with that cookie from another socket (another port) proves nothing
-	other := rawSocket(t)
-	drainUnproven(h)
-	other.WriteToUDPAddrPort(c.in.DatagramWithCookie(ck), h.addr())
-	other.SetReadDeadline(time.Now().Add(2 * time.Second))
-	buf := make([]byte, 2000)
-	n, _, err := other.ReadFromUDPAddrPort(buf)
-	if err != nil || n != proto.CookieReplyLen || buf[0] != proto.TypeCookieReply {
-		t.Fatalf("a cookie from another port: %d bytes, %v", n, err)
-	}
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		key := kp(t)
+		c := h.rawMember(t, key, uint64(time.Now().UnixMilli()))
+		before := len(h.srv.sessionsSnapshot())
+		drainUnproven(h)
+		c.conn.WriteToUDPAddrPort(c.in.Datagram(), h.addr())
+		d := c.read(2 * time.Second)
+		if len(d) != proto.CookieReplyLen || d[0] != proto.TypeCookieReply || len(d) >= proto.InitLen {
+			t.Fatalf("expected a cookie reply, got %d bytes", len(d))
+		}
+		ck, ok := c.in.AcceptCookieReply(d)
+		if !ok {
+			t.Fatal("the reply does not answer our Init")
+		}
+		if n := len(h.srv.sessionsSnapshot()); n != before {
+			t.Fatalf("a busy host did handshake work: %d sessions", n)
+		}
+		// the Init again, with mac2
+		drainUnproven(h)
+		c.conn.WriteToUDPAddrPort(c.in.DatagramWithCookie(ck), h.addr())
+		d = c.read(2 * time.Second)
+		if len(d) != proto.ResponseLen || d[0] != proto.TypeResponse {
+			t.Fatalf("expected the Response, got %d bytes", len(d))
+		}
+		// the same Init with that cookie from another socket (another port) proves nothing
+		other := rawSocket(t)
+		drainUnproven(h)
+		other.WriteToUDPAddrPort(c.in.DatagramWithCookie(ck), h.addr())
+		other.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 2000)
+		n, _, err := other.ReadFromUDPAddrPort(buf)
+		if err != nil || n != proto.CookieReplyLen || buf[0] != proto.TypeCookieReply {
+			t.Fatalf("a cookie from another port: %d bytes, %v", n, err)
+		}
+	})
 }
 
 func (s *Server) sessionsSnapshot() []uint32 {
@@ -229,29 +236,33 @@ func TestUnprovenBucketsAndEviction(t *testing.T) {
 // An Init of another protocol version (v1 had no mac2) still gets its update
 // answer, charged to the shared bucket: when that is empty it gets nothing.
 func TestOtherVersionInitUsesTheSharedBucket(t *testing.T) {
-	h := newHost(t, hostOpts{})
-	in, err := proto.NewInitiator(kp(t), h.ident.Public, [32]byte{}, proto.InitPayload{TimestampMs: 1, Mode: proto.ModeMember})
-	if err != nil {
-		t.Fatal(err)
-	}
-	mk := proto.MAC1Key(h.ident.Public)
-	for _, n := range []int{proto.InitBodyLen, proto.InitLen} {
-		d := append([]byte(nil), in.Datagram()[:n]...)
-		d[1] = 1
-		copy(d[proto.InitNoiseEnd:], macOf(mk, d[:proto.InitNoiseEnd])[:16])
-		c := rawSocket(t)
-		c.WriteToUDPAddrPort(d, h.addr())
-		c.SetReadDeadline(time.Now().Add(2 * time.Second))
-		buf := make([]byte, 2000)
-		got, _, err := c.ReadFromUDPAddrPort(buf)
-		if err != nil || got != proto.UpdateRequiredLen || buf[0] != proto.TypeUpdateRequired {
-			t.Fatalf("v1 Init of %d bytes: %d bytes, %v", n, got, err)
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		in, err := proto.NewInitiator(kp(t), h.ident.Public, [32]byte{}, proto.InitPayload{TimestampMs: 1, Mode: proto.ModeMember})
+		if err != nil {
+			t.Fatal(err)
 		}
-		drainUnproven(h)
-		c.WriteToUDPAddrPort(d, h.addr())
-		c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-		if got, _, err := c.ReadFromUDPAddrPort(buf); err == nil {
-			t.Fatalf("a busy host answered an Init of another version with %d bytes", got)
+		mk := proto.MAC1Key(h.ident.Public)
+		for _, n := range []int{proto.InitBodyLen, proto.InitLen} {
+			d := append([]byte(nil), in.Datagram()[:n]...)
+			d[1] = 1
+			copy(d[proto.InitNoiseEnd:], macOf(mk, d[:proto.InitNoiseEnd])[:16])
+			advance(time.Second) // the shared bucket drained below refills at 20 a second
+			c := rawSocket(t)
+			c.WriteToUDPAddrPort(d, h.addr())
+			c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			buf := make([]byte, 2000)
+			got, _, err := c.ReadFromUDPAddrPort(buf)
+			if err != nil || got != proto.UpdateRequiredLen || buf[0] != proto.TypeUpdateRequired {
+				t.Fatalf("v1 Init of %d bytes: %d bytes, %v", n, got, err)
+			}
+			drainUnproven(h)
+			c.WriteToUDPAddrPort(d, h.addr())
+			settle() // everything the server sent has arrived: what is not queued now never comes
+			c.SetReadDeadline(time.Now())
+			if got, _, err := c.ReadFromUDPAddrPort(buf); err == nil {
+				t.Fatalf("a busy host answered an Init of another version with %d bytes", got)
+			}
 		}
-	}
+	})
 }

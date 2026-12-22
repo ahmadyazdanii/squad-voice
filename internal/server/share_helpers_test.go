@@ -9,7 +9,8 @@ import (
 )
 
 // sclient is a raw client that keeps itself alive (ping, and any message
-// registered with keep) and records every payload it receives.
+// registered with keep) and records every payload it receives. Its two
+// goroutines (a reader and a pinger) run inside the bubble of the test.
 type sclient struct {
 	*rawClient
 	mu    sync.Mutex
@@ -18,6 +19,7 @@ type sclient struct {
 	state byte                 // the State of the pings (PingMusic, PingDeafened, ...)
 	tok   [proto.TokenLen]byte // the newest roaming token a Pong carried; pings echo it
 	stop  chan struct{}
+	wg    sync.WaitGroup
 	once  sync.Once
 }
 
@@ -26,19 +28,23 @@ type got struct {
 	p  []byte
 }
 
+// keepEvery is how often an sclient pings and refreshes its kept messages.
+const keepEvery = 300 * time.Millisecond
+
 // shareMember joins a raw member client and waits until it is in the roster.
 func (h *host) shareMember(t *testing.T) *sclient {
 	t.Helper()
 	rc := h.rawMember(t, kp(t), uint64(time.Now().UnixMilli()))
-	if !rc.handshake(2 * time.Second) {
+	if !rc.tryHandshake() {
 		t.Fatal("handshake")
 	}
 	rc.send(proto.AppendPing(nil, proto.Ping{}))
 	c := &sclient{rawClient: rc, stop: make(chan struct{})}
-	done := make(chan struct{})
-	go func() { defer close(done); c.loop() }()
-	t.Cleanup(func() { c.halt(); <-done })
-	eventually(t, 10*time.Second, "member admitted", func() bool {
+	c.wg.Add(2)
+	go func() { defer c.wg.Done(); c.readLoop() }()
+	go func() { defer c.wg.Done(); c.pingLoop() }()
+	t.Cleanup(c.close)
+	until(t, "member admitted", func() bool {
 		for _, u := range h.srv.Users() {
 			if u.ID == rc.uid {
 				return true
@@ -49,18 +55,25 @@ func (h *host) shareMember(t *testing.T) *sclient {
 	return c
 }
 
-// halt stops the client's goroutine: it falls silent (no more pings).
+// halt makes the client fall silent: no more pings, no more kept messages. Its
+// socket stays open and keeps recording what arrives there.
 func (c *sclient) halt() { c.once.Do(func() { close(c.stop) }) }
 
-func (c *sclient) loop() {
-	next := time.Now()
+// close halts the client and closes its socket.
+func (c *sclient) close() {
+	c.halt()
+	c.conn.Close()
+	c.wg.Wait()
+}
+
+func (c *sclient) pingLoop() {
+	tk := time.NewTicker(keepEvery)
+	defer tk.Stop()
 	for {
 		select {
 		case <-c.stop:
 			return
-		default:
-		}
-		if now := time.Now(); !now.Before(next) {
+		case now := <-tk.C:
 			c.mu.Lock()
 			st, tok := c.state, c.tok
 			c.mu.Unlock()
@@ -72,13 +85,19 @@ func (c *sclient) loop() {
 				c.send(m)
 			}
 			c.mu.Unlock()
-			next = now.Add(300 * time.Millisecond)
 		}
-		dg := c.read(20 * time.Millisecond)
-		if dg == nil {
-			continue
+	}
+}
+
+func (c *sclient) readLoop() {
+	c.conn.SetReadDeadline(time.Time{}) // the handshake left one behind
+	buf := make([]byte, 2000)
+	for {
+		n, _, err := c.conn.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			return
 		}
-		if pl, _, err := c.ps.Open(nil, dg); err == nil && len(pl) > 0 {
+		if pl, _, err := c.ps.Open(nil, buf[:n]); err == nil && len(pl) > 0 {
 			c.mu.Lock()
 			c.in = append(c.in, got{time.Now(), pl})
 			if _, tok, err := proto.ParsePong(pl); err == nil {
@@ -143,7 +162,7 @@ func (c *sclient) waitCaps(t *testing.T, reason uint8) {
 	if reason == proto.ShareOK {
 		want |= proto.CapMayShare
 	}
-	eventually(t, 10*time.Second, "caps reason", func() bool {
+	advanceUntil(t, 2*time.Second, 10*time.Millisecond, "caps reason", func() bool {
 		cp, ok := c.lastCaps()
 		return ok && cp.Reason == reason && cp.Bits&0xFF == want
 	})
@@ -173,7 +192,7 @@ func (c *sclient) rosterFlags(uid uint8) (byte, bool) {
 
 func (c *sclient) waitFlags(t *testing.T, uid uint8, mask, want byte) {
 	t.Helper()
-	eventually(t, 10*time.Second, "roster flags", func() bool {
+	advanceUntil(t, 2*time.Second, 10*time.Millisecond, "roster flags", func() bool {
 		f, ok := c.rosterFlags(uid)
 		return ok && f&mask == want
 	})
@@ -196,7 +215,7 @@ func (c *sclient) startShare(t *testing.T, h *host, epoch uint8) {
 
 func (h *host) waitSharing(t *testing.T, uid uint8, want bool) {
 	t.Helper()
-	eventually(t, 10*time.Second, "sharing state", func() bool {
+	until(t, "sharing state", func() bool {
 		for _, u := range h.srv.Users() {
 			if u.ID == uid {
 				return u.Sharing == want
@@ -210,7 +229,7 @@ func (h *host) waitSharing(t *testing.T, uid uint8, want bool) {
 func (c *sclient) watch(t *testing.T, h *host, sharer *sclient) {
 	t.Helper()
 	c.keepSending(proto.AppendWatch(nil, proto.Watch{Sharer: sharer.uid, On: true}))
-	eventually(t, 10*time.Second, "watching", func() bool {
+	until(t, "watching", func() bool {
 		for _, u := range h.srv.Users() {
 			if u.ID == c.uid {
 				return u.Watching
@@ -279,6 +298,3 @@ func (h *host) user(t testing.TB, uid uint8) User {
 }
 
 func (h *host) streams() int { return int(h.srv.sh.streams.Load()) }
-
-// settle waits a short while for traffic that should not happen.
-func settle() { time.Sleep(250 * time.Millisecond) }

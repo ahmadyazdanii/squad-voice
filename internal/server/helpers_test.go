@@ -29,27 +29,16 @@ func kp(t testing.TB) proto.Keypair {
 	return k
 }
 
-func srvTimings() Timings {
-	return Timings{
-		UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: 1500 * time.Millisecond,
-		WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,
-		StatusInterval: 100 * time.Millisecond, Tick: 20 * time.Millisecond,
-		LinkStatsInterval: 100 * time.Millisecond,
-	}
-}
+// srvTimings and cliTimings are the product's timings (the zero value means
+// "the defaults"): tests run on virtual time, so there is no reason to shrink them.
+func srvTimings() Timings { return Timings{} }
 
-func cliTimings() client.Timings {
-	return client.Timings{
-		HandshakeTimeout: 450 * time.Millisecond, HandshakeRetransmit: 50 * time.Millisecond,
-		PingInterval: 100 * time.Millisecond, SilenceTimeout: 600 * time.Millisecond,
-		BackoffStart: 30 * time.Millisecond, BackoffMax: 150 * time.Millisecond,
-		ReconnectGiveUp: 2 * time.Second,
-	}
-}
+func cliTimings() client.Timings { return client.Timings{} }
 
 type host struct {
 	t        testing.TB
 	srv      *Server
+	cur      atomic.Pointer[Server] // the running server: what the host's client asks about user IDs (it changes when a test restarts the server)
 	ident    proto.Keypair
 	sign     ed25519.PrivateKey
 	epochs   *client.MemEpochs
@@ -101,13 +90,16 @@ func newHost(t testing.TB, o hostOpts) *host {
 		t.Fatal(err)
 	}
 	h.mem = mem
-	listen := "127.0.0.1:0"
+	if o.nw == nil {
+		o.nw = netOf(t)
+	}
+	listen := listenAddr(t)
 	if o.listen != "" {
 		listen = o.listen
 	}
 	// Bind first, then publish the bound address as the invite candidate, so
 	// no other test can grab the port in between.
-	tm := srvTimings()
+	tm := Timings{}
 	if o.tm != nil {
 		o.tm(&tm)
 	}
@@ -138,16 +130,21 @@ func newHost(t testing.TB, o hostOpts) *host {
 	h.srv.netMu.Lock()
 	h.srv.netSt.Candidates = []netip.AddrPort{addr}
 	h.srv.netMu.Unlock()
+	h.cur.Store(h.srv)
 	t.Cleanup(h.srv.Stop)
-	ctm := cliTimings()
+	ctm := client.Timings{}
 	if o.cliTm != nil {
 		o.cliTm(&ctm)
 	}
 	h.cli = client.New(client.Config{
 		Key: h.hostKey, E2EKey: &ident, Sign: h.sign, Name: "Host", Timings: ctm,
-		Host: &client.HostConfig{Room: room, Epochs: h.epochs, KeyOf: h.srv.UserKey}, Network: o.nw,
+		Stamper: stamperOf(t, h.hostKey.Public), Host: &client.HostConfig{Room: room, Epochs: h.epochs, KeyOf: func(uid uint8) ([32]byte, bool) { return h.cur.Load().UserKey(uid) }}, Network: o.nw,
 	})
-	if err := h.cli.ConnectDirect(ident.Public, addr); err != nil {
+	to := addr
+	if o.nw != nil {
+		to = netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), addr.Port()) // the app's own client is on loopback
+	}
+	if err := h.cli.ConnectDirect(ident.Public, to); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.cli.Close)
@@ -198,16 +195,19 @@ func newPeerTm(t *testing.T, name string, key proto.Keypair, tm func(*client.Tim
 func newPeerNet(t *testing.T, name string, key proto.Keypair, tm func(*client.Timings), nw udpsock.Network) *peer {
 	t.Helper()
 	p := &peer{key: key, voice: map[uint8]int{}}
+	if nw == nil {
+		nw = device(t)
+	}
 	bind := "127.0.0.1:0"
 	if nw != nil {
 		bind = "0.0.0.0:0"
 	}
-	ctm := cliTimings()
+	ctm := client.Timings{}
 	if tm != nil {
 		tm(&ctm)
 	}
 	p.Session = client.New(client.Config{
-		Key: key, Name: name, Timings: ctm, Bind4: bind, Network: nw,
+		Key: key, Name: name, Timings: ctm, Bind4: bind, Network: nw, Stamper: stamperOf(t, key.Public),
 		OnVoice: func(u uint8, _ uint16, _ byte, _ []byte) {
 			p.mu.Lock()
 			p.voice[u]++
@@ -224,40 +224,44 @@ func (p *peer) got(u uint8) int {
 	return p.voice[u]
 }
 
-func eventually(t testing.TB, d time.Duration, what string, f func() bool) {
-	t.Helper()
-	dl := time.Now().Add(d)
-	for time.Now().Before(dl) {
-		if f() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("timeout waiting for %s", what)
-}
-
 type stater interface{ State() client.State }
 
+// admitWindow is how long a client may wait between being allowed in and
+// knowing it: the server tells waiting clients where they stand every
+// StatusInterval (1 s by default), and an admitted client learns it from that
+// message.
+const admitWindow = 1100 * time.Millisecond
+
+// waitState checks that c is in state want once the bubble has settled. Only
+// Connected may take virtual time: a client that was waiting hears of its
+// admission with the next status message.
 func waitState(t testing.TB, c stater, want client.State) {
 	t.Helper()
-	eventually(t, 10*time.Second, "state "+want.String(), func() bool { return c.State() == want })
+	if want == client.StateConnected {
+		advanceUntil(t, admitWindow, 10*time.Millisecond, "state "+want.String(), func() bool { return c.State() == want })
+		return
+	}
+	until(t, "state "+want.String(), func() bool { return c.State() == want })
 }
 
+// waitEnded runs virtual time forward until the session has ended (a client that
+// finds no server gives up after its handshake timeout) and checks the reason.
 func waitEnded(t testing.TB, c *client.Session, want client.Reason) {
 	t.Helper()
-	eventually(t, 10*time.Second, "ended "+want.String(), func() bool {
-		st := c.Status()
-		return st.State == client.StateEnded
-	})
+	advanceUntil(t, 5*time.Minute, 100*time.Millisecond, "ended "+want.String(), func() bool { return c.Status().State == client.StateEnded })
 	if got := c.Status().Reason; got != want {
 		t.Fatalf("ended with %v, want %v", got, want)
 	}
 }
 
+// waitPending checks that exactly n people wait at the host.
 func waitPending(t testing.TB, h *host, n int) []PendingInfo {
 	t.Helper()
-	var p []PendingInfo
-	eventually(t, 10*time.Second, "pending", func() bool { p = h.srv.Pending(); return len(p) == n })
+	settle()
+	p := h.srv.Pending()
+	if len(p) != n {
+		t.Fatalf("%d people wait, want %d", len(p), n)
+	}
 	return p
 }
 

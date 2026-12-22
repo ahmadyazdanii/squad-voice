@@ -1,3 +1,5 @@
+//go:build smoke
+
 package server
 
 import (
@@ -10,6 +12,9 @@ import (
 
 	"squadvoice/internal/proto"
 )
+
+// Real-socket smoke test (go test -tags smoke): it needs the operating system's
+// UDP stack, which is the point of it.
 
 // oversizeFlood sends datagrams of size bytes to target at about rate per
 // second until stop is closed, and returns how many it sent. On Windows a
@@ -56,7 +61,7 @@ func memberTraffic(t *testing.T, size int, dur time.Duration) (pongs, voice int,
 		t.Fatal("handshake")
 	}
 	a.send(proto.AppendPing(nil, proto.Ping{TimestampMs: 1}))
-	eventually(t, 10*time.Second, "admitted", func() bool { return len(h.srv.Users()) == 2 })
+	eventuallyReal(t, "admitted", func() bool { return len(h.srv.Users()) == 2 })
 	a.conn.SetReadDeadline(time.Time{})
 	var got atomic.Int64
 	var wg sync.WaitGroup
@@ -101,11 +106,11 @@ func memberTraffic(t *testing.T, size int, dur time.Duration) (pongs, voice int,
 	return int(got.Load()), h.voiceFrom(a.uid) - base, flooded
 }
 
-// TestOversizedDatagramsDoNotSilenceTheRoom is the permanent test of the
+// TestSmokeOversizedDatagramsDoNotSilenceTheRoom is the permanent test of the
 // WSAEMSGSIZE finding: a stranger who sends datagrams bigger than the read
 // buffer must not stop a member's pings and voice. It compares against a
 // control run without the flood and does not depend on tight timing.
-func TestOversizedDatagramsDoNotSilenceTheRoom(t *testing.T) {
+func TestSmokeOversizedDatagramsDoNotSilenceTheRoom(t *testing.T) {
 	const dur = 2 * time.Second
 	cPongs, cVoice, _ := memberTraffic(t, 0, dur)
 	if cPongs < 10 || cVoice < 40 {

@@ -2,12 +2,9 @@ package server
 
 import (
 	"slices"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"squadvoice/internal/client"
 	"squadvoice/internal/proto"
 )
 
@@ -39,14 +36,6 @@ func (r *pacerRig) tick() {
 		r.sent[it.to] = append(r.sent[it.to], r.now)
 		r.size[it.to] += len(it.p)
 	}
-}
-
-// patient lets the host's own client survive a machine that stands still: with
-// the quick timings of the other tests (450 ms to shake hands, 2 s of retries)
-// it gives up for good when the process is not scheduled for that long, and the
-// test then fails in newHost, before it has tested anything.
-func patient(tm *client.Timings) {
-	tm.HandshakeTimeout, tm.SilenceTimeout, tm.ReconnectGiveUp = 5*time.Second, 10*time.Second, 30*time.Second
 }
 
 func streamAt(kbps int) *stream {
@@ -207,203 +196,272 @@ func TestPacerQueueRingCompacts(t *testing.T) {
 	}
 }
 
+// A sharer's video is limited to a burst of 600 packets and a refill of 1500 a
+// second; ViewerFeedback has its own bucket (50, refilling 50 a second). With
+// explicit times the limiter is exact: no machine can make it let more or fewer
+// through.
+func TestVideoAndFeedbackBucketsAreExact(t *testing.T) {
+	now := time.Unix(1_000_000, 0).UnixNano()
+	take := func(v *voiceLimiter, at int64, rate, burst float64, n int) (ok int) {
+		for i := 0; i < n; i++ {
+			if v.allowAt(at, rate, burst) {
+				ok++
+			}
+		}
+		return
+	}
+	var v voiceLimiter
+	if n := take(&v, now, videoRate, videoBurst, 1500); n != 600 {
+		t.Fatalf("a burst of 1500 video packets let %d through, want the burst of 600", n)
+	}
+	// 100 ms later the bucket holds 150 tokens.
+	if n := take(&v, now+int64(100*time.Millisecond), videoRate, videoBurst, 1500); n != 150 {
+		t.Fatalf("after 100 ms %d packets were let through, want 150", n)
+	}
+	// A long pause refills it to the burst and no further.
+	if n := take(&v, now+int64(time.Hour), videoRate, videoBurst, 1500); n != 600 {
+		t.Fatalf("after a long pause %d packets were let through, want 600", n)
+	}
+	var f voiceLimiter
+	if n := take(&f, now, feedbackRL, feedbackB, 300); n != 50 {
+		t.Fatalf("a burst of 300 feedback messages let %d through, want 50", n)
+	}
+	var a voiceLimiter
+	if n := take(&a, now, audioRate, audioBurst, 300); n != 50 {
+		t.Fatalf("a burst of 300 share sound packets let %d through, want 50", n)
+	}
+}
+
+// A keyframe is asked of the sharer at most once per keyframeInterval, however
+// often viewers ask; the asking is remembered until it can be sent.
+func TestKeyframeRequestsOfTheSharerAreSpacedOut(t *testing.T) {
+	st := &stream{epoch: 1}
+	now := time.Unix(1_000_000, 0).UnixNano()
+	var o fbOut
+	flags := func(at int64) (byte, bool) {
+		if !st.feedbackDue(at, 20, &o, 0) {
+			return 0, false
+		}
+		f, err := proto.ParseSharerFeedback(o.buf[:o.n], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.Flags, true
+	}
+	st.kfWanted = true
+	if f, ok := flags(now); !ok || f&proto.FeedbackKeyframe == 0 {
+		t.Fatalf("first request not sent: %v %v", f, ok)
+	}
+	st.kfWanted = true
+	if f, ok := flags(now + int64(500*time.Millisecond)); ok && f&proto.FeedbackKeyframe != 0 {
+		t.Fatal("a second keyframe request within the interval")
+	}
+	if !st.kfWanted {
+		t.Fatal("the wish was forgotten")
+	}
+	if f, ok := flags(now + int64(keyframeInterval)); !ok || f&proto.FeedbackKeyframe == 0 {
+		t.Fatalf("the remembered request was not sent after the interval: %v %v", f, ok)
+	}
+}
+
+// pacedRoom is a host with a sharer a and a watcher w (both raw clients).
+func pacedRoom(t *testing.T) (*host, *sclient, *sclient) {
+	h := newHost(t, hostOpts{})
+	a, w := h.shareMember(t), h.shareMember(t)
+	a.startShare(t, h, 1)
+	w.watch(t, h, a)
+	return h, a, w
+}
+
+func keyframeRequests(a *sclient) (n int) {
+	for _, f := range a.feedbacks() {
+		if f.Flags&proto.FeedbackKeyframe != 0 {
+			n++
+		}
+	}
+	return n
+}
+
 // TestVideoBurstIsSpreadAndVoiceIsNotDelayed sends a burst of video through
 // the real server while a talker's voice reaches the same viewer: the video
 // must wait in the relay's queue, the voice must not wait behind it.
 //
-// The relay's output is held back (as in TestQueueOverflowRequestsKeyframe), so
-// that "the video is still queued while the voice arrives" is a fact and not a
-// race between the burst and the clock. The test used to measure how long the
-// burst took to drain (about 220 ms) and how late the voice came, and failed
-// whenever the machine stood still for a while: the pacer pays back what it owes
-// after a stall, and a talker that does not run does not talk. How fast the
-// queue drains is covered with a simulated clock by the TestPacer tests above.
+// The relay's output is held back, so that "the video is still queued while the
+// voice arrives" is a fact. Virtual time makes the voice's delay exact: it comes
+// out of the relay in the very instant it went in. How fast the queue drains is
+// covered with a simulated clock by the TestPacer tests above.
 func TestVideoBurstIsSpreadAndVoiceIsNotDelayed(t *testing.T) {
-	// The silence timeout is long because this test is about video: a stall of the
-	// whole process longer than the 1.5 s of the other tests would drop the viewer
-	// from the room in the middle of the burst.
-	h := newHost(t, hostOpts{tm: func(tm *Timings) { tm.SilenceTimeout = 30 * time.Second }, cliTm: patient})
-	a, w, v := h.shareMember(t), h.shareMember(t), h.shareMember(t)
-	a.startShare(t, h, 1)
-	w.watch(t, h, a)
-	w.clear()
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		a, w, v := h.shareMember(t), h.shareMember(t), h.shareMember(t)
+		a.startShare(t, h, 1)
+		w.watch(t, h, a)
+		w.clear()
 
-	// 200 kB fits the queue (256 KiB), and the socket buffers (256 KiB to send), so a
-	// slow machine cannot lose part of it: the raw clients here do not ask for
-	// repairs as the app does.
-	const packets = 200
-	h.srv.vp.limitBps.Store(1)
-	for seq := uint16(1); seq <= packets; seq++ {
-		a.sendVideo(1, seq, 1000, 0)
-	}
-	eventually(t, 10*time.Second, "the burst in the queue", func() bool { return h.srv.vp.queued.Load() >= packets-10 })
+		const packets = 200
+		h.srv.vp.limitBps.Store(1)
+		for seq := uint16(1); seq <= packets; seq++ {
+			a.sendVideo(1, seq, 1000, 0)
+		}
+		settle()
+		// The pacer lets the first few packets of a burst out before its token
+		// bucket runs dry; with the output held back that is all that may leave.
+		const leak = 5
+		if q := h.srv.vp.queued.Load(); q < packets-leak {
+			t.Fatalf("%d video packets queued, want about all %d", q, packets)
+		}
 
-	// Now v talks, with the video still waiting.
-	const frames = 6
-	for i := 1; i <= frames; i++ {
-		v.send(appendVoiceC2S(uint16(i), 0, make([]byte, 60)))
-		time.Sleep(20 * time.Millisecond)
-	}
-	eventually(t, 10*time.Second, "voice past the queued video", func() bool { return w.count(proto.MsgVoiceS2C) >= frames-1 })
-	if q := h.srv.vp.queued.Load(); q < packets-10 {
-		t.Fatalf("only %d video packets were still queued when the voice arrived", q)
-	}
-	if n := len(w.videoSeqs(false)); n > 10 {
-		t.Fatalf("%d video packets came through while the output was held back", n)
-	}
+		// Now v talks, with the video still waiting.
+		const frames = 6
+		sentAt := make([]time.Time, frames+1)
+		for i := 1; i <= frames; i++ {
+			sentAt[i] = time.Now()
+			v.send(appendVoiceC2S(uint16(i), 0, make([]byte, 60)))
+			advance(20 * time.Millisecond)
+		}
+		var heard []got
+		w.mu.Lock()
+		for _, g := range w.in {
+			if g.p[0] == proto.MsgVoiceS2C {
+				heard = append(heard, g)
+			}
+		}
+		w.mu.Unlock()
+		if len(heard) != frames {
+			t.Fatalf("the watcher heard %d of %d voice frames", len(heard), frames)
+		}
+		for i, g := range heard {
+			if !g.at.Equal(sentAt[i+1]) {
+				t.Fatalf("voice frame %d came out %v after it went in, want no delay behind the video", i+1, g.at.Sub(sentAt[i+1]))
+			}
+		}
+		if q := h.srv.vp.queued.Load(); q < packets-leak {
+			t.Fatalf("only %d video packets were still queued when the voice arrived", q)
+		}
+		if n := len(w.videoSeqs(false)); n > leak {
+			t.Fatalf("%d video packets came through while the output was held back", n)
+		}
 
-	// Let the video out: all of it arrives.
-	h.srv.vp.limitBps.Store(0)
-	eventually(t, 10*time.Second, "all video", func() bool { return len(w.videoSeqs(false)) == packets })
+		// Let the video out: all of it arrives, in order, spread over time.
+		h.srv.vp.limitBps.Store(0)
+		released := time.Now()
+		advanceUntil(t, 5*time.Second, 2*time.Millisecond, "all video", func() bool { return len(w.videoSeqs(false)) == packets })
+		span := time.Since(released)
+		// The queue drains at the stream's rate (the sharer's own peak, at least the
+		// 75 kB/s floor, plus headroom), so 200 kB are spread over some 200 ms and
+		// not delivered at once.
+		if span < 150*time.Millisecond {
+			t.Fatalf("200 kB of video left the relay in %v: it was not paced", span)
+		}
+		if !slices.IsSorted(w.videoSeqs(false)) {
+			t.Fatal("video arrived out of order")
+		}
+	})
 }
 
+// A sharer may send 600 video packets in a burst (and 1500 a second after
+// that). Time does not pass between the packets here, so the number the relay
+// keeps is exactly the burst. Bucket arithmetic is in TestVideoAndFeedbackBucketsAreExact.
 func TestVideoRateLimits(t *testing.T) {
-	t.Parallel()
-	var aUID atomic.Uint32
-	var mu sync.Mutex
-	var seen int // video packets of the sharer the relay has looked at
-	var firstAt, lastAt time.Time
-	h := newHost(t, hostOpts{tm: func(tm *Timings) { tm.SilenceTimeout = 30 * time.Second }, cliTm: patient, tap: func(toServer bool, uid uint8, p []byte) {
-		if toServer && uid == uint8(aUID.Load()) && len(p) > 0 && p[0] == proto.MsgVideoC2S {
-			mu.Lock()
-			if seen == 0 {
-				firstAt = time.Now()
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		a, b, w := h.shareMember(t), h.shareMember(t), h.shareMember(t)
+		a.startShare(t, h, 1)
+		w.watch(t, h, a)
+
+		const packets = 1500 // more than the burst plus a second's refill, so a bigger burst shows
+		dgs := make([][]byte, packets)
+		for i := range dgs {
+			seq := uint16(i + 1)
+			p := appendVideoC2S(proto.VideoHeader{Stream: 1, Seq: seq, Frame: seq, Frag: 0, Frags: 1, TS: uint32(seq)}, make([]byte, 20))
+			dg, err := a.ps.AppendData(nil, p)
+			if err != nil {
+				t.Fatal(err)
 			}
-			seen++
-			lastAt = time.Now()
-			mu.Unlock()
+			dgs[i] = dg
 		}
-	}})
-	a, b, w := h.shareMember(t), h.shareMember(t), h.shareMember(t)
-	aUID.Store(uint32(a.uid))
-	a.startShare(t, h, 1)
-	w.watch(t, h, a)
+		for _, dg := range dgs {
+			a.conn.WriteToUDPAddrPort(dg, a.srv)
+		}
+		settle()
+		sc := h.sessOf(t, a.uid)
+		cached := func() (n int) {
+			h.srv.sh.mu.Lock()
+			defer h.srv.sh.mu.Unlock()
+			for _, s := range sc.sh.ring {
+				if s.p != nil {
+					n++
+				}
+			}
+			return n
+		}
+		if n := cached(); n != int(videoBurst) {
+			t.Fatalf("%d of %d packets accepted, want exactly the burst of %d", n, packets, int(videoBurst))
+		}
 
-	// A sharer is limited to a burst of 600 video packets, and the bucket refills
-	// at 1500 a second. How many of 1500 packets it lets through therefore depends on
-	// how long the relay took to look at them, which on a busy machine is longer than
-	// the few milliseconds of an idle one: 217 more than the burst got through on a
-	// CI runner. So the expected count is computed from the time the relay itself
-	// saw between the first and the last packet (its Tap runs right where it reads
-	// the clock), and the packets are sealed beforehand to keep that time short.
-	// The documented limits, written out so that a change of the constants in the
-	// code under test is not followed by the test.
-	const burst, rate = 600.0, 1500.0
-	const packets = 1500 // more than the burst plus a second's refill, so a bigger burst shows
-	dgs := make([][]byte, packets)
-	for i := range dgs {
-		seq := uint16(i + 1)
-		p := appendVideoC2S(proto.VideoHeader{Stream: 1, Seq: seq, Frame: seq, Frag: 0, Frags: 1, TS: uint32(seq)}, make([]byte, 20))
-		dg, err := a.ps.AppendData(nil, p)
-		if err != nil {
-			t.Fatal(err)
+		// Video from a user that does not share goes nowhere.
+		for seq := uint16(1); seq <= 20; seq++ {
+			b.sendVideo(1, seq, 100, 0)
 		}
-		dgs[i] = dg
-	}
-	for _, dg := range dgs {
-		a.conn.WriteToUDPAddrPort(dg, a.srv)
-	}
-	settle()
-	sc := h.sessOf(t, a.uid)
-	h.srv.sh.mu.Lock()
-	cached := 0
-	for _, s := range sc.sh.ring {
-		if s.p != nil {
-			cached++
+		settle()
+		if h.streams() > 1 || h.sessOf(t, b.uid).sh != nil {
+			t.Fatal("non-sharer got a stream")
 		}
-	}
-	h.srv.sh.mu.Unlock()
-	mu.Lock()
-	n, span := seen, lastAt.Sub(firstAt)
-	mu.Unlock()
-	// The ring remembers 1024 packets, so that is the most that can be counted.
-	countable := min(n, ringSize)
-	want := min(float64(countable), burst+rate*span.Seconds())
-	// The relay reads its clock a moment before the Tap runs, and either thread may
-	// wait for a processor in between, so the span is only known to within some tens
-	// of milliseconds: that is the slack above. Below, the whole burst must have been
-	// let through, whatever the machine did.
-	slack := 0.06 * rate
-	if float64(cached) > want+slack {
-		t.Fatalf("%d of %d packets accepted, want at most about %.0f (burst %d plus %.0f a second for the %v the relay took)",
-			cached, n, want, int(burst), rate, span)
-	}
-	if float64(cached) < min(float64(countable), burst)-5 {
-		t.Fatalf("%d of %d packets accepted, fewer than the burst of %d", cached, n, int(burst))
-	}
-
-	// Video from a user that does not share goes nowhere.
-	for seq := uint16(1); seq <= 20; seq++ {
-		b.sendVideo(1, seq, 100, 0)
-	}
-	settle()
-	if h.streams() > 1 || h.sessOf(t, b.uid).sh != nil {
-		t.Fatal("non-sharer got a stream")
-	}
-	if want > float64(countable)-2*slack {
-		t.Skipf("the relay took %v for the burst, long enough to refill the bucket for all of it; this run cannot tell a limiter from none", span)
-	}
+	})
 }
 
 func TestViewerFeedbackHasItsOwnBucket(t *testing.T) {
-	t.Parallel()
-	h := newHost(t, hostOpts{})
-	a, b := h.shareMember(t), h.shareMember(t)
-	a.startShare(t, h, 1)
-	b.watch(t, h, a)
-	for i := 0; i < 300; i++ {
-		b.viewerFeedback(a, 1, 0)
-	}
-	// The control bucket is untouched: ping, watch and share state still work at once.
-	b.clear()
-	b.send(proto.AppendPing(nil, proto.Ping{TimestampMs: 4242}))
-	eventually(t, 10*time.Second, "pong after a feedback flood", func() bool { return b.count(proto.MsgPong) > 0 })
-	sc := h.sessOf(t, b.uid)
-	if !sc.cl.allowAt(time.Now().UnixNano(), ctlRate, ctlBurst) {
-		t.Fatal("control bucket empty")
-	}
-	sc.cl.mu.Lock()
-	tokens := sc.cl.tokens
-	sc.cl.mu.Unlock()
-	if tokens < ctlBurst-5 {
-		t.Fatalf("control bucket down to %.1f tokens", tokens)
-	}
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		a, b := h.shareMember(t), h.shareMember(t)
+		a.startShare(t, h, 1)
+		b.watch(t, h, a)
+		for i := 0; i < 300; i++ {
+			b.viewerFeedback(a, 1, 0)
+		}
+		settle()
+		// The control bucket is untouched: ping, watch and share state still work at once.
+		b.clear()
+		b.send(proto.AppendPing(nil, proto.Ping{TimestampMs: 4242}))
+		settle()
+		if b.count(proto.MsgPong) == 0 {
+			t.Fatal("no pong after a feedback flood")
+		}
+		sc := h.sessOf(t, b.uid)
+		sc.cl.mu.Lock()
+		tokens := sc.cl.tokens
+		sc.cl.mu.Unlock()
+		if tokens < ctlBurst-5 {
+			t.Fatalf("control bucket down to %.1f tokens", tokens)
+		}
+		// and the flood itself was cut to the feedback bucket
+		sc.fbl.mu.Lock()
+		left := sc.fbl.tokens
+		sc.fbl.mu.Unlock()
+		if left >= 1 {
+			t.Fatalf("feedback bucket not empty after 300 messages: %.1f tokens", left)
+		}
+	})
 }
 
 func TestQueueOverflowRequestsKeyframe(t *testing.T) {
-	t.Parallel()
-	// Not about silence: a stall of the whole test process longer than the usual
-	// 1.5 s must not drop the viewer from the room and with it its queue.
-	h := newHost(t, hostOpts{tm: func(tm *Timings) { tm.SilenceTimeout = 30 * time.Second }, cliTm: patient})
-	a, w := h.shareMember(t), h.shareMember(t)
-	a.startShare(t, h, 1)
-	w.watch(t, h, a)
-	keyframes := func() (n int) {
-		for _, f := range a.feedbacks() {
-			if f.Flags&proto.FeedbackKeyframe != 0 {
-				n++
-			}
+	bubble(t, func(t *testing.T) {
+		h, a, w := pacedRoom(t)
+		advanceUntil(t, 100*time.Millisecond, 2*time.Millisecond, "keyframe for the new viewer", func() bool { return keyframeRequests(a) == 1 })
+		advance(keyframeInterval) // let the request limiter reopen
+		// Hold the relay's output back while the burst comes in: a queue overflows
+		// only when packets arrive faster than the pacer releases them.
+		h.srv.vp.limitBps.Store(1)
+		for seq := uint16(1); seq <= 560; seq++ { // 280 kB: more than a queue holds (256 KiB)
+			a.sendVideo(1, seq, 500, 0)
 		}
-		return n
-	}
-	eventually(t, 10*time.Second, "keyframe for the new viewer", func() bool { return keyframes() == 1 })
-	time.Sleep(1100 * time.Millisecond) // let the request limiter reopen
-	// Hold the relay's output back while the burst comes in. A queue overflows only
-	// when packets arrive faster than the pacer releases them (up to 7.5 Mbit/s,
-	// about 1.8 packets a millisecond here), so whether 560 packets overflow it
-	// depended on the sending loop finishing within some 30 ms: on a busy machine it
-	// is slower, the pacer keeps up, nothing overflows and no keyframe is asked for.
-	// With the output held back, the overflow no longer depends on the speed of the test.
-	h.srv.vp.limitBps.Store(1)
-	for seq := uint16(1); seq <= 560; seq++ { // 280 kB: more than a queue holds (256 KiB)
-		a.sendVideo(1, seq, 500, 0)
-	}
-	eventually(t, 10*time.Second, "keyframe after the overflow", func() bool { return keyframes() == 2 })
-	h.srv.vp.limitBps.Store(0)
-	eventually(t, 10*time.Second, "queue drained", func() bool { return h.srv.vp.queued.Load() == 0 })
-	if n := len(w.videoSeqs(false)); n >= 560 || n < 100 {
-		t.Fatalf("%d packets delivered; the oldest should have been dropped", n)
-	}
+		advanceUntil(t, 100*time.Millisecond, 2*time.Millisecond, "keyframe after the overflow", func() bool { return keyframeRequests(a) == 2 })
+		h.srv.vp.limitBps.Store(0)
+		advanceUntil(t, 10*time.Second, 10*time.Millisecond, "queue drained", func() bool { return h.srv.vp.queued.Load() == 0 })
+		if n := len(w.videoSeqs(false)); n >= 560 || n < 100 {
+			t.Fatalf("%d packets delivered; the oldest should have been dropped", n)
+		}
+	})
 }
 
 // TestPacedKeyframeAfterIdleIsNotQueuedOrDropped is the regression test for the
@@ -411,69 +469,52 @@ func TestQueueOverflowRequestsKeyframe(t *testing.T) {
 // large keyframe that the sharer itself paces at 1.5 Mbit/s must still pass
 // through the relay with no extra delay, no drops and no keyframe request.
 func TestPacedKeyframeAfterIdleIsNotQueuedOrDropped(t *testing.T) {
-	h := newHost(t, hostOpts{})
-	a, w := h.shareMember(t), h.shareMember(t)
-	a.startShare(t, h, 1)
-	w.watch(t, h, a)
-	keyframes := func() (n int) {
-		for _, f := range a.feedbacks() {
-			if f.Flags&proto.FeedbackKeyframe != 0 {
-				n++
+	bubble(t, func(t *testing.T) {
+		_, a, w := pacedRoom(t)
+		advanceUntil(t, 100*time.Millisecond, 2*time.Millisecond, "keyframe for the new viewer", func() bool { return keyframeRequests(a) == 1 })
+
+		// A static screen: a tiny refresh per second pulls the input rate to ~0.
+		seq := uint16(0)
+		for i := 0; i < 3; i++ {
+			seq++
+			a.sendVideo(1, seq, 100, 0)
+			advance(700 * time.Millisecond)
+		}
+		before := keyframeRequests(a)
+		w.clear()
+
+		// One 150 kB keyframe, 150 fragments of 1000 bytes paced at 1.5 Mbit/s.
+		const frags, size = 150, 1000
+		gap := time.Duration(size) * 8 * time.Second / 1_500_000 // size*8 bits at 1.5 Mbit/s
+		sentAt := map[uint16]time.Time{}
+		first := seq + 1
+		for i := 0; i < frags; i++ {
+			seq++
+			sentAt[seq] = time.Now()
+			a.sendVideo(1, seq, size, proto.VideoKeyframe)
+			advance(gap)
+		}
+		advance(keyframeInterval + 300*time.Millisecond) // a keyframe request would be sent within a second
+		if got := len(w.videoSeqs(false)); got != frags {
+			t.Fatalf("%d of %d fragments delivered; the pacer dropped some", got, frags)
+		}
+		if n := keyframeRequests(a) - before; n != 0 {
+			t.Fatalf("%d keyframe requests caused by one normal keyframe", n)
+		}
+		var worst time.Duration
+		w.mu.Lock()
+		for _, g := range w.in {
+			if g.p[0] != proto.MsgVideoS2C {
+				continue
+			}
+			if _, hd, _, err := parseVideoS2C(g.p); err == nil && hd.Seq >= first {
+				worst = max(worst, g.at.Sub(sentAt[hd.Seq]))
 			}
 		}
-		return n
-	}
-	eventually(t, 10*time.Second, "keyframe for the new viewer", func() bool { return keyframes() == 1 })
-
-	// A static screen: a tiny refresh per second pulls the input rate to ~0.
-	seq := uint16(0)
-	for i := 0; i < 3; i++ {
-		seq++
-		a.sendVideo(1, seq, 100, 0)
-		time.Sleep(700 * time.Millisecond)
-	}
-	before := keyframes()
-	w.clear()
-
-	// One 150 kB keyframe, 150 fragments of 1000 bytes paced at 1.5 Mbit/s.
-	const frags, size = 150, 1000
-	gap := time.Duration(size) * 8 * time.Second / 1_500_000 // size*8 bits at 1.5 Mbit/s
-	start := time.Now()
-	sentAt := map[uint16]time.Time{}
-	first := seq + 1
-	for i := 0; i < frags; i++ {
-		if d := time.Until(start.Add(time.Duration(i) * gap)); d > 0 {
-			time.Sleep(d)
+		w.mu.Unlock()
+		t.Logf("worst relay delay of a paced 150 kB keyframe: %v", worst)
+		if worst > 5*videoTick { // 10 ms of virtual time; the old test allowed 120 ms of a busy machine
+			t.Fatalf("paced keyframe delayed by up to %v in the relay", worst)
 		}
-		seq++
-		sentAt[seq] = time.Now()
-		a.sendVideo(1, seq, size, proto.VideoKeyframe)
-	}
-	last := seq
-	eventually(t, 10*time.Second, "keyframe delivered", func() bool {
-		s := w.videoSeqs(false)
-		return len(s) > 0 && slices.Contains(s, last)
 	})
-	time.Sleep(1300 * time.Millisecond) // a keyframe request would be sent within a second
-	if got := len(w.videoSeqs(false)); got != frags {
-		t.Fatalf("%d of %d fragments delivered; the pacer dropped some", got, frags)
-	}
-	if n := keyframes() - before; n != 0 {
-		t.Fatalf("%d keyframe requests caused by one normal keyframe", n)
-	}
-	var worst time.Duration
-	w.mu.Lock()
-	for _, g := range w.in {
-		if g.p[0] != proto.MsgVideoS2C {
-			continue
-		}
-		if _, hd, _, err := parseVideoS2C(g.p); err == nil && hd.Seq >= first {
-			worst = max(worst, g.at.Sub(sentAt[hd.Seq]))
-		}
-	}
-	w.mu.Unlock()
-	t.Logf("worst relay delay of a paced 150 kB keyframe: %v", worst)
-	if worst > 120*time.Millisecond {
-		t.Fatalf("paced keyframe delayed by up to %v in the relay", worst)
-	}
 }

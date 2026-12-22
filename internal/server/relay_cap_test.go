@@ -5,52 +5,50 @@ import (
 	"time"
 )
 
+// The egress cap of a relay is a token bucket; with explicit times it is exact.
 func TestEgressCap(t *testing.T) {
-	t.Parallel()
+	t0 := time.Unix(1_000_000, 0)
 	c := newEgressCap(100_000) // 100 kB/s, burst 50 kB
 	// a burst is allowed up to the bucket, voice then runs dry
 	sent := 0
-	for c.allow(1000, egressVoice) {
+	for c.allowAt(t0, 1000, egressVoice) {
 		sent += 1000
 		if sent > 200_000 {
 			t.Fatal("no limit")
 		}
 	}
-	if sent < 40_000 || sent > 60_000 {
-		t.Fatalf("burst of %d bytes", sent)
+	if sent != 50_000 {
+		t.Fatalf("burst of %d bytes, want 50000", sent)
 	}
 	// control traffic always passes (and is counted)
 	for i := 0; i < 10; i++ {
-		if !c.allow(100, egressControl) {
+		if !c.allowAt(t0, 100, egressControl) {
 			t.Fatal("control refused")
 		}
 	}
 	// video and music need the reserve: refused while voice is just about served
-	time.Sleep(100 * time.Millisecond) // +10 kB, below the 12.5 kB reserve
-	if c.allow(1000, egressBulk) {
+	t1 := t0.Add(100 * time.Millisecond) // +10 kB, below the 12.5 kB reserve
+	if c.allowAt(t1, 1000, egressBulk) {
 		t.Fatal("bulk sent from below the reserve")
 	}
-	if !c.allow(1000, egressVoice) {
+	if !c.allowAt(t1, 1000, egressVoice) {
 		t.Fatal("voice refused although tokens came back")
 	}
-	time.Sleep(600 * time.Millisecond)
-	if !c.allow(1000, egressBulk) {
+	t2 := t1.Add(600 * time.Millisecond)
+	if !c.allowAt(t2, 1000, egressBulk) {
 		t.Fatal("bulk refused with a full bucket")
 	}
-	// the rate is about right over a second
+	// the rate is exactly the cap over a second: 50 kB of burst plus 100 kB
 	c = newEgressCap(100_000)
-	for c.allow(1000, egressVoice) {
+	for c.allowAt(t0, 1000, egressVoice) {
 	}
-	start := time.Now()
 	got := 0
-	for time.Since(start) < time.Second {
-		if c.allow(1000, egressVoice) {
+	for ms := 2; ms <= 1000; ms += 2 {
+		for c.allowAt(t0.Add(time.Duration(ms)*time.Millisecond), 1000, egressVoice) {
 			got += 1000
-		} else {
-			time.Sleep(2 * time.Millisecond)
 		}
 	}
-	if got < 70_000 || got > 130_000 {
+	if got < 99_000 || got > 100_000 {
 		t.Fatalf("%d bytes in a second at a cap of 100000", got)
 	}
 }
