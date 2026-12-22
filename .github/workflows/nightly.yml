@@ -31,6 +31,10 @@ jobs:
         os: [windows-latest, ubuntu-latest]
         # Add a package here when its tests have moved to virtual time.
         pkg: [client, server, relay]
+        count: [50]
+        include:
+          # Windows only (audio and video), and about a minute per run.
+          - {os: windows-latest, pkg: engine, count: 20}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,7 +47,7 @@ jobs:
           go-version-file: go.mod
 
       - name: Run the tests 50 times in a random order
-        run: go test -count=50 -shuffle=on -timeout=40m ./internal/${{ matrix.pkg }}
+        run: go test -count=${{ matrix.count }} -shuffle=on -timeout=40m ./internal/${{ matrix.pkg }}
 
   race:
     name: Race detector (Linux)
