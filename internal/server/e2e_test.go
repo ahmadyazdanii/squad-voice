@@ -101,7 +101,9 @@ func TestAdmissionAndVoice(t *testing.T) {
 		if err := h.srv.SetServerMuted(uid, true); err != nil {
 			t.Fatal(err)
 		}
-		until(t, "server muted flag", func() bool {
+		// The roster of the SetState above may have gone out at this very instant;
+		// the next one then waits for minRosterGap (100 ms).
+		settled(t, "server muted flag", func() bool {
 			for _, e := range h.cli.Roster() {
 				if e.ID == uid && e.Flags&proto.FlagServerMuted != 0 {
 					return true
