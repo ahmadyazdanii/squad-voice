@@ -178,7 +178,7 @@ func (e *Engine) ClaimRelay(addr, code, label string) (RelayView, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	conn, err := relayctl.Claim(ctx, relayctl.DialConfig{Relay: a, Key: ident.X25519, HandshakeTimeout: 4 * time.Second, Stamper: e.stamper}, code, ident.Sign, room.Room())
+	conn, err := relayctl.Claim(ctx, relayctl.DialConfig{Relay: a, Key: ident.X25519, Network: e.opt.ClientNetwork, HandshakeTimeout: 4 * time.Second, Stamper: e.stamper}, code, ident.Sign, room.Room())
 	switch {
 	case errors.Is(err, relayctl.ErrUpdateRequired):
 		return RelayView{}, ErrRelayVersion
