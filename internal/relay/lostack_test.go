@@ -2,6 +2,7 @@ package relay_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,9 +25,12 @@ func TestClaimSurvivesALostAnswer(t *testing.T) {
 		relayIP, ownerIP := r.Run.Addr.Addr(), r.DeviceHost(o.Device).IP()
 		const blackout = 1500 * time.Millisecond
 
+		var mu sync.Mutex // datagrams are sent, and so observed, by several goroutines
 		var first time.Time
 		var toOwner, droppedToOwner, claimsFromOwner int
 		nw.Observe(func(d memnet.Datagram) {
+			mu.Lock()
+			defer mu.Unlock()
 			switch {
 			case d.From.Addr() == relayIP && d.To.Addr() == ownerIP:
 				toOwner++
@@ -54,6 +58,8 @@ func TestClaimSurvivesALostAnswer(t *testing.T) {
 		if took < blackout || took > blackout+300*time.Millisecond {
 			t.Fatalf("the claim took %v of virtual time, want the blackout (%v) and at most one ask period more", took, blackout)
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		// the relay answered every ask, also the ones whose answer was lost
 		if droppedToOwner < 4 {
 			t.Fatalf("only %d answers were lost (of %d sent): the relay did not answer the repeated asks", droppedToOwner, toOwner)
