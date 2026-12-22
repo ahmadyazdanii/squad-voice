@@ -369,8 +369,10 @@ func newEgressCap(bps int64) *egressCap {
 	return &egressCap{rate: r, burst: burst, tokens: burst}
 }
 
-func (c *egressCap) allow(n int, class int) bool {
-	now := time.Now()
+func (c *egressCap) allow(n int, class int) bool { return c.allowAt(time.Now(), n, class) }
+
+// allowAt is allow at the time now.
+func (c *egressCap) allowAt(now time.Time, n int, class int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.last.IsZero() {

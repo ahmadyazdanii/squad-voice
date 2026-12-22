@@ -55,6 +55,13 @@ smoke)
 	# ([/][/] because Git Bash rewrites a leading // in an argument.)
 	pkgs=$(git grep -lE '^[/][/]go:build smoke' -- '*_test.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')
 	[ -n "$pkgs" ] || { echo "no smoke tests found" >&2; exit 1; }
+	# A test in a smoke file with another name would never run.
+	files=$(git grep -lE '^[/][/]go:build smoke' -- '*_test.go')
+	# shellcheck disable=SC2086
+	if grep -nE '^func Test' $files | grep -v 'func TestSmoke' >&2; then
+		echo "tests in files with the build tag smoke must be named TestSmoke*" >&2
+		exit 1
+	fi
 	echo "== smoke tests in: $pkgs" >&2
 	# shellcheck disable=SC2086
 	printf '%s\n' -count=1 -p=1 -tags=smoke -run '^TestSmoke' $pkgs

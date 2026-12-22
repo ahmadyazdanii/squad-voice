@@ -90,7 +90,7 @@ Target state. The CI work is a separate change.
 Each phase is its own pull request with green CI.
 
 0. **Foundation.** The network seam, `memnet`, and the first bubble tests for server, relay and engine. (This change.)
-1. **Server.** Move the server integration tests to bubbles. Extract unit tests for the pacer, link loss and limiter assertions.
+1. **Server.** Move the server integration tests to bubbles. Extract unit tests for the pacer, link loss and limiter assertions. (Done.)
 2. **Client.** Same treatment.
 3. **Relay and relayctl.** Same treatment. (Relay: done.)
 4. **Engine.** Same treatment.

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"net"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -10,6 +9,20 @@ import (
 	"squadvoice/internal/proto"
 	"squadvoice/internal/udpsock"
 )
+
+// These tests count allocations of the whole process, so they run the real
+// server on real sockets (memnet itself allocates for every datagram). They are
+// not about time: the only wait is for a socket to deliver, and it has a long
+// limit.
+func eventuallyReal(t testing.TB, what string, f func() bool) {
+	t.Helper()
+	for dl := time.Now().Add(30 * time.Second); time.Now().Before(dl); time.Sleep(5 * time.Millisecond) {
+		if f() {
+			return
+		}
+	}
+	t.Fatalf("timeout waiting for %s", what)
+}
 
 // forwardRig has a sender and two receivers admitted; datagrams from the
 // sender are pre-sealed so the measured path is exactly the server's.
@@ -33,11 +46,11 @@ func newForwardRig(t testing.TB, count int) *forwardRig {
 		}
 		c.send(proto.AppendPing(nil, proto.Ping{}))
 	}
-	eventually(t, 10*time.Second, "admitted", func() bool { return len(h.srv.Users()) == 3 })
+	eventuallyReal(t, "admitted", func() bool { return len(h.srv.Users()) == 3 })
 	rig := &forwardRig{
 		h:    h,
 		rd:   &reader{s: h.srv, conn: h.srv.conns[0], out: make([]byte, 0, proto.MaxDatagram), dg: make([]byte, 0, proto.MaxDatagram)},
-		from: a.conn.LocalAddr().(*net.UDPAddr).AddrPort(),
+		from: a.conn.addr,
 		buf:  make([]byte, 1500),
 	}
 	// Drain what the raw receiver gets, so its socket buffer never matters, and
@@ -109,7 +122,7 @@ func TestForwardingPathAllocatesNothing(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("forwarding allocates %.1f per packet", allocs)
 	}
-	eventually(t, 10*time.Second, "forwarded voice reaches the receiver", func() bool { return rig.got.Load()-before > runs/2 })
+	eventuallyReal(t, "forwarded voice reaches the receiver", func() bool { return rig.got.Load()-before > runs/2 })
 	if delivered < runs {
 		t.Fatal("not all packets were processed")
 	}

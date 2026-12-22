@@ -93,40 +93,52 @@ func (m *memIGD) count() int {
 	return len(m.maps)
 }
 
+// pmRig is a router for the port mapping tests. In a bubble test the router has
+// no default gateway for PCP and NAT-PMP (nat opens real sockets for those, which
+// a bubble cannot host), so only UPnP, through the fake IGD, maps. The smoke
+// variant of the same tests (portmap_smoke_test.go) puts a silent UDP "gateway" on
+// loopback, so PCP and NAT-PMP are really tried and fail over.
 type pmRig struct {
 	igd      *memIGD
 	searches atomic.Int32
 	gwCalls  atomic.Int32
-	udp      *net.UDPConn // a silent "gateway" that counts what arrives
+	udp      *net.UDPConn // real runs only: a silent "gateway" that counts what arrives
 	udpPkts  atomic.Int32
 	cfg      nat.MapConfig
 }
 
 func newPMRig(t *testing.T) *pmRig {
 	r := &pmRig{igd: &memIGD{maps: map[uint16]memEntry{}}}
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
+	gateway := func() (nat.Gateway, error) {
+		r.gwCalls.Add(1)
+		return nat.Gateway{}, nat.ErrNoDefaultGateway
 	}
-	r.udp = c
-	t.Cleanup(func() { c.Close() })
-	go func() {
-		b := make([]byte, 2000)
-		for {
-			if _, _, err := c.ReadFromUDPAddrPort(b); err != nil {
-				return
-			}
-			r.udpPkts.Add(1)
+	if labOf(t) == nil {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	ap := c.LocalAddr().(*net.UDPAddr).AddrPort()
-	client := nat.IGDClient{IGD: r.igd, Local: netip.MustParseAddr("127.0.0.1"), Key: "fake"}
-	r.cfg = nat.MapConfig{
-		StorePath: filepath.Join(t.TempDir(), "portmap.json"),
-		Gateway: func() (nat.Gateway, error) {
+		r.udp = c
+		t.Cleanup(func() { c.Close() })
+		go func() {
+			b := make([]byte, 2000)
+			for {
+				if _, _, err := c.ReadFromUDPAddrPort(b); err != nil {
+					return
+				}
+				r.udpPkts.Add(1)
+			}
+		}()
+		ap := c.LocalAddr().(*net.UDPAddr).AddrPort()
+		gateway = func() (nat.Gateway, error) {
 			r.gwCalls.Add(1)
 			return nat.Gateway{Addr: ap.Addr(), Port: ap.Port(), Local: netip.MustParseAddr("127.0.0.1")}, nil
-		},
+		}
+	}
+	client := nat.IGDClient{IGD: r.igd, Local: netip.MustParseAddr("127.0.0.1"), Key: "fake"}
+	r.cfg = nat.MapConfig{
+		StorePath:  filepath.Join(t.TempDir(), "portmap.json"),
+		Gateway:    gateway,
 		UPnPSearch: func(context.Context) []nat.IGDClient { r.searches.Add(1); return []nat.IGDClient{client} },
 		LocalAddrs: func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("127.0.0.1")} },
 		Timing: nat.Timing{
@@ -144,7 +156,7 @@ func newPMRig(t *testing.T) *pmRig {
 func (r *pmRig) start(t *testing.T, perm PortMapPerm) *Server {
 	t.Helper()
 	mem, _ := members.Open("")
-	srv, err := Start(Config{
+	srv, err := startServer(t, Config{
 		Identity: kp(t), HostSign: bytes32(1), Members: mem, Listen4: "127.0.0.1:0", DisableIPv6: true, Timings: srvTimings(),
 		NAT: NATConfig{DisableSTUN: true, PortMapping: perm, Map: r.cfg, RetryAfterLost: 100 * time.Millisecond},
 	})
@@ -157,22 +169,20 @@ func (r *pmRig) start(t *testing.T, perm PortMapPerm) *Server {
 
 func waitStatus(t *testing.T, srv *Server, what string, f func(NetworkStatus) bool) NetworkStatus {
 	t.Helper()
-	end := time.Now().Add(10 * time.Second)
-	for time.Now().Before(end) {
-		if st := srv.Status(); f(st) {
-			return st
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s; status %+v", what, srv.Status())
-	return NetworkStatus{}
+	var st NetworkStatus
+	advanceUntil(t, 10*time.Second, 10*time.Millisecond, what, func() bool { st = srv.Status(); return f(st) })
+	return st
 }
 
 func TestPortMappingPermissionNotGivenSendsNothing(t *testing.T) {
+	bubble(t, portMappingPermissionNotGivenSendsNothing)
+}
+
+func portMappingPermissionNotGivenSendsNothing(t *testing.T) {
 	for _, perm := range []PortMapPerm{PermNotAsked, PermOff} {
 		r := newPMRig(t)
 		srv := r.start(t, perm)
-		time.Sleep(300 * time.Millisecond)
+		advance(300 * time.Millisecond)
 		want := PortMapNotAsked
 		if perm == PermOff {
 			want = PortMapOff
@@ -192,6 +202,10 @@ func TestPortMappingPermissionNotGivenSendsNothing(t *testing.T) {
 }
 
 func TestPortMappingSwitchOnAndOffWhileRunning(t *testing.T) {
+	bubble(t, portMappingSwitchOnAndOffWhileRunning)
+}
+
+func portMappingSwitchOnAndOffWhileRunning(t *testing.T) {
 	r := newPMRig(t)
 	srv := r.start(t, PermNotAsked)
 	port := srv.Addr().Port()
@@ -241,7 +255,9 @@ func TestPortMappingSwitchOnAndOffWhileRunning(t *testing.T) {
 	waitStatus(t, srv, "mapped again", func(n NetworkStatus) bool { return n.PortMap == PortMapMapped })
 }
 
-func TestPortMappingStopRemovesIt(t *testing.T) {
+func TestPortMappingStopRemovesIt(t *testing.T) { bubble(t, portMappingStopRemovesIt) }
+
+func portMappingStopRemovesIt(t *testing.T) {
 	r := newPMRig(t)
 	srv := r.start(t, PermOn)
 	st := waitStatus(t, srv, "mapped", func(n NetworkStatus) bool { return n.PortMap == PortMapMapped })
@@ -254,7 +270,9 @@ func TestPortMappingStopRemovesIt(t *testing.T) {
 	}
 }
 
-func TestPortMappingLostThenRepaired(t *testing.T) {
+func TestPortMappingLostThenRepaired(t *testing.T) { bubble(t, portMappingLostThenRepaired) }
+
+func portMappingLostThenRepaired(t *testing.T) {
 	r := newPMRig(t)
 	srv := r.start(t, PermOn)
 	waitStatus(t, srv, "mapped", func(n NetworkStatus) bool { return n.PortMap == PortMapMapped })
@@ -286,6 +304,10 @@ func TestPortMappingLostThenRepaired(t *testing.T) {
 }
 
 func TestPortMappingFailureHasAReasonWithoutAddresses(t *testing.T) {
+	bubble(t, portMappingFailureHasAReasonWithoutAddresses)
+}
+
+func portMappingFailureHasAReasonWithoutAddresses(t *testing.T) {
 	r := newPMRig(t)
 	r.cfg.UPnPSearch = func(context.Context) []nat.IGDClient { return nil }
 	r.cfg.Timing.UDPTries = 1
@@ -302,6 +324,10 @@ func TestPortMappingFailureHasAReasonWithoutAddresses(t *testing.T) {
 }
 
 func TestPortMappingOffWithLeftoverRemovesIt(t *testing.T) {
+	bubble(t, portMappingOffWithLeftoverRemovesIt)
+}
+
+func portMappingOffWithLeftoverRemovesIt(t *testing.T) {
 	r := newPMRig(t)
 	srv := r.start(t, PermOn)
 	st := waitStatus(t, srv, "mapped", func(n NetworkStatus) bool { return n.PortMap == PortMapMapped })
@@ -318,7 +344,7 @@ func TestPortMappingOffWithLeftoverRemovesIt(t *testing.T) {
 	// A new server starts with the permission off: nothing is sent.
 	before := r.igd.calls.Load()
 	srv2 := r.start(t, PermOff)
-	time.Sleep(200 * time.Millisecond)
+	advance(200 * time.Millisecond)
 	if r.igd.calls.Load() != before || !r.igd.has(port) {
 		t.Fatal("started with permission off and still talked to the router")
 	}
@@ -332,18 +358,16 @@ func TestPortMappingOffWithLeftoverRemovesIt(t *testing.T) {
 
 func waitFor(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	for i := 0; i < 500; i++ {
-		if f() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("timed out waiting for", what)
+	advanceUntil(t, 10*time.Second, 10*time.Millisecond, what, f)
 }
 
 // Taking the permission back wins over whatever the search reports at the same
 // moment: the status must not go back to searching or mapped.
 func TestPortMappingOffIsNotOverwrittenByALateReport(t *testing.T) {
+	bubble(t, portMappingOffIsNotOverwrittenByALateReport)
+}
+
+func portMappingOffIsNotOverwrittenByALateReport(t *testing.T) {
 	r := newPMRig(t)
 	r.cfg.Gateway = func() (nat.Gateway, error) { return nat.Gateway{}, nat.ErrNoDefaultGateway }
 	srv := r.start(t, PermOff)

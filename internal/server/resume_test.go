@@ -36,7 +36,7 @@ func restartHost(t *testing.T, h *host) *host {
 		t.Fatal(err)
 	}
 	h2.mem = mem
-	h2.srv, err = Start(Config{Identity: h.ident, HostSign: h.sign.Public().(ed25519.PublicKey), Room: h.roomID, HostClientKey: h2.hostKey.Public, Members: mem,
+	h2.srv, err = startServer(t, Config{Identity: h.ident, HostSign: h.sign.Public().(ed25519.PublicKey), Room: h.roomID, HostClientKey: h2.hostKey.Public, Members: mem,
 		Listen4: addr.String(), DisableIPv6: true, Timings: srvTimings(), Resume: &back})
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +45,7 @@ func restartHost(t *testing.T, h *host) *host {
 	h2.srv.netMu.Lock()
 	h2.srv.netSt.Candidates = []netip.AddrPort{addr}
 	h2.srv.netMu.Unlock()
-	h2.cli = client.New(client.Config{Key: h2.hostKey, E2EKey: &h.ident, Sign: h.sign, Name: "Host", Timings: cliTimings(),
+	h2.cli = newClient(t, client.Config{Network: netOf(t), Key: h2.hostKey, E2EKey: &h.ident, Sign: h.sign, Name: "Host", Timings: cliTimings(),
 		Host: &client.HostConfig{Room: h.roomID, Epochs: h.epochs, KeyOf: h2.srv.UserKey}})
 	if err := h2.cli.ConnectDirect(h.ident.Public, addr); err != nil {
 		t.Fatal(err)
@@ -56,105 +56,116 @@ func restartHost(t *testing.T, h *host) *host {
 }
 
 func TestHostRestartKeepsGuestsAdmitted(t *testing.T) {
-	h := newHost(t, hostOpts{})
-	once := newPeer(t, "Once")  // allowed for this run only
-	member := newPeer(t, "Mem") // remembered
-	h.join(t, once, false)
-	h.join(t, member, true)
-	h.srv.SetLocked(true)
-	// A third invite, still unused, with 3 uses.
-	code := h.invite(t, invite.Options{Uses: 3})
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		once := newPeer(t, "Once")  // allowed for this run only
+		member := newPeer(t, "Mem") // remembered
+		h.join(t, once, false)
+		h.join(t, member, true)
+		h.srv.SetLocked(true)
+		// A third invite, still unused, with 3 uses.
+		code := h.invite(t, invite.Options{Uses: 3})
 
-	h2 := restartHost(t, h)
+		h2 := restartHost(t, h)
 
-	// Both guests come back without anyone approving them.
-	waitState(t, once, client.StateConnected)
-	waitState(t, member, client.StateConnected)
-	if n := len(h2.srv.Pending()); n != 0 {
-		t.Fatalf("%d waiting after restart", n)
-	}
-	if !h2.srv.Locked() {
-		t.Fatal("lock lost")
-	}
-	// The unused invite still exists with its uses and works for a new guest
-	// (the room is locked, so the lock must keep it out: unlock first).
-	if len(h2.srv.Invites()) != 1 || h2.srv.Invites()[0].UsesLeft != 3 {
-		t.Fatalf("invites %+v", h2.srv.Invites())
-	}
-	if c, ok := h2.srv.InviteCode(h2.srv.Invites()[0].ID); !ok || c != code {
-		t.Fatal("invite code changed")
-	}
-	h2.srv.SetLocked(false)
-	late := newPeer(t, "Late")
-	if err := late.ConnectInvite(code); err != nil {
-		t.Fatal(err)
-	}
-	waitPending(t, h2, 1)
+		// Both guests come back without anyone approving them.
+		soon(t, 30*time.Second, "both guests back", func() bool {
+			return once.State() == client.StateConnected && member.State() == client.StateConnected
+		})
+		if n := len(h2.srv.Pending()); n != 0 {
+			t.Fatalf("%d waiting after restart", n)
+		}
+		if !h2.srv.Locked() {
+			t.Fatal("lock lost")
+		}
+		// The unused invite still exists with its uses and works for a new guest
+		// (the room is locked, so the lock must keep it out: unlock first).
+		if len(h2.srv.Invites()) != 1 || h2.srv.Invites()[0].UsesLeft != 3 {
+			t.Fatalf("invites %+v", h2.srv.Invites())
+		}
+		if c, ok := h2.srv.InviteCode(h2.srv.Invites()[0].ID); !ok || c != code {
+			t.Fatal("invite code changed")
+		}
+		h2.srv.SetLocked(false)
+		late := newPeer(t, "Late")
+		if err := late.ConnectInvite(code); err != nil {
+			t.Fatal(err)
+		}
+		waitPending(t, h2, 1)
+	})
 }
 
 func TestHostRestartKeepsMutesBansPolicies(t *testing.T) {
-	h := newHost(t, hostOpts{})
-	a := newPeer(t, "A")
-	b := newPeer(t, "B")
-	h.join(t, a, false)
-	h.join(t, b, false)
-	aID, bID := a.Status().UserID, b.Status().UserID
-	if err := h.srv.SetServerMuted(aID, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.srv.Kick(bID); err != nil {
-		t.Fatal(err)
-	}
-	h.srv.SetSharePolicy(SharePolicyHostOnly)
-	h.srv.SetMusicPolicy(MusicPolicyNobody)
-	h.srv.SetShareUploadLimit(900)
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		a := newPeer(t, "A")
+		b := newPeer(t, "B")
+		h.join(t, a, false)
+		h.join(t, b, false)
+		aID, bID := a.Status().UserID, b.Status().UserID
+		if err := h.srv.SetServerMuted(aID, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.srv.Kick(bID); err != nil {
+			t.Fatal(err)
+		}
+		h.srv.SetSharePolicy(SharePolicyHostOnly)
+		h.srv.SetMusicPolicy(MusicPolicyNobody)
+		h.srv.SetShareUploadLimit(900)
 
-	h2 := restartHost(t, h)
-	waitState(t, a, client.StateConnected)
-	var muted bool
-	eventually(t, 5*time.Second, "A muted again", func() bool {
+		h2 := restartHost(t, h)
+		var muted bool
+		soon(t, 30*time.Second, "A back and muted again", func() bool {
+			for _, u := range h2.srv.Users() {
+				if u.ID == aID {
+					muted = u.ServerMuted
+				}
+			}
+			return muted
+		})
+		if h2.srv.SharePolicy() != SharePolicyHostOnly || h2.srv.MusicPolicy() != MusicPolicyNobody || h2.srv.ShareUploadLimit() != 900 {
+			t.Fatal("policies lost")
+		}
+		// The banned guest stays out: its session never comes back.
+		advance(600 * time.Millisecond)
 		for _, u := range h2.srv.Users() {
-			if u.ID == aID {
-				muted = u.ServerMuted
+			if u.ID == bID {
+				t.Fatal("banned user is back")
 			}
 		}
-		return muted
 	})
-	if h2.srv.SharePolicy() != SharePolicyHostOnly || h2.srv.MusicPolicy() != MusicPolicyNobody || h2.srv.ShareUploadLimit() != 900 {
-		t.Fatal("policies lost")
-	}
-	// The banned guest stays out: its session never comes back.
-	time.Sleep(600 * time.Millisecond)
-	for _, u := range h2.srv.Users() {
-		if u.ID == bID {
-			t.Fatal("banned user is back")
-		}
-	}
 }
 
 func TestHandoffTellsClientsToWait(t *testing.T) {
-	h := newHost(t, hostOpts{})
-	g := newPeer(t, "G")
-	h.join(t, g, true)
-	h.cli.Close()
-	h.srv.Handoff()
-	eventually(t, 5*time.Second, "restart notice", func() bool {
-		t.Log(g.Status().State.String(), g.Status().HostRestarting, g.Status().Reason.String())
-		return g.Status().HostRestarting
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		g := newPeer(t, "G")
+		h.join(t, g, true)
+		h.cli.Close()
+		h.srv.Handoff()
+		// The client notices the silence after its silence timeout and then waits.
+		soon(t, 10*time.Second, "restart notice", func() bool { return g.Status().HostRestarting })
+		// Not ended by a Bye, and still waiting after the normal give-up time (2 min)...
+		advance(2*time.Minute + 10*time.Second)
+		if st := g.Status(); st.State == client.StateEnded {
+			t.Fatalf("gave up despite the notice: %v", st.Reason)
+		}
+		// ... but only for as long as the notice allows (180 s at most).
+		advanceUntil(t, proto.MaxHostRestartSeconds*time.Second, time.Second, "the wait for the host to end", func() bool { return g.Status().State == client.StateEnded })
+		if r := g.Status().Reason; r != client.ReasonUnreachable {
+			t.Fatalf("ended with %v, want unreachable", r)
+		}
 	})
-	// Not ended by a Bye, and still waiting after the normal give-up time (2 s in tests).
-	time.Sleep(2800 * time.Millisecond)
-	if st := g.Status(); st.State == client.StateEnded {
-		t.Fatalf("gave up despite the notice: %v", st.Reason)
-	}
 }
 
 func TestNormalStopStillEndsClients(t *testing.T) {
-	h := newHost(t, hostOpts{})
-	g := newPeer(t, "G")
-	h.join(t, g, true)
-	h.srv.Stop()
-	waitEnded(t, g.Session, client.ReasonHostClosed)
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		g := newPeer(t, "G")
+		h.join(t, g, true)
+		h.srv.Stop()
+		waitEnded(t, g.Session, client.ReasonHostClosed)
+	})
 }
 
 func TestRestoreIsBoundedAndSafe(t *testing.T) {
@@ -183,7 +194,7 @@ func TestRestoreIsBoundedAndSafe(t *testing.T) {
 func newHostResume(t *testing.T, st *ResumeState) *host {
 	t.Helper()
 	ident := kp(t)
-	srv, err := Start(Config{Identity: ident, Listen4: "127.0.0.1:0", DisableIPv6: true, Timings: srvTimings(), Resume: st})
+	srv, err := startServer(t, Config{Identity: ident, Listen4: "127.0.0.1:0", DisableIPv6: true, Timings: srvTimings(), Resume: st})
 	if err != nil {
 		t.Fatal(err)
 	}

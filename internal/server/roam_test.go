@@ -1,7 +1,6 @@
 package server
 
 import (
-	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -18,7 +17,7 @@ import (
 // behaves like a real client: it echoes the newest roaming token in a Ping at
 // once. Without, it is someone who never asked for anything and says nothing.
 type thirdParty struct {
-	conn   *net.UDPConn
+	conn   *rawConn
 	ps     *proto.Session
 	mu     sync.Mutex
 	types  map[byte]int
@@ -76,7 +75,7 @@ func shareRoom(t *testing.T, h *host) (sharer, viewer *sclient) {
 	for seq := uint16(1); seq <= 3; seq++ {
 		sharer.sendVideo(4, seq, 400, proto.VideoKeyframe)
 	}
-	eventually(t, 10*time.Second, "video at the viewer", func() bool { return len(viewer.videoSeqs(false)) >= 3 })
+	settled(t, "video at the viewer", func() bool { return len(viewer.videoSeqs(false)) >= 3 })
 	return sharer, viewer
 }
 
@@ -103,146 +102,149 @@ func pump(sharer *sclient, stop <-chan struct{}) (done func()) {
 // follow to an address that has not shown that it receives, and the address it
 // left gets nothing either; voice and control traffic still do.
 func TestRoamingCannotSendAShareToAThirdParty(t *testing.T) {
-	t.Parallel()
-	h := newHost(t, hostOpts{})
-	sharer, viewer := shareRoom(t, h)
-	viewer.halt() // its own socket falls silent: from now on only the "attacker" speaks
-	time.Sleep(60 * time.Millisecond)
-	third := newThirdParty(t, h, viewer, false)
-	viewer.clear()
-	stop := make(chan struct{})
-	wait := pump(sharer, stop)
-	// the attacker keeps the session alive with pings from the third party's address
-	for i := 0; i < 12; i++ {
-		third.ping([proto.TokenLen]byte{}) // it cannot know the token: the Pong goes to the third party
-		time.Sleep(100 * time.Millisecond)
-	}
-	close(stop)
-	wait()
-	if got := third.count(proto.MsgVideoS2C); got != 0 {
-		t.Fatalf("%d video datagrams reached an address that never answered", got)
-	}
-	if n := viewer.count(proto.MsgVideoS2C); n != 0 {
-		t.Fatalf("the address the session left got %d video datagrams", n)
-	}
-	if third.count(proto.MsgPong) == 0 {
-		t.Fatal("control traffic does not reach the new address")
-	}
-	// A guess is not an answer: nothing but the current token proves the address.
-	for _, g := range [][proto.TokenLen]byte{{}, {1, 2, 3, 4, 5, 6, 7, 8}} {
-		third.ping(g)
-	}
-	time.Sleep(200 * time.Millisecond)
-	if h.sessOf(t, viewer.uid).proven.Load() {
-		t.Fatal("a wrong token proved the address")
-	}
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		sharer, viewer := shareRoom(t, h)
+		viewer.halt() // its own socket falls silent: from now on only the "attacker" speaks
+		advance(60 * time.Millisecond)
+		third := newThirdParty(t, h, viewer, false)
+		viewer.clear()
+		stop := make(chan struct{})
+		wait := pump(sharer, stop)
+		// the attacker keeps the session alive with pings from the third party's address
+		for i := 0; i < 12; i++ {
+			third.ping([proto.TokenLen]byte{}) // it cannot know the token: the Pong goes to the third party
+			advance(100 * time.Millisecond)
+		}
+		close(stop)
+		wait()
+		if got := third.count(proto.MsgVideoS2C); got != 0 {
+			t.Fatalf("%d video datagrams reached an address that never answered", got)
+		}
+		if n := viewer.count(proto.MsgVideoS2C); n != 0 {
+			t.Fatalf("the address the session left got %d video datagrams", n)
+		}
+		if third.count(proto.MsgPong) == 0 {
+			t.Fatal("control traffic does not reach the new address")
+		}
+		// A guess is not an answer: nothing but the current token proves the address.
+		for _, g := range [][proto.TokenLen]byte{{}, {1, 2, 3, 4, 5, 6, 7, 8}} {
+			third.ping(g)
+		}
+		advance(200 * time.Millisecond)
+		if h.sessOf(t, viewer.uid).proven.Load() {
+			t.Fatal("a wrong token proved the address")
+		}
+	})
 }
 
 // A real change of address (the client answers the forwarder's notice with a
 // Ping that echoes the token) interrupts the share for about one round trip.
 func TestRoamingWithAnswerResumesTheShare(t *testing.T) {
-	t.Parallel()
-	h := newHost(t, hostOpts{})
-	sharer, viewer := shareRoom(t, h)
-	viewer.halt()
-	time.Sleep(60 * time.Millisecond)
-	third := newThirdParty(t, h, viewer, true)
-	stop := make(chan struct{})
-	wait := pump(sharer, stop)
-	defer func() { close(stop); wait() }()
-	start := time.Now()
-	// the first packet from the new address is a voice frame: it asks for no answer, so
-	// only the forwarder's notice can tell the client about its new token
-	dg, err := viewer.ps.AppendData(nil, appendVoiceC2S(1, 0, make([]byte, 40)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	third.conn.WriteToUDPAddrPort(dg, h.addr())
-	eventually(t, 5*time.Second, "video at the new address", func() bool { return third.count(proto.MsgVideoS2C) > 0 })
-	third.mu.Lock()
-	first := third.firstV.Sub(start)
-	third.mu.Unlock()
-	if first > 400*time.Millisecond {
-		t.Fatalf("the share resumed after %v: it must take about one round trip, not wait for the next ping", first)
-	}
-	if !h.sessOf(t, viewer.uid).proven.Load() {
-		t.Fatal("the answered address is not proven")
-	}
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		sharer, viewer := shareRoom(t, h)
+		viewer.halt()
+		advance(60 * time.Millisecond)
+		third := newThirdParty(t, h, viewer, true)
+		stop := make(chan struct{})
+		wait := pump(sharer, stop)
+		defer func() { close(stop); wait() }()
+		start := time.Now()
+		// the first packet from the new address is a voice frame: it asks for no answer, so
+		// only the forwarder's notice can tell the client about its new token
+		dg, err := viewer.ps.AppendData(nil, appendVoiceC2S(1, 0, make([]byte, 40)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		third.conn.WriteToUDPAddrPort(dg, h.addr())
+		settled(t, "video at the new address", func() bool { return third.count(proto.MsgVideoS2C) > 0 })
+		third.mu.Lock()
+		first := third.firstV.Sub(start)
+		third.mu.Unlock()
+		if first > 400*time.Millisecond {
+			t.Fatalf("the share resumed after %v: it must take about one round trip, not wait for the next ping", first)
+		}
+		if !h.sessOf(t, viewer.uid).proven.Load() {
+			t.Fatal("the answered address is not proven")
+		}
+	})
 }
 
 // A real client that changes its address answers the notice at once: with a
 // ping interval of 3 s the address is proven well within one.
 func TestClientAnswersANewTokenAtOnce(t *testing.T) {
-	t.Parallel()
-	h := newHost(t, hostOpts{})
-	px := newProxy(t, h.addr())
-	tm := cliTimings()
-	tm.PingInterval, tm.SilenceTimeout = 3*time.Second, 10*time.Second
-	a := client.New(client.Config{Key: kp(t), Name: "Al", Timings: tm, Bind4: "127.0.0.1:0"})
-	t.Cleanup(a.Close)
-	a.ConnectInvite(retarget(t, h.invite(t, invite.Options{}), px.addr()))
-	pend := waitPending(t, h, 1)
-	h.srv.Allow(pend[0].ID, false)
-	waitState(t, a, client.StateConnected)
-	sc := h.sessOf(t, a.Status().UserID)
-	eventually(t, 5*time.Second, "the first address is proven", func() bool { return sc.proven.Load() })
-	before := sc.token()
-	px.roam() // the server now sees another source port
-	start := time.Now()
-	for i := 0; sc.token() == before && time.Since(start) < 2*time.Second; i++ {
-		_ = a.SendVoice(uint16(i), 0, []byte{1}) // a packet with a higher counter moves the server's target
-		time.Sleep(10 * time.Millisecond)
-	}
-	if sc.token() == before {
-		t.Fatal("the session did not move")
-	}
-	eventually(t, 2*time.Second, "the new address is proven", func() bool { return sc.proven.Load() })
-	if d := time.Since(start); d > 1500*time.Millisecond {
-		t.Fatalf("proven after %v with a 3 s ping interval: the client must answer at once", d)
-	}
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		px := newRoamer(t, h.addr())
+		tm := client.Timings{PingInterval: 3 * time.Second, SilenceTimeout: 10 * time.Second}
+		a := newClient(t, client.Config{Key: kp(t), Name: "Al", Timings: tm, Bind4: "0.0.0.0:0", Network: device(t)})
+		t.Cleanup(a.Close)
+		a.ConnectInvite(retarget(t, h.invite(t, invite.Options{}), px.addr()))
+		pend := waitPending(t, h, 1)
+		h.srv.Allow(pend[0].ID, false)
+		waitState(t, a, client.StateConnected)
+		sc := h.sessOf(t, a.Status().UserID)
+		until(t, "the first address is proven", func() bool { return sc.proven.Load() })
+		before := sc.token()
+		px.roam() // the server now sees another source address
+		start := time.Now()
+		for i := 0; sc.token() == before && time.Since(start) < 2*time.Second; i++ {
+			_ = a.SendVoice(uint16(i), 0, []byte{1}) // a packet with a higher counter moves the server's target
+			advance(10 * time.Millisecond)
+		}
+		if sc.token() == before {
+			t.Fatal("the session did not move")
+		}
+		until(t, "the new address is proven", func() bool { return sc.proven.Load() })
+		if d := time.Since(start); d > 1500*time.Millisecond {
+			t.Fatalf("proven after %v with a 3 s ping interval: the client must answer at once", d)
+		}
+	})
 }
 
 func TestRoamStateRules(t *testing.T) {
-	t.Parallel()
-	h := newHost(t, hostOpts{})
-	a := h.shareMember(t)
-	sc := h.sessOf(t, a.uid)
-	ep := sc.loc.Load()
-	if !sc.proven.Load() {
-		t.Fatal("the address a session was confirmed on counts as proven")
-	}
-	zero := [proto.TokenLen]byte{}
-	if sc.token() == zero {
-		t.Fatal("a zero token would be matched by a client that has seen none")
-	}
-	other := *ep
-	other.addr = netipWithPort(ep.addr, ep.addr.Port()+1)
-	sc.roamed(&other)
-	if sc.proven.Load() {
-		t.Fatal("a new address starts unproven")
-	}
-	tok := sc.token()
-	sc.echoed(other.addr, zero)
-	sc.echoed(other.addr, [proto.TokenLen]byte{9, 9})
-	sc.echoed(ep.addr, tok) // the right token, from the address that was left
-	if sc.proven.Load() {
-		t.Fatal("proof from a wrong token or the wrong address was accepted")
-	}
-	sc.echoed(other.addr, tok)
-	if !sc.proven.Load() {
-		t.Fatal("the right token from the new address was refused")
-	}
-	// moving again makes a new token: the old one proves nothing
-	third := other
-	third.addr = netipWithPort(ep.addr, ep.addr.Port()+2)
-	sc.roamed(&third)
-	if sc.token() == tok {
-		t.Fatal("the token was not renewed")
-	}
-	sc.echoed(third.addr, tok)
-	if sc.proven.Load() {
-		t.Fatal("an old token proved a new address")
-	}
+	bubble(t, func(t *testing.T) {
+		h := newHost(t, hostOpts{})
+		a := h.shareMember(t)
+		sc := h.sessOf(t, a.uid)
+		ep := sc.loc.Load()
+		if !sc.proven.Load() {
+			t.Fatal("the address a session was confirmed on counts as proven")
+		}
+		zero := [proto.TokenLen]byte{}
+		if sc.token() == zero {
+			t.Fatal("a zero token would be matched by a client that has seen none")
+		}
+		other := *ep
+		other.addr = netipWithPort(ep.addr, ep.addr.Port()+1)
+		sc.roamed(&other)
+		if sc.proven.Load() {
+			t.Fatal("a new address starts unproven")
+		}
+		tok := sc.token()
+		sc.echoed(other.addr, zero)
+		sc.echoed(other.addr, [proto.TokenLen]byte{9, 9})
+		sc.echoed(ep.addr, tok) // the right token, from the address that was left
+		if sc.proven.Load() {
+			t.Fatal("proof from a wrong token or the wrong address was accepted")
+		}
+		sc.echoed(other.addr, tok)
+		if !sc.proven.Load() {
+			t.Fatal("the right token from the new address was refused")
+		}
+		// moving again makes a new token: the old one proves nothing
+		third := other
+		third.addr = netipWithPort(ep.addr, ep.addr.Port()+2)
+		sc.roamed(&third)
+		if sc.token() == tok {
+			t.Fatal("the token was not renewed")
+		}
+		sc.echoed(third.addr, tok)
+		if sc.proven.Load() {
+			t.Fatal("an old token proved a new address")
+		}
+	})
 }
 
 func netipWithPort(a netip.AddrPort, p uint16) netip.AddrPort { return netip.AddrPortFrom(a.Addr(), p) }
