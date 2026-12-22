@@ -64,7 +64,7 @@ type PassState struct {
 }
 
 // RelayStore persists a relay's state. Every method writes atomically. The
-// server calls it outside its locks.
+// server calls it without holding Server.mu, one write at a time.
 type RelayStore interface {
 	SaveOwner(OwnerRecord) error
 	// SaveClaim stores the pending claim, or removes it (nil).
@@ -121,10 +121,15 @@ type relayState struct {
 	store   RelayStore
 	started time.Time
 
-	// docMu serializes everything that changes the owner or a signed document
-	// (claim, pushes, reset): they do disk I/O before they commit to memory.
-	docMu   sync.Mutex
-	flushMu sync.Mutex
+	// ctlQ holds the owner messages and claims for relayWorker, flushQ asks it
+	// to write what changed.
+	ctlQ   chan ctlMsg
+	flushQ chan struct{}
+	// writes is held by whoever writes the state or changes the owner: the
+	// worker (for one message or flush) and a reset. They do disk I/O before
+	// they commit to memory, so no reader or forwarder may ever take it. It is a
+	// channel so that a waiting reset is the next to get it.
+	writes chan struct{}
 
 	dirty     atomic.Bool // the owner's view changed: send the state soon
 	invDirty  atomic.Bool
@@ -203,7 +208,8 @@ func newRelayState(s *Server, cfg *RelayConfig) (*relayState, error) {
 	}
 	rel := &relayState{cfg: *cfg, store: cfg.Store, started: time.Now(),
 		regFlags: map[[32]byte]uint16{}, passes: map[[32]byte]*passEntry{}, ended: map[[8]byte]struct{}{},
-		provisional: map[[32]byte]struct{}{}}
+		provisional: map[[32]byte]struct{}{},
+		ctlQ:        make(chan ctlMsg, ctlQueueLen), flushQ: make(chan struct{}, 1), writes: make(chan struct{}, 1)}
 	if rel.cfg.MaxMembers == 0 {
 		rel.cfg.MaxMembers = MaxUsers
 	}
@@ -275,6 +281,9 @@ func newRelayState(s *Server, cfg *RelayConfig) (*relayState, error) {
 	s.setHostKey(o.X25519)
 	return rel, nil
 }
+
+func (r *relayState) lockWrites()   { r.writes <- struct{}{} }
+func (r *relayState) unlockWrites() { <-r.writes }
 
 // applyRegistryLocked takes a verified registry as the current one.
 func (r *relayState) applyRegistryLocked(reg RegistryInfo) {

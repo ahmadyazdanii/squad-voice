@@ -48,28 +48,6 @@ func TestSilentSessionExpiresExactlyAfterTheTimeout(t *testing.T) {
 	})
 }
 
-// A session that is working for the reader (a relay claim saving to disk) is not silent.
-func TestBusySessionDoesNotExpire(t *testing.T) {
-	bubble(t, func(t *testing.T) {
-		h := newHost(t, hostOpts{})
-		a := h.shareMember(t)
-		a.halt()
-		settle()
-		sc := h.sessOf(t, a.uid)
-		last := sc.lastRecv.Load()
-		sc.busy.Store(true)
-		expireAt(h, last, 10*h.srv.tm.SilenceTimeout)
-		if !hasUser(h, a.uid) {
-			t.Fatal("a busy session expired")
-		}
-		sc.busy.Store(false)
-		expireAt(h, last, 10*h.srv.tm.SilenceTimeout)
-		if hasUser(h, a.uid) {
-			t.Fatal("an idle silent session survived")
-		}
-	})
-}
-
 // A handshake nobody confirmed with a first datagram goes after UnconfirmedTTL.
 func TestUnconfirmedSessionExpiresExactlyAfterTheTTL(t *testing.T) {
 	bubble(t, func(t *testing.T) {

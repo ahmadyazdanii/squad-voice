@@ -76,15 +76,95 @@ func (s *Server) sendAck(sc *sess, seq uint16, code byte) {
 	s.sendPayload(sc, relaywire.AppendAck(b[:0], relaywire.Ack{Seq: seq, Code: code}))
 }
 
-// relayOwnerMsg handles one owner message (types 0x20 to 0x29).
+// ctlQueueLen bounds the owner messages and claims that wait for the worker.
+const ctlQueueLen = 64
+
+// ctlMsg is an owner message or a claim that waits for the worker.
+type ctlMsg struct {
+	sc *sess
+	pl []byte // a copy: the reader's buffer is used again at once
+	// target is the key of the person a Kick, ServerMute, StopShare or StopMusic
+	// named when it arrived (zero: nobody had that user ID).
+	target [32]byte
+}
+
+// ctlTarget returns the user ID an owner message names, if it is about a person
+// in the room.
+func ctlTarget(pl []byte) (uid uint8, ok bool) {
+	switch pl[0] {
+	case relaywire.MsgKick, relaywire.MsgStopShare, relaywire.MsgStopMusic:
+		m, err := relaywire.ParseUserCmd(pl[0], pl)
+		return m.UID, err == nil
+	case relaywire.MsgServerMute:
+		m, err := relaywire.ParseServerMute(pl)
+		return m.UID, err == nil
+	}
+	return 0, false
+}
+
+// relayOwnerMsg takes one owner message (types 0x20 to 0x29) off the wire. It
+// makes only the cheap checks: what a message asks for can need the disk, and
+// the goroutine that reads the voice must never wait for that, so the work goes
+// to relayWorker.
 func (r *reader) relayOwnerMsg(sc *sess, pl []byte, now int64) {
 	s := r.s
-	st := sc.state.Load()
 	if pl[0] == relaywire.MsgClaim {
 		if sc.mode != proto.ModeClaim || !sc.claiml.allowAt(now, 5, 5) {
 			return
 		}
-		switch st {
+		if st := sc.state.Load(); st != stClaim && st != stAdmitted {
+			return
+		}
+	} else if !s.ownerSession(sc) || !sc.ctll.allowAt(now, ownerCtlRate, ownerCtlBurst) {
+		// Everything else: only the owner's admitted session, otherwise silence.
+		return
+	}
+	m := ctlMsg{sc: sc, pl: bytes.Clone(pl)}
+	if uid, ok := ctlTarget(pl); ok {
+		m.target, _ = s.UserKey(uid)
+	}
+	select {
+	case s.rel.ctlQ <- m:
+	default: // the disk is far behind: the client repeats what is not answered
+	}
+}
+
+// ownerSession reports whether sc is the owner's session and still in the room.
+func (s *Server) ownerSession(sc *sess) bool {
+	return sc.state.Load() == stAdmitted && s.ownerKeyIs(sc.key)
+}
+
+// relayWorker does what the owner's messages and claims ask, one at a time in
+// the order they arrived, and writes what the maintenance goroutine saw change.
+// Messages that still wait when the server stops are dropped.
+func (s *Server) relayWorker() {
+	rel := s.rel
+	for {
+		select {
+		case <-s.done:
+			return
+		case m := <-rel.ctlQ:
+			rel.lockWrites()
+			if !s.stopped.Load() {
+				s.relayRun(m)
+			}
+			rel.unlockWrites()
+		case <-rel.flushQ:
+			rel.lockWrites()
+			s.relayFlush()
+			rel.unlockWrites()
+		}
+	}
+}
+
+// relayRun acts on one queued message. The caller holds the write lock, which a
+// reset takes too, so the owner cannot be forgotten between the checks here and
+// what follows them. The session is checked again because it can have been
+// removed or replaced while the message waited.
+func (s *Server) relayRun(m ctlMsg) {
+	sc, pl := m.sc, m.pl
+	if pl[0] == relaywire.MsgClaim {
+		switch sc.state.Load() {
 		case stClaim:
 			s.relayClaim(sc, pl)
 		case stAdmitted:
@@ -92,8 +172,7 @@ func (r *reader) relayOwnerMsg(sc *sess, pl []byte, now int64) {
 		}
 		return
 	}
-	// Everything else: only the owner's admitted session, otherwise silence.
-	if st != stAdmitted || !s.ownerKeyIs(sc.key) || !sc.ctll.allowAt(now, ownerCtlRate, ownerCtlBurst) {
+	if !s.ownerSession(sc) {
 		return
 	}
 	seq, ok := relaywire.OwnerSeq(pl)
@@ -105,7 +184,14 @@ func (r *reader) relayOwnerMsg(sc *sess, pl []byte, now int64) {
 		s.sendAck(sc, seq, code)
 		return
 	}
-	code := s.relayDispatch(oc, pl)
+	var code byte
+	if uid, ok := ctlTarget(pl); ok && !s.uidIs(uid, m.target) {
+		// The person left while the message waited, and somebody else may have
+		// the user ID by now: they must not be kicked and banned for it.
+		code = relaywire.AckNotFound
+	} else {
+		code = s.relayDispatch(oc, pl)
+	}
 	if code != 0xFF { // 0xFF: malformed, not remembered
 		oc.remember(seq, code)
 	} else {
@@ -193,6 +279,12 @@ func (s *Server) relayDispatch(oc *ownerCtl, pl []byte) byte {
 	return 0xFF
 }
 
+// uidIs reports whether the person with this user ID is the one with key.
+func (s *Server) uidIs(uid uint8, key [32]byte) bool {
+	k, ok := s.UserKey(uid)
+	return ok && k == key
+}
+
 func (s *Server) uidIsOwner(uid uint8) bool {
 	k, ok := s.UserKey(uid)
 	return ok && s.ownerKeyIs(k)
@@ -222,11 +314,6 @@ func (s *Server) reAckClaim(sc *sess, pl []byte) {
 // the relay stores them as the owner (before it commits to memory), forgets the
 // claim code, and the claim session becomes the owner's session.
 func (s *Server) relayClaim(sc *sess, pl []byte) {
-	// The reader that runs this is busy until it returns (it saves the owner to
-	// disk), so the session's packets wait in the socket and its last receive
-	// time does not move. The silence check must not drop the session meanwhile.
-	sc.busy.Store(true)
-	defer func() { sc.lastRecv.Store(time.Now().UnixNano()); sc.busy.Store(false) }()
 	rel := s.rel
 	c, err := relaywire.ParseClaim(pl)
 	if err != nil {
@@ -236,8 +323,6 @@ func (s *Server) relayClaim(sc *sess, pl []byte) {
 		s.sendAck(sc, c.Seq, relaywire.AckRejected)
 		return
 	}
-	rel.docMu.Lock()
-	defer rel.docMu.Unlock()
 	now := time.Now()
 	s.mu.RLock()
 	valid := rel.owner == nil && rel.claim != nil && now.Before(rel.claim.Expires) &&
@@ -259,10 +344,6 @@ func (s *Server) relayClaim(sc *sess, pl []byte) {
 		s.log.Warn("claim: removing the claim code failed", "err", err)
 	}
 	s.mu.Lock()
-	if rel.owner != nil || sc.state.Load() != stClaim {
-		s.mu.Unlock()
-		return
-	}
 	docs, err := rel.cfg.Crypto.NewDocs(rec, nil, nil)
 	if err != nil {
 		s.mu.Unlock()
@@ -274,15 +355,22 @@ func (s *Server) relayClaim(sc *sess, pl []byte) {
 	rel.regVersion, rel.rulesVersion = 0, 0
 	rel.regFlags = map[[32]byte]uint16{}
 	s.setHostKey(sc.key)
-	old := s.byKey[sc.key]
-	if old != nil && old != sc {
-		s.removeLocked(old)
+	// The owner is on disk, so memory takes it even if the claimer left while it
+	// was written; only a claimer that is still here is let into the room.
+	here := sc.state.Load() == stClaim
+	if here {
+		old := s.byKey[sc.key]
+		if old != nil && old != sc {
+			s.removeLocked(old)
+		}
+		s.byKey[sc.key] = sc
+		s.admitLocked(sc)
 	}
-	s.byKey[sc.key] = sc
-	s.admitLocked(sc)
 	s.mu.Unlock()
-	s.sendStatus(sc, proto.StatusAdmitted)
-	s.sendAck(sc, c.Seq, relaywire.AckOK)
+	if here {
+		s.sendStatus(sc, proto.StatusAdmitted)
+		s.sendAck(sc, c.Seq, relaywire.AckOK)
+	}
 	s.log.Info("relay claimed: owner set")
 	s.notify()
 	s.kickMaintenance()
@@ -452,8 +540,6 @@ func (s *Server) relayPushDoc(oc *ownerCtl, m relaywire.PushDoc) byte {
 
 func (s *Server) relayApplyRegistry(doc []byte) byte {
 	rel := s.rel
-	rel.docMu.Lock()
-	defer rel.docMu.Unlock()
 	s.mu.RLock()
 	docs, cur, curVer := rel.docs, rel.regSigned, rel.regVersion
 	s.mu.RUnlock()
@@ -520,8 +606,6 @@ func (s *Server) relayApplyRegistry(doc []byte) byte {
 
 func (s *Server) relayApplyRules(doc []byte) byte {
 	rel := s.rel
-	rel.docMu.Lock()
-	defer rel.docMu.Unlock()
 	s.mu.RLock()
 	docs, cur, curVer := rel.docs, rel.rulesSigned, rel.rulesVersion
 	s.mu.RUnlock()
