@@ -30,7 +30,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
         # Add a package here when its tests have moved to virtual time.
-        pkg: [server, relay]
+        pkg: [client, server, relay]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,4 +63,4 @@ jobs:
       - name: Test with the race detector
         env:
           CGO_ENABLED: "1"
-        run: go test -race -count=3 -shuffle=on -timeout=40m ./internal/server ./internal/relay
+        run: go test -race -count=3 -shuffle=on -timeout=40m ./internal/client ./internal/server ./internal/relay
