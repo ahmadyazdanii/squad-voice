@@ -6,6 +6,8 @@
 #   split:<pkg>:<i>/<n>  the i-th of n slices of one package's top-level tests
 #                        (sorted by name, every n-th one), for the slow packages
 #   group                the packages in GROUP_PKGS below
+#   smoke                the real-socket smoke tests (files with the build tag
+#                        smoke, tests named TestSmoke*), one package at a time
 #   rest                 every package from `go list ./...` that is not split
 #                        and not in the group, so a new package runs here
 #
@@ -25,7 +27,7 @@ SPLIT_PKGS=(squadvoice/internal/engine squadvoice/internal/server)
 # Packages run together in one shard.
 GROUP_PKGS=(squadvoice/internal/client squadvoice/internal/relay squadvoice/internal/relay/relaytest squadvoice/internal/relayctl)
 
-shard=${1:?usage: test-shard.sh split:<pkg>:<i>/<n> | group | rest}
+shard=${1:?usage: test-shard.sh split:<pkg>:<i>/<n> | group | smoke | rest}
 
 all_pkgs() { go list ./...; }
 
@@ -47,6 +49,15 @@ split:*)
 group)
 	echo "== packages: ${GROUP_PKGS[*]}" >&2
 	printf '%s\n' -count=1 "${GROUP_PKGS[@]}"
+	;;
+smoke)
+	# Found by the build tag, so a package that gets its first smoke test runs here.
+	# ([/][/] because Git Bash rewrites a leading // in an argument.)
+	pkgs=$(git grep -lE '^[/][/]go:build smoke' -- '*_test.go' | xargs -n1 dirname | sort -u | sed 's|^|./|')
+	[ -n "$pkgs" ] || { echo "no smoke tests found" >&2; exit 1; }
+	echo "== smoke tests in: $pkgs" >&2
+	# shellcheck disable=SC2086
+	printf '%s\n' -count=1 -p=1 -tags=smoke -run '^TestSmoke' $pkgs
 	;;
 rest)
 	skip=$(printf '%s\n' "${SPLIT_PKGS[@]}" "${GROUP_PKGS[@]}")

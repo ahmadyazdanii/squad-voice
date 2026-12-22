@@ -83,7 +83,7 @@ Target state. The CI work is a separate change.
 - Tests run in parallel shards. One aggregate check named `test` reports the result.
 - Docs-only changes skip the test shards.
 - A nightly job runs the deterministic tiers many times with `-shuffle=on`.
-- Real-time smoke tests run in a separate job without parallelism.
+- Real-socket smoke tests (build tag `smoke`, named `TestSmoke*`) run in their own shard, one package at a time. The shard finds the packages by the build tag. Done.
 
 ## 13.7 Migration plan
 
@@ -92,7 +92,7 @@ Each phase is its own pull request with green CI.
 0. **Foundation.** The network seam, `memnet`, and the first bubble tests for server, relay and engine. (This change.)
 1. **Server.** Move the server integration tests to bubbles. Extract unit tests for the pacer, link loss and limiter assertions.
 2. **Client.** Same treatment.
-3. **Relay and relayctl.** Same treatment.
+3. **Relay and relayctl.** Same treatment. (Relay: done.)
 4. **Engine.** Same treatment.
 5. **Components.** Fix the places that are not fake today:
    - `internal/share/fakes_test.go` runs on real time. Make it use the bubble.

@@ -93,6 +93,7 @@ jobs:
           - { shard: server 1/2, spec: "split:internal/server:1/2" }
           - { shard: server 2/2, spec: "split:internal/server:2/2" }
           - { shard: client and relay, spec: "group" }
+          - { shard: real sockets, spec: "smoke" }
           - { shard: other packages, spec: "rest" }
     steps:
       - name: Check out
