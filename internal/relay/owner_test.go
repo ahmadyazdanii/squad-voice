@@ -293,19 +293,27 @@ func TestResetOwnerReportsWhatTheRunningRelayDid(t *testing.T) {
 		}
 
 		// a relay that is there (its status is fresh) and says it still has an owner
+		writeStatus := func() {
+			s := relay.StatusJSON{Version: 1, PID: 4321, Updated: time.Now().Unix(), UpdatedMs: time.Now().UnixMilli(), Started: time.Now().Unix(), OwnerSet: true}
+			b, _ := json.Marshal(s)
+			if err := os.WriteFile(filepath.Join(dir, relay.StatusFile), b, 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		// The first status is there before reset-owner looks: it looks at once, and
+		// file I/O is not ordered by virtual time.
+		writeStatus()
 		stop := make(chan struct{})
 		var wg sync.WaitGroup
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
-				s := relay.StatusJSON{Version: 1, PID: 4321, Updated: time.Now().Unix(), UpdatedMs: time.Now().UnixMilli(), Started: time.Now().Unix(), OwnerSet: true}
-				b, _ := json.Marshal(s)
-				os.WriteFile(filepath.Join(dir, relay.StatusFile), b, 0o600)
 				select {
 				case <-stop:
 					return
 				case <-time.After(time.Second):
+					writeStatus()
 				}
 			}
 		}()
