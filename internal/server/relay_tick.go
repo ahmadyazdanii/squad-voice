@@ -31,7 +31,13 @@ func (s *Server) relayTick(now time.Time) {
 		rel.lastCount = n
 		s.log.Info("members", "count", n)
 	}
-	s.relayFlush()
+	// The worker writes: rosters and expiry must not wait for the disk either.
+	if rel.invDirty.Load() || rel.passDirty.Load() {
+		select {
+		case rel.flushQ <- struct{}{}:
+		default:
+		}
+	}
 	if here && (rel.dirty.Swap(false) || now.Sub(rel.lastState) >= 2*time.Second) {
 		rel.lastState = now
 		s.relaySendState(now)
@@ -155,15 +161,11 @@ func (s *Server) userByID(room []*sess, uid uint8) *sess {
 	return nil
 }
 
-// relayFlush writes what changed to disk (outside every lock).
+// relayFlush writes what changed to disk. The caller holds the write lock and
+// not s.mu.
 func (s *Server) relayFlush() {
 	rel := s.rel
-	if !rel.invDirty.Load() && !rel.passDirty.Load() {
-		return
-	}
-	rel.flushMu.Lock()
-	defer rel.flushMu.Unlock()
-	s.relayFlushInvitesLocked()
+	s.relayFlushInvites()
 	if rel.passDirty.Swap(false) {
 		s.mu.RLock()
 		ps := PassState{}
@@ -182,15 +184,9 @@ func (s *Server) relayFlush() {
 	}
 }
 
-// relayFlushInvites writes the invites if they changed and reports success.
+// relayFlushInvites writes the invites if they changed and reports success. The
+// caller holds the write lock.
 func (s *Server) relayFlushInvites() bool {
-	rel := s.rel
-	rel.flushMu.Lock()
-	defer rel.flushMu.Unlock()
-	return s.relayFlushInvitesLocked()
-}
-
-func (s *Server) relayFlushInvitesLocked() bool {
 	rel := s.rel
 	if !rel.invDirty.Swap(false) {
 		return true
@@ -226,8 +222,10 @@ func (s *Server) relayForgetOwner(claim *ClaimRecord, clearStore bool) error {
 	if rel == nil {
 		return errInvalidCfg
 	}
-	rel.docMu.Lock()
-	defer rel.docMu.Unlock()
+	// Waits for the message the worker is on. Every session is dropped before the
+	// lock is let go, so what still waits in the queue is not acted on.
+	rel.lockWrites()
+	defer rel.unlockWrites()
 	if clearStore {
 		if err := rel.store.ClearOwnerState(); err != nil {
 			return err

@@ -77,7 +77,6 @@ type sess struct {
 	state     atomic.Uint32
 	confirmed atomic.Bool
 	lastRecv  atomic.Int64
-	busy      atomic.Bool // the reader is working for this session (a claim saving to disk): not silent
 	muted     atomic.Bool
 	deaf      atomic.Bool
 	srvMuted  atomic.Bool
@@ -337,6 +336,10 @@ func Start(cfg Config) (*Server, error) {
 		s.wg.Add(1)
 		go func() { defer s.wg.Done(); r.loop() }()
 	}
+	if s.rel != nil {
+		s.wg.Add(1)
+		go func() { defer s.wg.Done(); s.relayWorker() }()
+	}
 	s.wg.Add(5)
 	go func() { defer s.wg.Done(); s.qosWorker() }()
 	go func() { defer s.wg.Done(); s.handshakeWorker() }()
@@ -420,7 +423,9 @@ func (s *Server) shutdownWith(bye bool, restartSeconds uint16) {
 		}
 		s.wg.Wait()
 		if s.rel != nil {
+			s.rel.lockWrites()
 			s.relayFlush()
+			s.rel.unlockWrites()
 		}
 	})
 }
