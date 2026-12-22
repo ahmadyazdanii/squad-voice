@@ -46,71 +46,75 @@ func (l *lab) rules(version uint32) []byte {
 // registry: an older registry that a forwarder serves is not taken, and what is
 // saved afterwards is not older than what was saved before.
 func TestJoiningASavedRoomByInviteKeepsWhatWasSaved(t *testing.T) {
-	l := newLab(t)
-	ann, xan := l.device("Ann", 1, nil), l.device("Xan", 3, nil)
-	rs, _ := OpenRoomStore("")
-	relayKey := [32]byte{7}
-	reg5, rules4 := l.registry(5, ann), l.rules(4)
-	pass, _ := l.passID(ann)
-	saved := savedRoom(l, relayKey, reg5, rules4, pass, 6)
-	if err := rs.Upsert(saved); err != nil {
-		t.Fatal(err)
-	}
-	s := New(Config{Key: ann.x, Sign: ann.sign, Name: "Ann", Rooms: rs})
-	if err := s.ConnectInvite(relayInvite(t, saved)); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	m := s.mp.Load()
-	m.mu.Lock()
-	v, rv := m.regVersionLocked(), m.rulesVersionLocked()
-	okOld := m.acceptRegistryLocked(l.registry(1, ann, xan), time.Now())
-	hasPass := m.rl.myPassInfo != nil
-	m.mu.Unlock()
-	if v != 5 || rv != 4 || !hasPass {
-		t.Fatalf("the session started with registry %d, rules %d, pass %v", v, rv, hasPass)
-	}
-	if okOld {
-		t.Fatal("an older registry was taken by a session that joined a saved room by an invite")
-	}
-	if s.cfg.MoveVersion != 6 {
-		t.Fatalf("move version %d", s.cfg.MoveVersion)
-	}
-	s.saveRoom()
-	got, _ := rs.Get(relayKey)
-	if sv, _ := e2e.PeekRegistryVersion(got.Registry); sv != 5 {
-		t.Fatalf("saved registry %d", sv)
-	}
-	if got.MoveVersion != 6 {
-		t.Fatalf("saved move version %d", got.MoveVersion)
-	}
+	Bubble(t, func(t *testing.T) {
+		l := newLab(t)
+		ann, xan := l.device("Ann", 1, nil), l.device("Xan", 3, nil)
+		rs, _ := OpenRoomStore("")
+		relayKey := [32]byte{7}
+		reg5, rules4 := l.registry(5, ann), l.rules(4)
+		pass, _ := l.passID(ann)
+		saved := savedRoom(l, relayKey, reg5, rules4, pass, 6)
+		if err := rs.Upsert(saved); err != nil {
+			t.Fatal(err)
+		}
+		s := New(Config{Key: ann.x, Sign: ann.sign, Name: "Ann", Rooms: rs, Network: Device(t)})
+		if err := s.ConnectInvite(relayInvite(t, saved)); err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		m := s.mp.Load()
+		m.mu.Lock()
+		v, rv := m.regVersionLocked(), m.rulesVersionLocked()
+		okOld := m.acceptRegistryLocked(l.registry(1, ann, xan), time.Now())
+		hasPass := m.rl.myPassInfo != nil
+		m.mu.Unlock()
+		if v != 5 || rv != 4 || !hasPass {
+			t.Fatalf("the session started with registry %d, rules %d, pass %v", v, rv, hasPass)
+		}
+		if okOld {
+			t.Fatal("an older registry was taken by a session that joined a saved room by an invite")
+		}
+		if s.cfg.MoveVersion != 6 {
+			t.Fatalf("move version %d", s.cfg.MoveVersion)
+		}
+		s.saveRoom()
+		got, _ := rs.Get(relayKey)
+		if sv, _ := e2e.PeekRegistryVersion(got.Registry); sv != 5 {
+			t.Fatalf("saved registry %d", sv)
+		}
+		if got.MoveVersion != 6 {
+			t.Fatalf("saved move version %d", got.MoveVersion)
+		}
+	})
 }
 
 // An invite to another room, or one that names another owner, is a new room: it
 // starts with nothing of what is saved under the same relay key.
 func TestJoiningAnotherRoomByInviteStartsClean(t *testing.T) {
-	l := newLab(t)
-	ann := l.device("Ann", 1, nil)
-	rs, _ := OpenRoomStore("")
-	relayKey := [32]byte{7}
-	saved := savedRoom(l, relayKey, l.registry(5, ann), l.rules(4), nil, 6)
-	rs.Upsert(saved)
-	for name, mod := range map[string]func(*Room){
-		"another room":   func(r *Room) { r.RoomID[0] ^= 1 },
-		"another owner":  func(r *Room) { r.HostSign[0] ^= 1 },
-		"another device": func(r *Room) { r.HostDevice[0] ^= 1 },
-	} {
-		other := saved
-		mod(&other)
-		s := New(Config{Key: ann.x, Sign: ann.sign, Name: "Ann", Rooms: rs})
-		if err := s.ConnectInvite(relayInvite(t, other)); err != nil {
-			t.Fatal(name, err)
+	Bubble(t, func(t *testing.T) {
+		l := newLab(t)
+		ann := l.device("Ann", 1, nil)
+		rs, _ := OpenRoomStore("")
+		relayKey := [32]byte{7}
+		saved := savedRoom(l, relayKey, l.registry(5, ann), l.rules(4), nil, 6)
+		rs.Upsert(saved)
+		for name, mod := range map[string]func(*Room){
+			"another room":   func(r *Room) { r.RoomID[0] ^= 1 },
+			"another owner":  func(r *Room) { r.HostSign[0] ^= 1 },
+			"another device": func(r *Room) { r.HostDevice[0] ^= 1 },
+		} {
+			other := saved
+			mod(&other)
+			s := New(Config{Key: ann.x, Sign: ann.sign, Name: "Ann", Rooms: rs, Network: Device(t)})
+			if err := s.ConnectInvite(relayInvite(t, other)); err != nil {
+				t.Fatal(name, err)
+			}
+			if s.cfg.Registry != nil || s.cfg.Rules != nil || s.cfg.MoveVersion != 0 {
+				t.Fatalf("%s: the session took what was saved for another room", name)
+			}
+			s.Close()
 		}
-		if s.cfg.Registry != nil || s.cfg.Rules != nil || s.cfg.MoveVersion != 0 {
-			t.Fatalf("%s: the session took what was saved for another room", name)
-		}
-		s.Close()
-	}
+	})
 }
 
 func TestRoomStoreNeverTakesAnOlderDocumentOrNothing(t *testing.T) {

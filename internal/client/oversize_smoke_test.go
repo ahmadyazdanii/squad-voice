@@ -1,3 +1,5 @@
+//go:build smoke
+
 package client_test
 
 import (
@@ -8,6 +10,10 @@ import (
 	"testing"
 	"time"
 )
+
+// Real-socket smoke test (go test -tags smoke): it needs the operating system's
+// UDP stack, which is the point of it (memnet does not fail a read of a datagram
+// that is too big). Without a bubble the helpers build the room on loopback.
 
 // floodTo sends datagrams of size bytes to target at about rate per second
 // until stop is closed. On Windows a datagram larger than the receive buffer
@@ -78,7 +84,7 @@ func delivered(t *testing.T, size int, dur time.Duration) (got int, flooded int6
 	return g.got(r.host.uid()) - before, flooded, g.s.TestLocalAddr() == to
 }
 
-// TestOversizedDatagramsDoNotSilenceTheClient: a stranger who finds the
+// TestSmokeOversizedDatagramsDoNotSilenceTheClient: a stranger who finds the
 // client's port and sends datagrams bigger than its read buffer must not stop
 // the room's voice from reaching it. Judged against a control run.
 //
@@ -89,7 +95,7 @@ func delivered(t *testing.T, size int, dur time.Duration) (got int, flooded int6
 // fills the socket's kernel buffer, and a loaded machine that reads slowly
 // loses some voice there, which no program can prevent (99/99 on an idle PC,
 // 73-80 of about 82 under heavy CPU load, 77/99 once in CI).
-func TestOversizedDatagramsDoNotSilenceTheClient(t *testing.T) {
+func TestSmokeOversizedDatagramsDoNotSilenceTheClient(t *testing.T) {
 	const dur = 2 * time.Second
 	control, _, _ := delivered(t, 0, dur)
 	if control < 60 {
