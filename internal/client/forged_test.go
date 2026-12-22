@@ -34,54 +34,58 @@ func forgeAs(t *testing.T, key e2e.SenderKey, sign *labNode, seq uint16) []byte 
 // Once with the owner in the room (keys verified with the member list) and once
 // without it (keys verified with the owner's registry).
 func TestMemberCannotSpeakAsAnotherMember(t *testing.T) {
-	l, own, ann, bob, xan, docs := ownedLab(t)
-	*docs = l.registryEntries(1, ownerRoomEntries(ann, bob, xan))
-	l.talkAll("hosted", ann, bob, xan)
-	l.until("the registry", 8*time.Second, func() bool { return ann.m.regVersionLocked() == 1 })
+	Bubble(t, func(t *testing.T) {
+		l, own, ann, bob, xan, docs := ownedLab(t)
+		*docs = l.registryEntries(1, ownerRoomEntries(ann, bob, xan))
+		l.talkAll("hosted", ann, bob, xan)
+		l.until("the registry", 8*time.Second, func() bool { return ann.m.regVersionLocked() == 1 })
 
-	check := func(what string) {
-		t.Helper()
-		key := ann.m.room_.Load().key
-		for i := 0; i < 5; i++ {
-			seq := uint16(500 + i)
-			forged := forgeAs(t, key, xan, seq)
-			if bob.hear(ann.uid, key.Epoch, seq, forged) {
-				t.Fatalf("%s: Bob plays a packet Xan made as Ann (%d)", what, i)
+		check := func(what string) {
+			t.Helper()
+			key := ann.m.room_.Load().key
+			for i := 0; i < 5; i++ {
+				seq := uint16(500 + i)
+				forged := forgeAs(t, key, xan, seq)
+				if bob.hear(ann.uid, key.Epoch, seq, forged) {
+					t.Fatalf("%s: Bob plays a packet Xan made as Ann (%d)", what, i)
+				}
+				l.run(50 * time.Millisecond)
 			}
-			l.run(50 * time.Millisecond)
-		}
-		for i := 0; i < 5; i++ {
-			if !l.canHear(bob, ann) {
-				t.Fatalf("%s: Bob no longer hears Ann's real packets (%d)", what, i)
+			for i := 0; i < 5; i++ {
+				if !l.canHear(bob, ann) {
+					t.Fatalf("%s: Bob no longer hears Ann's real packets (%d)", what, i)
+				}
 			}
 		}
-	}
-	check("owner present")
+		check("owner present")
 
-	l.leave(own)
-	l.setOwner(0)
-	l.run(500 * time.Millisecond)
-	l.talkAll("without the owner", ann, bob)
-	check("owner away")
+		l.leave(own)
+		l.setOwner(0)
+		l.run(500 * time.Millisecond)
+		l.talkAll("without the owner", ann, bob)
+		check("owner away")
+	})
 }
 
 // Nothing Xan can build as Ann opens at the receiver, whatever the stream.
 func TestForgedStreamsAreRefused(t *testing.T) {
-	l, own, ann, bob, xan, docs := ownedLab(t)
-	_ = own
-	*docs = l.registryEntries(1, ownerRoomEntries(ann, bob, xan))
-	l.talkAll("hosted", ann, bob, xan)
-	key := ann.m.room_.Load().key
-	s := e2e.NewSealer(key, xan.m.sign)
-	for _, st := range []e2e.StreamType{e2e.StreamVoice, e2e.StreamMusic, e2e.StreamTrackData, e2e.StreamState} {
-		sealed, err := s.SealPacket(st, aadVoice(key.Epoch, 1, 0), []byte("x"))
-		if err != nil {
-			t.Fatal(err)
+	Bubble(t, func(t *testing.T) {
+		l, own, ann, bob, xan, docs := ownedLab(t)
+		_ = own
+		*docs = l.registryEntries(1, ownerRoomEntries(ann, bob, xan))
+		l.talkAll("hosted", ann, bob, xan)
+		key := ann.m.room_.Load().key
+		s := e2e.NewSealer(key, xan.m.sign)
+		for _, st := range []e2e.StreamType{e2e.StreamVoice, e2e.StreamMusic, e2e.StreamTrackData, e2e.StreamState} {
+			sealed, err := s.SealPacket(st, aadVoice(key.Epoch, 1, 0), []byte("x"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := bob.m.open(ann.uid, st, key.Epoch, aadVoice(key.Epoch, 1, 0), sealed); ok {
+				t.Fatalf("stream %d: a forged packet opened as Ann", st)
+			}
 		}
-		if _, ok := bob.m.open(ann.uid, st, key.Epoch, aadVoice(key.Epoch, 1, 0), sealed); ok {
-			t.Fatalf("stream %d: a forged packet opened as Ann", st)
-		}
-	}
+	})
 }
 
 // The constants that are kept in step by hand are in step, and the largest

@@ -16,7 +16,8 @@ import (
 // other through a forwarder stand-in the test controls. There are no sockets and
 // no goroutines of the session: the test pumps every member itself and moves the
 // datagrams, so a forwarder that lies (swaps user IDs, invents members, serves
-// old documents, replays) is a few lines of test code.
+// old documents, replays) is a few lines of test code. The lab runs in a Bubble:
+// its time is virtual, and the members keep the product's timers.
 
 type labOwner struct {
 	x    proto.Keypair
@@ -95,7 +96,7 @@ func (l *lab) device(name string, uid uint8, tweak func(*Config)) *labNode {
 // deviceKeys makes a device with these keys (a restart of a device).
 func (l *lab) deviceKeys(name string, uid uint8, k proto.Keypair, priv ed25519.PrivateKey, id e2e.PublicIdentity, tweak func(*Config)) *labNode {
 	n := &labNode{lab: l, name: name, uid: uid, x: k, sign: priv, id: id, heard: map[uint8]int{}}
-	cfg := Config{Key: k, Sign: priv, Name: name, AwayHold: 60 * time.Millisecond, GuestWindow: time.Second}
+	cfg := Config{Key: k, Sign: priv, Name: name}
 	if tweak != nil {
 		tweak(&cfg)
 	}
@@ -184,17 +185,13 @@ func (l *lab) setOwner(uid uint8) {
 // refresh tells every member who is in the room and who the owner is, as the
 // forwarder's Roster and Status do.
 func (l *lab) refresh() {
-	l.mu.Lock()
+	nodes := l.inOrder()
 	var uids []uint8
-	for uid := range l.nodes {
-		uids = append(uids, uid)
+	for _, n := range nodes {
+		uids = append(uids, n.uid)
 	}
-	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+	l.mu.Lock()
 	host := l.hostUID
-	nodes := make([]*labNode, 0, len(l.nodes))
-	for _, n := range l.nodes {
-		nodes = append(nodes, n)
-	}
 	l.mu.Unlock()
 	for _, n := range nodes {
 		n.m.onForwarderRoster(l.rosterFor(uids))
@@ -244,22 +241,36 @@ func (l *lab) deliver() bool {
 	return len(q) > 0
 }
 
-// run pumps everyone for d.
-func (l *lab) run(d time.Duration) {
-	end := time.Now().Add(d)
-	for time.Now().Before(end) {
-		l.step()
-		time.Sleep(4 * time.Millisecond)
-	}
-}
-
-func (l *lab) step() {
+// inOrder is who is in the room, by user ID: every round goes the same way.
+func (l *lab) inOrder() []*labNode {
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	nodes := make([]*labNode, 0, len(l.nodes))
 	for _, n := range l.nodes {
 		nodes = append(nodes, n)
 	}
-	l.mu.Unlock()
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].uid < nodes[j].uid })
+	return nodes
+}
+
+// labTick is how often the lab pumps every member: more often than a session's
+// own 40 ms tick, as that one is also woken by events, which the lab does not do.
+const labTick = 4 * time.Millisecond
+
+// run pumps everyone for d of virtual time.
+func (l *lab) run(d time.Duration) { l.runEvery(d, labTick) }
+
+// runEvery is run with a coarser tick, for spans of minutes.
+func (l *lab) runEvery(d, tick time.Duration) {
+	end := time.Now().Add(d)
+	for time.Now().Before(end) {
+		l.step()
+		time.Sleep(tick)
+	}
+}
+
+func (l *lab) step() {
+	nodes := l.inOrder()
 	for _, n := range nodes {
 		if !n.gone {
 			n.m.pump(time.Now())
@@ -278,9 +289,9 @@ func (l *lab) until(what string, d time.Duration, f func() bool) {
 		if f() {
 			return
 		}
-		time.Sleep(4 * time.Millisecond)
+		time.Sleep(labTick)
 	}
-	l.t.Fatalf("timeout waiting for %s", what)
+	l.t.Fatalf("not within %v of virtual time: %s", d, what)
 }
 
 // ---- voice -------------------------------------------------------------------
@@ -358,7 +369,7 @@ func (l *lab) hostDevice(uid uint8, docs func() ([]byte, []byte), ended func(id 
 		},
 		Vet: func(e2e.PublicIdentity, string) bool { return false }}
 	n := &labNode{lab: l, name: "Owner", uid: uid, x: o.x, sign: o.sign, id: o.id, heard: map[uint8]int{}}
-	n.s = New(Config{Key: o.x, Sign: o.sign, Name: "Owner", Host: hc, AwayHold: 60 * time.Millisecond})
+	n.s = New(Config{Key: o.x, Sign: o.sign, Name: "Owner", Host: hc})
 	n.s.tgt = target{host: o.x.Public, relay: true, direct: true, room: o.room}
 	n.m = newMember(n.s, o.x, o.sign, o.room, o.id, true)
 	n.m.tx = func(to uint8, op []byte) bool { l.send(n.uid, to, op); return true }
