@@ -44,6 +44,7 @@ A nil `Network` always means the real network, so production code does not chang
 | Client | `client.Config.Network` |
 | Relay control | `relayctl.DialConfig.Network` |
 | Relay | `relay.RunOptions.Network` |
+| Port mapping | `nat.Gateway.Network` (STUN and PCP packets; UPnP is HTTP and is faked at its `http.Client`) |
 | Engine | `engine.Options.ClientNetwork` (the engine's server hook sets `server.Config.Network`) |
 
 Do not add package-level variables or build tags to swap the network.
@@ -92,12 +93,9 @@ Each phase is its own pull request with green CI.
 0. **Foundation.** The network seam, `memnet`, and the first bubble tests for server, relay and engine. (This change.)
 1. **Server.** Move the server integration tests to bubbles. Extract unit tests for the pacer, link loss and limiter assertions. (Done.)
 2. **Client.** Same treatment. (Done.)
-3. **Relay and relayctl.** Same treatment. (Relay: done.)
+3. **Relay and relayctl.** Same treatment. (Done. `relayctl` has no tests of its own.)
 4. **Engine.** Same treatment. (Done.)
-5. **Components.** Fix the places that are not fake today:
-   - `internal/share/fakes_test.go` runs on real time. Make it use the bubble.
-   - The music player uses a real ticker. Make the interval injectable.
-   - Also: `nat`, `update`, the audio runner, the `aec` async `Flush` spin, the `ui` poll loops, and seeding in `dsp` gates.
+5. **Components.** The places that were not fake: `share`, the music player, the audio runner, `nat`, `update`, `config`, `ui`, the `screen` capture limiter, the free running `aec` estimator and the `dsp` gates. (Done. Exceptions: tests of Windows devices and the OS, and the loopback HTTP and ICMP tests of `nat`, `update` and `udpsock`, stay on real time.)
 6. **Smoke suite and CI.** A separate real-time job, a nightly flake hunter, and Linux `-race` on the relay job (CGO enabled for tests only).
 
 After each phase, delete the real-socket tests that it supersedes.
