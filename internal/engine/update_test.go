@@ -277,16 +277,16 @@ func TestHostUpdateRestartCarriesTheRoomAndMakesNewKeys(t *testing.T) {
 		alice.e.SetLocked(true)
 		alice.e.SetSharePolicy(config.PolicyHost)
 		waitFor(t, "documents signed", func() bool {
-			_, r := alice.e.docs.Load().Registry()
-			_, u := alice.e.docs.Load().Rules()
+			_, r := alice.e.localDocs().Registry()
+			_, u := alice.e.localDocs().Rules()
 			return r != nil && len(r.Entries) == 1 && u != nil && u.Locked
 		})
-		regSigned, reg := alice.e.docs.Load().Registry()
-		rulesSigned, rules := alice.e.docs.Load().Rules()
+		regSigned, reg := alice.e.localDocs().Registry()
+		rulesSigned, rules := alice.e.localDocs().Rules()
 		if reg.Entries[0].Name != "Bob" || reg.Entries[0].Identity.X25519 != bob.e.identKey() {
 			t.Fatalf("registry %+v", reg.Entries)
 		}
-		room0 := alice.e.rstate.Room()
+		room0 := alice.e.firstRoomID()
 		before := map[string]client.E2EStats{"alice": alice.keys(), "bob": bob.keys(), "carol": carol.keys()}
 		for n, k := range before {
 			if k.RoomKey.Fingerprint == 0 || k.Epoch == 0 {
@@ -318,21 +318,19 @@ func TestHostUpdateRestartCarriesTheRoomAndMakesNewKeys(t *testing.T) {
 		if n := len(alice2.e.Snapshot().Host.Pending); n != 0 {
 			t.Fatalf("%d waiting for approval", n)
 		}
-		if alice2.e.rstate.Room() != room0 {
+		if alice2.e.firstRoomID() != room0 {
 			t.Fatal("the room ID changed")
 		}
 		// Documents: the carried ones, unchanged.
-		waitFor(t, "documents", func() bool { s, _ := alice2.e.docs.Load().Registry(); return s != nil })
-		if s, r := alice2.e.docs.Load().Registry(); !bytes.Equal(s, regSigned) || r.Version != reg.Version {
+		waitFor(t, "documents", func() bool { s, _ := alice2.e.localDocs().Registry(); return s != nil })
+		if s, r := alice2.e.localDocs().Registry(); !bytes.Equal(s, regSigned) || r.Version != reg.Version {
 			t.Fatal("registry not carried over")
 		}
-		if s, u := alice2.e.docs.Load().Rules(); !bytes.Equal(s, rulesSigned) || u.Version != rules.Version {
+		if s, u := alice2.e.localDocs().Rules(); !bytes.Equal(s, rulesSigned) || u.Version != rules.Version {
 			t.Fatal("rules not carried over")
 		}
 		// The person allowed once is pinned to its key, the remembered one needs no pin.
-		alice2.e.pinMu.Lock()
-		pin := alice2.e.pins[carol.e.identKey()]
-		alice2.e.pinMu.Unlock()
+		pin := alice2.e.pinOf(carol.e.identKey())
 		if !bytes.Equal(pin, carol.e.ident.SignPublic()) {
 			t.Fatal("the allow-once identity was not carried over")
 		}
@@ -362,11 +360,11 @@ func TestHostUpdateRestartCarriesTheRoomAndMakesNewKeys(t *testing.T) {
 		dave := newNode(t, "Dave", nil)
 		alice2.e.SetLocked(false)
 		joinMore(t, alice2, dave, true)
-		waitFor(t, "registry with Dave", func() bool { _, r := alice2.e.docs.Load().Registry(); return r != nil && len(r.Entries) == 2 })
-		if _, r := alice2.e.docs.Load().Registry(); r.Version <= reg.Version {
+		waitFor(t, "registry with Dave", func() bool { _, r := alice2.e.localDocs().Registry(); return r != nil && len(r.Entries) == 2 })
+		if _, r := alice2.e.localDocs().Registry(); r.Version <= reg.Version {
 			t.Fatalf("registry version %d after %d", r.Version, reg.Version)
 		}
-		if _, u := alice2.e.docs.Load().Rules(); u.Version <= rules.Version || u.Locked {
+		if _, u := alice2.e.localDocs().Rules(); u.Version <= rules.Version || u.Locked {
 			t.Fatalf("rules %+v", u)
 		}
 	})

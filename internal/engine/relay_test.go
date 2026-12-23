@@ -474,7 +474,7 @@ func TestRelayKickOfARememberedMemberSurvivesARelayRestart(t *testing.T) {
 		if err := alice.e.Kick(bobUID); err != nil {
 			t.Fatal(err)
 		}
-		if alice.e.mem.Has(bobKey) {
+		if alice.e.firstMembers().Has(bobKey) {
 			t.Fatal("a kicked remembered member is still remembered")
 		}
 		waitFor(t, "Bob is out", func() bool { return bob.e.Snapshot().Phase == PhaseIdle })
@@ -776,7 +776,7 @@ func TestRelayMoveOfALocalRoom(t *testing.T) {
 		carol := newNode(t, "Carol", nil)
 		room(t, alice, bob, carol)
 		// Bob is remembered, Carol was allowed once
-		alice.e.mem.AddIdentity(bob.e.identKey(), "Bob", bob.e.ident.SignPublic(), time.Now())
+		alice.e.firstMembers().AddIdentity(bob.e.identKey(), "Bob", bob.e.ident.SignPublic(), time.Now())
 		v, err := alice.e.ClaimRelay(relayAddr(t, r), r.ClaimCode, "Home relay")
 		if err != nil {
 			t.Fatal(err)
@@ -1133,7 +1133,7 @@ func TestRelayEndsTheGuestPassOnKickAndOnLeave(t *testing.T) {
 		passOf := func() *e2e.GuestPass {
 			alice.e.rh.mu.Lock()
 			defer alice.e.rh.mu.Unlock()
-			gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[daveKey].pass, alice.e.rh.room, alice.e.rh.id.Ed25519)
+			gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[daveKey].pass, alice.e.rh.room.ID(), alice.e.rh.id.Ed25519)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1187,7 +1187,7 @@ func TestRelayKickAfterARestartEndsThePassTheGuestShows(t *testing.T) {
 		r := newRelay(t, relaytest.Options{})
 		alice, _, _, dave := awayRoom(t, r)
 		alice.e.rh.mu.Lock()
-		gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[dave.e.identKey()].pass, alice.e.rh.room, alice.e.rh.id.Ed25519)
+		gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[dave.e.identKey()].pass, alice.e.rh.room.ID(), alice.e.rh.id.Ed25519)
 		alice.e.rh.mu.Unlock()
 		if err != nil {
 			t.Fatal(err)
@@ -1237,7 +1237,7 @@ func TestRelayPassOfAnEarlierRunEndsWhenItsGuestIsGone(t *testing.T) {
 		r := newRelay(t, relaytest.Options{})
 		alice, bob, _, dave := awayRoom(t, r)
 		alice.e.rh.mu.Lock()
-		gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[dave.e.identKey()].pass, alice.e.rh.room, alice.e.rh.id.Ed25519)
+		gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[dave.e.identKey()].pass, alice.e.rh.room.ID(), alice.e.rh.id.Ed25519)
 		alice.e.rh.mu.Unlock()
 		if err != nil {
 			t.Fatal(err)
@@ -1280,7 +1280,7 @@ func TestRelayRemovingAPersonEndsItsGuestPassToo(t *testing.T) {
 		alice, _, _, dave := awayRoom(t, r)
 		daveKey := dave.e.identKey()
 		alice.e.rh.mu.Lock()
-		gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[daveKey].pass, alice.e.rh.room, alice.e.rh.id.Ed25519)
+		gp, err := e2e.VerifyGuestPass(alice.e.rh.guests[daveKey].pass, alice.e.rh.room.ID(), alice.e.rh.id.Ed25519)
 		alice.e.rh.mu.Unlock()
 		if err != nil {
 			t.Fatal(err)
@@ -1309,7 +1309,7 @@ func TestRelayRememberingAPersonEndsItsOldGuestPass(t *testing.T) {
 		r := newRelay(t, relaytest.Options{})
 		alice, bob, _, _ := awayRoom(t, r)
 		bobKey := bob.e.identKey()
-		m, ok := alice.e.rh.mem.Get(bobKey)
+		m, ok := alice.e.rh.members().Get(bobKey)
 		if !ok {
 			t.Fatal("Bob is not remembered")
 		}
@@ -1323,7 +1323,7 @@ func TestRelayRememberingAPersonEndsItsOldGuestPass(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		gp, err := e2e.VerifyGuestPass(signed, alice.e.rh.room, alice.e.rh.id.Ed25519)
+		gp, err := e2e.VerifyGuestPass(signed, alice.e.rh.room.ID(), alice.e.rh.id.Ed25519)
 		if err != nil {
 			t.Fatal(err)
 		}

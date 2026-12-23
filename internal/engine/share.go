@@ -9,6 +9,7 @@ import (
 
 	"squadvoice/internal/client"
 	"squadvoice/internal/config"
+	"squadvoice/internal/hostroom"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/screen"
 	"squadvoice/internal/server"
@@ -686,18 +687,30 @@ func (e *Engine) StopUserShare(userID uint8) error {
 	return srv.StopShare(userID)
 }
 
-// SetSharePolicy sets who may share ("everyone", "host", "nobody"); it is
-// saved in the settings and applied to the running room at once.
+// SetSharePolicy sets who may share ("everyone", "host", "nobody"); it is saved
+// for the hosted room (the first room when none is hosted) and applied to the
+// running room at once.
 func (e *Engine) SetSharePolicy(p config.SharePolicy) {
-	e.cfg.Update(func(s *config.Settings) { s.SharePolicy = p })
-	e.applyShareHost()
-	e.notify()
+	e.setPolicies(func(r *hostroom.Policies) { r.Share = p })
 }
 
 // SetShareUploadLimit caps the video the host relays, in kbit/s (0 = automatic;
 // the allowed values are config.ShareUploadLimits, others become 0).
 func (e *Engine) SetShareUploadLimit(kbps int) {
-	e.cfg.Update(func(s *config.Settings) { s.ShareUploadLimitKbps = kbps })
+	e.setPolicies(func(r *hostroom.Policies) { r.VideoLimitKbps = kbps })
+}
+
+// setPolicies changes the policies of the hosted room, or of the first room when
+// none is hosted.
+func (e *Engine) setPolicies(f func(*hostroom.Policies)) {
+	e.mu.Lock()
+	room := e.hostedRoomLocked()
+	e.mu.Unlock()
+	if room == nil {
+		e.homes.SetFirstPolicies(f)
+	} else if err := room.SetPolicies(f); err != nil {
+		e.log.Warn("saving the room policies failed", "err", err)
+	}
 	e.applyShareHost()
 	e.notify()
 }
@@ -705,7 +718,7 @@ func (e *Engine) SetShareUploadLimit(kbps int) {
 // applyShareHost pushes the share settings to the server when hosting.
 func (e *Engine) applyShareHost() {
 	e.mu.Lock()
-	srv, rh := e.srv, e.rh
+	srv, lh, rh := e.srv, e.lh, e.rh
 	e.mu.Unlock()
 	if rh != nil {
 		rh.wake() // the rules document is signed again and pushed
@@ -714,14 +727,14 @@ func (e *Engine) applyShareHost() {
 	if srv == nil {
 		return
 	}
-	s := e.cfg.Get()
-	if want := policyOf(s.SharePolicy); srv.SharePolicy() != want {
+	s := lh.room.Policies()
+	if want := policyOf(s.Share); srv.SharePolicy() != want {
 		srv.SetSharePolicy(want)
 	}
-	if srv.ShareUploadLimit() != s.ShareUploadLimitKbps {
-		srv.SetShareUploadLimit(s.ShareUploadLimitKbps)
+	if srv.ShareUploadLimit() != s.VideoLimitKbps {
+		srv.SetShareUploadLimit(s.VideoLimitKbps)
 	}
-	if want := policyOf(s.MusicPolicy); srv.MusicPolicy() != want {
+	if want := policyOf(s.Music); srv.MusicPolicy() != want {
 		srv.SetMusicPolicy(want)
 	}
 	e.refreshDocs()

@@ -307,13 +307,13 @@ func (e *Engine) Snapshot() Snapshot {
 	}
 	s.Music = e.musicView(sess, s.Users, int(st.UserID))
 	if rh != nil {
-		st := e.cfg.Get()
+		pol := rh.room.Policies()
 		rh.mu.Lock()
 		locked := rh.locked
 		rh.mu.Unlock()
 		s.Host = &HostView{
 			Pending: rh.pending(), Invites: rh.invites(), Members: rh.memberList(), Locked: locked,
-			SharePolicy: st.SharePolicy, ShareUploadLimitKbps: st.ShareUploadLimitKbps, MusicPolicy: st.MusicPolicy,
+			SharePolicy: pol.Share, ShareUploadLimitKbps: pol.VideoLimitKbps, MusicPolicy: pol.Music,
 			Mode: HostRelay, Relay: rh.status(),
 		}
 	}
