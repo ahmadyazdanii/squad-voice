@@ -1166,6 +1166,9 @@ func (m *member) onPairLocked(from uint8, op []byte, now time.Time) (changed boo
 		}
 		return false
 	case kindData:
+		if m.isHost {
+			m.askAgainLocked(from, now)
+		}
 		p := m.peers[from]
 		if p == nil {
 			return false
@@ -1173,6 +1176,23 @@ func (m *member) onPairLocked(from uint8, op []byte, now time.Time) (changed boo
 		return m.onDataLocked(p, op[1:], now)
 	}
 	return false
+}
+
+// askAgainLocked runs at the host when a message came over a channel. If the host
+// has none with that user, the channel is one of the owner's session before this
+// one: an owner who is back at once can get the same user ID, and then the user
+// cannot see that anything changed. The hello makes it open a new channel.
+func (m *member) askAgainLocked(from uint8, now time.Time) {
+	p := m.peerLocked(from, true)
+	if p == nil || p.ch != nil || p.next != nil || p.boot != nil || !p.hello.due(now) {
+		return
+	}
+	if p.seen.IsZero() {
+		p.seen = now
+	}
+	if m.sendOpaque(from, []byte{kindHello}, now) {
+		p.hello.sent(now)
+	}
 }
 
 // onHS1Locked answers a first handshake message: the join of a guest at the host

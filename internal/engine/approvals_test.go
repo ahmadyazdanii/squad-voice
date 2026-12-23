@@ -1386,3 +1386,32 @@ func TestApprovalsRevertedBeforeHosting(t *testing.T) {
 		h.notAdmitted(t, bob, h.second)
 	})
 }
+
+// An owner who leaves and is back before the members could see it gets the same
+// user ID, and the members talk over a channel the new session does not have. It
+// asks them for a new one, so they are listed and heard, also in a room where
+// nothing changed for a while.
+func TestOwnerBackBeforeAnybodyNoticed(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%v", restart), func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				h := newHouse(t, relaytest.Options{})
+				bob := newNode(t, "Bob", nil)
+				h.enter(t, h.second)
+				h.admit(t, bob, h.second, true)
+				for _, quiet := range []time.Duration{0, 3 * time.Minute, 0} {
+					time.Sleep(quiet)
+					h.host.e.Leave()
+					if restart {
+						h.restart(t)
+					}
+					h.enter(t, h.second)
+					waitWithin(t, 11*time.Second, "both listed", func() bool {
+						return len(h.host.e.Snapshot().Users) == 2 && len(bob.e.Snapshot().Users) == 2 && !bob.e.Snapshot().OwnerAway
+					})
+					talk(t, h.host, bob)
+				}
+			})
+		})
+	}
+}
