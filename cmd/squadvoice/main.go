@@ -94,7 +94,7 @@ func main() {
 	if *portFlag != 0 {
 		cfg.Update(func(s *config.Settings) { s.Port = *portFlag })
 	}
-	eng, err := engine.New(engine.Options{DataDir: dir, Config: cfg})
+	eng, err := engine.New(engine.Options{DataDir: dir, Config: cfg, RoomCreation: true})
 	if err != nil {
 		fatal(err)
 	}
