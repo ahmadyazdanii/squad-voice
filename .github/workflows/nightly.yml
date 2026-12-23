@@ -30,7 +30,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
         # Add a package here when its tests have moved to virtual time.
-        pkg: [client, server, relay, audio, config, memnet, music, nat, screen, share, udpsock, update]
+        pkg: [client, server, relay, audio, config, hostroom, memnet, music, nat, relaystore, screen, share, udpsock, update]
         count: [50]
         include:
           # Windows only (audio and video), and about a minute per run.
@@ -69,4 +69,4 @@ jobs:
       - name: Test with the race detector
         env:
           CGO_ENABLED: "1"
-        run: go test -race -count=3 -shuffle=on -timeout=40m ./internal/client ./internal/server ./internal/relay ./internal/config ./internal/music ./internal/nat ./internal/share ./internal/update
+        run: go test -race -count=3 -shuffle=on -timeout=40m ./internal/client ./internal/server ./internal/relay ./internal/config ./internal/hostroom ./internal/relaystore ./internal/music ./internal/nat ./internal/share ./internal/update
