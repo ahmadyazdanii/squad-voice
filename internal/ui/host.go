@@ -23,7 +23,7 @@ type inviteState struct {
 	// PC; remote says that making the invite waits for the relay.
 	target inviteTarget
 	remote bool
-	onPage bool // opened on the page of a room
+	onHome bool // opened from a room's sheet on the home screen
 }
 
 // inviteTarget is one room of a relay and what it is called.
@@ -37,9 +37,9 @@ type inviteTarget struct {
 // is never drawn or logged.
 type inviteSent struct{ code, name string }
 
-func (a *App) openInvite(target inviteTarget, remote, onPage bool) {
+func (a *App) openInvite(target inviteTarget, remote, onHome bool) {
 	st := &a.inviteUI
-	st.open, st.target, st.remote, st.onPage = true, target, remote, onPage
+	st.open, st.target, st.remote, st.onHome = true, target, remote, onHome
 }
 
 // makeInvite creates the invite of the dialog's room.
@@ -315,7 +315,7 @@ func (a *App) layoutInviteDialog(gtx C) D {
 	if st.plus.Clicked(gtx) && st.uses < 15 {
 		st.uses++
 	}
-	if st.cancel.Clicked(gtx) {
+	if st.cancel.Clicked(gtx) || a.escapePressed(gtx) {
 		st.open = false
 	}
 	if st.create.Clicked(gtx) && st.open {

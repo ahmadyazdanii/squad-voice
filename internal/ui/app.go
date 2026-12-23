@@ -235,6 +235,8 @@ func (a *App) initState() {
 	a.home.join.Submit = true
 	a.home.join.Mask = '•'
 	a.home.rows = map[string]*roomRow{}
+	a.home.rooms = map[roomKey]*roomRowUI{}
+	a.home.relays = map[string]*widget.Clickable{}
 	a.room.users = map[uint8]*userRow{}
 	a.reqUI.rows = map[engine.RequestRef]*reqRow{}
 	a.room.invs = map[[8]byte]*invRow{}
@@ -322,9 +324,15 @@ func (a *App) Layout(gtx C) D {
 	inRoom := snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting
 	if snap.Phase != engine.PhaseIdle {
 		a.rl.flow.page, a.rl.flow.pending = flowNone, "" // the room started: the pages before it are done
+		a.leaveHome()
 		if !a.settings.open && a.rl.add.open {
 			a.closeAddRelay()
 		}
+	}
+	a.homeShown(snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowNone && !a.settings.open && !a.rl.add.open)
+	if snap.Phase == engine.PhaseIdle && !a.settings.open && !a.rl.add.open {
+		a.takeRoomResults()
+		a.homeSheetCheck()
 	}
 	if !inRoom || a.settings.open {
 		a.pulseMov.Store(false)
@@ -347,10 +355,8 @@ func (a *App) Layout(gtx C) D {
 				return a.layoutAddRelay(gtx)
 			case a.settings.open:
 				return a.layoutSettings(gtx, snap, s)
-			case snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowChoose:
-				return a.layoutHostChoice(gtx, snap, s)
-			case snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowRoom:
-				return a.layoutRoomPage(gtx, snap, s)
+			case snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowNew:
+				return a.layoutNewRoom(gtx, snap, s)
 			case snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowPortAsk:
 				return a.layoutPortAsk(gtx, snap, s)
 			case snap.Phase == engine.PhaseIdle:
@@ -361,11 +367,11 @@ func (a *App) Layout(gtx C) D {
 				return a.layoutRoom(gtx, snap, s)
 			}
 		}
-		// The invite dialog belongs to the hosted room, or to the room page it was
-		// opened on.
-		invite := overlay && snap.Hosting && !a.inviteUI.onPage
-		if a.inviteUI.onPage {
-			invite = snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowRoom
+		// The invite dialog belongs to the hosted room, or to the sheet of the room
+		// it was opened from.
+		invite := overlay && snap.Hosting && !a.inviteUI.onHome
+		if a.inviteUI.onHome {
+			invite = snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowNone && a.roomSheetOf(a.inviteUI.target)
 		}
 		if a.inviteUI.open && invite && !a.settings.open && !a.rl.add.open {
 			base(gtx.Disabled())
@@ -379,7 +385,7 @@ func (a *App) Layout(gtx C) D {
 			base(gtx.Disabled())
 			return a.layoutUserSheet(gtx, snap, sheetUser)
 		}
-		a.inviteUI.open = a.inviteUI.open && (overlay || a.inviteUI.onPage && invite) && !a.settings.open
+		a.inviteUI.open = a.inviteUI.open && (overlay || a.inviteUI.onHome && invite) && !a.settings.open
 		return base(gtx)
 	})
 	return dims
@@ -403,6 +409,8 @@ type screenState struct {
 	hostOpen     bool
 	flow         flowPage
 	addRelay     bool
+	homeSheet    *homeSheet
+	editingName  bool
 }
 
 func (a *App) screenState() screenState {
@@ -415,5 +423,7 @@ func (a *App) screenState() screenState {
 		hostOpen:     a.room.hostOpen,
 		flow:         a.rl.flow.page,
 		addRelay:     a.rl.add.open,
+		homeSheet:    a.home.sheet,
+		editingName:  a.home.editingName,
 	}
 }

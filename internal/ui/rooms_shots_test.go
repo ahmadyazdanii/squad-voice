@@ -37,49 +37,60 @@ func roomScreens() []scenario {
 		r.DuplicateName = true
 		f.reqs = []engine.JoinRequest{r, ask(workID, "Work", 2, "Sara")}
 	}
-	choose := func(set func(*fakeBackend), last string) *App {
-		a := roomsApp(set, func(s *config.Settings) { s.HostOn, s.HostRoom = "r1", last })
-		a.rl.flow.page = flowChoose
-		return a
+	home := func(set func(*fakeBackend), last string) *App {
+		return roomsApp(set, func(s *config.Settings) { s.HostOn, s.HostRoom = "r1", last })
 	}
-	add("rooms-0-choice-three-rooms", 420, 900, choose(nil, hexID(gamesID)))
-	add("rooms-0b-choice-eight-rooms-narrow", 340, 1500, choose(eight, hexID(gamesID)))
-	add("rooms-0c-choice-one-room-each", 340, 1000, choose(func(f *fakeBackend) { delete(f.relayViews, "r1") }, ""))
-	add("rooms-0d-choice-old-relay", 340, 1100, choose(func(f *fakeBackend) {
+	add("rooms-0-home-three-rooms", 420, 720, home(func(f *fakeBackend) { f.relayViews["r1"][2].Waiting = 1 }, hexID(gamesID)))
+	add("rooms-0b-home-eight-rooms-narrow", 340, 1150, home(eight, hexID(gamesID)))
+	add("rooms-0c-home-one-room-each-narrow", 340, 640, home(func(f *fakeBackend) { delete(f.relayViews, "r1") }, ""))
+	add("rooms-0d-home-old-and-unreachable", 340, 900, home(func(f *fakeBackend) {
 		f.relayViews = map[string][]engine.RoomView{
 			"r1": {{Relay: "r1", Room: lobbyID, Name: "Home relay", First: true, State: engine.RoomNeedsUpdate}},
 			"r2": {{Relay: "r2", Room: workID, Name: longRelayName, First: true, State: engine.RoomUnreachable}},
 		}
 		f.damaged = true
 	}, ""))
-	nr := choose(nil, "")
-	b := nr.relayBlock("r1")
-	b.adding = true
-	b.name.SetText("Games")
+	nr := home(nil, "")
+	nr.openNewRoom("r1")
+	nr.rl.flow.newRoom.name.SetText("Games")
 	nr.errMsg = errNameTaken
-	add("rooms-0e-choice-new-room", 340, 1100, nr)
+	add("rooms-0e-new-room-name-taken", 340, 720, nr)
 
-	page := func(set func(*fakeBackend), room e2e.RoomID, mod func(*App)) *App {
+	sheet := func(set func(*fakeBackend), room e2e.RoomID, mod func(*App)) *App {
 		a := roomsApp(set, nil)
-		a.openRoomPage("r1", room)
+		a.openRoomSheet("r1", room)
 		if mod != nil {
 			mod(a)
 		}
 		return a
 	}
-	add("rooms-1-room-page", 420, 800, page(nil, gamesID, nil))
-	add("rooms-1b-room-page-first-narrow", 340, 800, page(nil, lobbyID, nil))
-	add("rooms-1c-room-page-delete", 340, 900, page(func(f *fakeBackend) { f.relayViews["r1"][1].Name = longRoomName }, gamesID,
-		func(a *App) { a.rl.flow.room.confirming = true }))
-	add("rooms-1d-room-page-not-here", 340, 640, page(eight, e2e.RoomID{24}, func(a *App) { a.rl.flow.room.confirming = true }))
-	add("rooms-1e-room-page-unreachable-rename", 340, 900, page(eight, workID, func(a *App) {
-		a.rl.flow.room.renaming = true
-		a.rl.flow.room.edit.SetText(longRoomName)
+	add("rooms-1-room-sheet", 420, 720, sheet(nil, gamesID, nil))
+	add("rooms-1b-room-sheet-first-narrow", 340, 640, sheet(nil, lobbyID, nil))
+	add("rooms-1c-room-sheet-delete", 340, 640, sheet(func(f *fakeBackend) { f.relayViews["r1"][1].Name = longRoomName }, gamesID,
+		func(a *App) { a.home.sheet.confirming = true }))
+	add("rooms-1d-room-sheet-not-here", 340, 640, sheet(eight, e2e.RoomID{24}, func(a *App) { a.home.sheet.confirming = true }))
+	add("rooms-1e-room-sheet-unreachable-rename", 340, 720, sheet(eight, workID, func(a *App) {
+		a.home.sheet.renaming = true
+		a.home.sheet.edit.SetText(longRoomName)
 	}))
-	add("rooms-1f-invite-dialog", 340, 640, page(func(f *fakeBackend) { f.relayViews["r1"][1].Name = longRoomName }, gamesID,
+	add("rooms-1f-invite-dialog", 340, 640, sheet(func(f *fakeBackend) { f.relayViews["r1"][1].Name = longRoomName }, gamesID,
 		func(a *App) {
 			a.openInvite(inviteTarget{relay: "r1", room: gamesID, name: "\u200e" + longRoomName}, true, true)
 		}))
+	relaySheet := func(relay string, mod func(*homeSheet)) *App {
+		a := roomsApp(nil, nil)
+		a.openRelaySheet(relay)
+		if mod != nil {
+			mod(a.home.sheet)
+		}
+		return a
+	}
+	add("rooms-1g-relay-sheet", 420, 640, relaySheet("r1", nil))
+	add("rooms-1h-relay-sheet-remove-narrow", 340, 640, relaySheet("r1", func(p *homeSheet) { p.row.mode = relayRowConfirming }))
+	add("rooms-1i-relay-sheet-rename-narrow", 340, 640, relaySheet("r2", func(p *homeSheet) {
+		p.row.mode = relayRowRenaming
+		p.row.edit.SetText(longRelayName)
+	}))
 
 	add("rooms-2-home-request", 420, 800, roomsApp(waiting, func(s *config.Settings) { s.HostOn, s.HostRoom = "r1", hexID(gamesID) }))
 	add("rooms-2b-home-request-long-rtl-narrow", 340, 800, roomsApp(func(f *fakeBackend) {

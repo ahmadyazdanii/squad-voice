@@ -308,47 +308,47 @@ func TestGuestSeesNothingOfRooms(t *testing.T) {
 	}
 }
 
-func TestHostChoiceListsTheRooms(t *testing.T) {
+func TestHomeListsTheRooms(t *testing.T) {
 	a := roomsApp(func(f *fakeBackend) {
 		v := f.relayViews["r1"]
 		v[1].Waiting = 2
 		v[2].State = engine.RoomUnreachable
 	}, nil)
-	a.rl.flow.page = flowChoose
 	f := tall()
 	f.frame(a)
-	for _, want := range []string{"Lobby", "Games", "Work", "2 waiting to join", "does not answer", "New room", longRelayName} {
+	for _, want := range []string{"Lobby", "Games", "Work", "2 waiting to join", "No answer", "Connected", "New room", longRelayName} {
 		has(t, f, want)
 	}
+	// The full sentence is in the room's sheet.
+	a.openRoomSheet("r1", workID)
+	f.frame(a)
+	has(t, f, "does not answer")
 }
 
 func TestEnteringARoomRemembersIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := roomsApp(nil, nil)
-		a.rl.flow.page = flowChoose
 		f := tall()
 		f.frame(a)
-		a.rl.flow.rooms[roomKey{"r1", gamesID}].act.Click()
+		a.home.rooms[roomKey{"r1", gamesID}].act.Click()
 		f.frame(a)
 		synctest.Wait()
 		s := a.cfg.Get()
 		if !appFB(a).did("hostroom r1 "+hexID(gamesID)) || s.HostOn != "r1" || s.HostRoom != hexID(gamesID) {
 			t.Fatalf("%v, %q %q", appFB(a).logged(), s.HostOn, s.HostRoom)
 		}
-		// Home names the room and enters it again.
-		a.rl.flow.page = flowNone
+		// Home marks the room and enters it again.
 		f.frame(a)
-		has(t, f, "Games on the relay Home relay")
-		a.home.host.Click()
+		has(t, f, "Last used")
+		a.home.rooms[roomKey{"r1", gamesID}].act.Click()
 		f.frame(a)
 		synctest.Wait()
 		if n := len(appFB(a).logged()); n != 2 || appFB(a).logged()[1] != "hostroom r1 "+hexID(gamesID) {
 			t.Fatal(appFB(a).logged())
 		}
 		// The first room of the same relay is remembered as before.
-		a.rl.flow.page = flowChoose
 		f.frame(a)
-		a.rl.flow.rooms[roomKey{"r1", lobbyID}].act.Click()
+		a.home.rooms[roomKey{"r1", lobbyID}].act.Click()
 		f.frame(a)
 		synctest.Wait()
 		if !appFB(a).did("hostrelay r1") || a.cfg.Get().HostRoom != "" {
@@ -367,39 +367,42 @@ func TestRememberedRoomThatIsGone(t *testing.T) {
 			a := roomsApp(set, func(s *config.Settings) { s.HostOn, s.HostRoom = "r1", hexID(gamesID) })
 			f := tall()
 			f.frame(a)
-			has(t, f, "The room you used last is not available")
-			a.home.host.Click()
-			f.frame(a)
 			synctest.Wait()
-			if a.rl.flow.page != flowChoose || len(appFB(a).logged()) != 0 {
-				t.Fatalf("%s: page %v, %v", name, a.rl.flow.page, appFB(a).logged())
-			}
 			f.frame(a)
+			has(t, f, "The room you used last is not available")
 			hasNot(t, f, "Last used")
+			if len(appFB(a).logged()) != 0 || a.cfg.Get().HostRoom != hexID(gamesID) {
+				t.Fatalf("%s: %v", name, appFB(a).logged())
+			}
 		}
 	})
 }
 
-func openPage(a *App, room e2e.RoomID) (*frames, *roomPage) {
-	a.openRoomPage("r1", room)
+func openSheet(a *App, room e2e.RoomID) (*frames, *homeSheet) {
+	a.openRoomSheet("r1", room)
 	f := tall()
 	f.frame(a)
-	return f, a.rl.flow.room
+	return f, a.home.sheet
 }
 
 func TestDeleteRoomAsksAndDeletesTheShownRoom(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := roomsApp(nil, nil)
-		f, p := openPage(a, gamesID)
+		f, p := openSheet(a, gamesID)
 		p.confirm.Click() // no question yet: nothing
 		f.frame(a)
 		synctest.Wait()
 		p.del.Click()
 		f.frame(a)
+		f.frame(a)
 		has(t, f, "Delete Games?")
 		has(t, f, "3 people lose access")
+		// The second click of a double click does not answer the question.
+		p.confirm.Click()
+		f.frame(a)
 		synctest.Wait()
 		p.keep.Click()
+		f.frame(a)
 		f.frame(a)
 		hasNot(t, f, "Delete Games?")
 		if len(appFB(a).logged()) != 0 {
@@ -407,6 +410,7 @@ func TestDeleteRoomAsksAndDeletesTheShownRoom(t *testing.T) {
 		}
 		p.del.Click()
 		f.frame(a)
+		time.Sleep(confirmGuard)
 		p.confirm.Click()
 		f.frame(a)
 		synctest.Wait()
@@ -414,30 +418,33 @@ func TestDeleteRoomAsksAndDeletesTheShownRoom(t *testing.T) {
 			t.Fatal(got)
 		}
 		f.frame(a)
-		if a.rl.flow.page != flowChoose || a.currentToast() != "\u200eGames deleted" {
-			t.Fatalf("page %v, toast %q", a.rl.flow.page, a.currentToast())
+		if a.home.sheet != nil || a.currentToast() != "\u200eGames deleted" {
+			t.Fatalf("sheet %v, toast %q", a.home.sheet, a.currentToast())
 		}
 		// The first room cannot be deleted.
-		g, first := openPage(a, lobbyID)
+		g, first := openSheet(a, lobbyID)
 		first.del.Click()
 		g.frame(a)
+		time.Sleep(confirmGuard)
 		first.confirm.Click()
 		g.frame(a)
 		synctest.Wait()
 		has(t, g, "The first room cannot be deleted")
+		hasNot(t, g, "Delete room")
 		if len(appFB(a).logged()) != 1 {
 			t.Fatal(appFB(a).logged())
 		}
 	})
 }
 
-// The invite is for the room of the page, and its code goes to the clipboard and
+// The invite is for the room of the sheet, and its code goes to the clipboard and
 // nowhere else.
-func TestRoomPageInvite(t *testing.T) {
+func TestRoomSheetInvite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := roomsApp(nil, nil)
-		f, p := openPage(a, workID)
-		has(t, f, "Invite to Work")
+		f, p := openSheet(a, workID)
+		has(t, f, "Create invite")
+		has(t, f, "contains the relay's IP address. Send it privately.")
 		p.invite.Click()
 		f.frame(a)
 		f.frame(a)
@@ -497,33 +504,35 @@ func TestHostPanelInviteNamesTheRoom(t *testing.T) {
 func TestNewRoomAndRename(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := roomsApp(nil, nil)
-		a.rl.flow.page = flowChoose
 		f := tall()
 		f.frame(a)
-		b := a.rl.flow.here["r1"]
-		b.newRoom.Click()
+		a.home.newRoom.Click()
 		f.frame(a)
+		n := a.rl.flow.newRoom
+		if a.rl.flow.page != flowNew || n.where != "r1" {
+			t.Fatal("New room did not open with the first relay chosen")
+		}
 		// A name the relay already has would make two cards read the same.
-		b.name.SetText("games")
+		n.name.SetText("games")
 		f.frame(a)
-		b.create.Click()
+		n.create.Click()
 		f.frame(a)
 		synctest.Wait()
 		if a.getErr() != errNameTaken || len(appFB(a).logged()) != 0 {
 			t.Fatal(a.getErr(), appFB(a).logged())
 		}
-		b.name.SetText("  Movie night ")
+		n.name.SetText("  Movie night ")
 		f.frame(a)
-		b.create.Click()
+		n.create.Click()
 		f.frame(a)
 		synctest.Wait()
 		f.frame(a)
 		f.frame(a)
-		if !appFB(a).did("createroom r1 Movie night") || a.rl.flow.page != flowRoom {
-			t.Fatal(appFB(a).logged(), a.rl.flow.page)
+		p := a.home.sheet
+		if !appFB(a).did("createroom r1 Movie night") || a.rl.flow.page != flowNone || p == nil || !p.isRoom {
+			t.Fatal(appFB(a).logged(), a.rl.flow.page, p)
 		}
 		has(t, f, "Movie night")
-		p := a.rl.flow.room
 		p.rename.Click()
 		f.frame(a)
 		p.edit.SetText("Lobby")
@@ -553,26 +562,38 @@ func TestRoomsThatNeedTheOwner(t *testing.T) {
 				engine.RoomView{Relay: "r1", Room: unfinished, Name: "Chess", Sync: engine.RoomUnfinished},
 				engine.RoomView{Relay: "r1", Room: unknown, Sync: engine.RoomNotHere, Members: 2})
 		}, nil)
-		a.rl.flow.page = flowChoose
 		f := tall()
 		f.frame(a)
-		has(t, f, "Press Finish")
+		has(t, f, "Not finished")
 		has(t, f, "Room 5a5b")
-		a.rl.flow.rooms[roomKey{"r1", unfinished}].act.Click()
+		a.openRoomSheet("r1", unfinished)
+		f.frame(a)
+		has(t, f, "Press Finish")
+		a.closeHomeSheet()
+		f.frame(a)
+		a.home.rooms[roomKey{"r1", unfinished}].act.Click()
 		f.frame(a)
 		synctest.Wait()
 		if !appFB(a).did("createroom r1 Chess") {
 			t.Fatal(appFB(a).logged())
 		}
-		a.rl.flow.page, a.rl.flow.created = flowChoose, nil
 		f.frame(a)
-		a.rl.flow.rooms[roomKey{"r1", unknown}].act.Click()
+		f.frame(a)
+		a.closeHomeSheet()
+		f.frame(a)
+		a.home.rooms[roomKey{"r1", unknown}].act.Click()
 		f.frame(a)
 		f.frame(a)
 		has(t, f, "2 people lose access")
-		hasNot(t, f, "Invite")
-		hasNot(t, f, "Rename")
-		a.rl.flow.room.confirm.Click()
+		has(t, f, "Delete this room?")
+		p := a.home.sheet
+		// The sheet of such a room has only Delete. (The home rows behind it are
+		// still drawn.)
+		for _, not := range []string{"Create invite", "Rename"} {
+			hasNot(t, f, not)
+		}
+		time.Sleep(confirmGuard)
+		p.confirm.Click()
 		f.frame(a)
 		synctest.Wait()
 		if !appFB(a).did("deleteroom r1 " + hexID(unknown)) {

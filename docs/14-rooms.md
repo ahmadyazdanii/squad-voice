@@ -101,7 +101,7 @@ Today a relay accepts an invite only while the owner is in that room, and the ow
 
 - One state per room instead of one per app: members, epoch counters, registry and rules versions, guest passes, share and music policy, video limit, lock. Today `members.json`, `room.json`, `guestpasses.json` and the policies in the settings serve every room the user hosts. The existing files become the first room's.
 - **Per room, not per app, matters for isolation:** with one shared `members.json`, remembering a person in room A would put them in room B's registry. This must be separated before the app can create a second room.
-- A relay in **Host a room** shows its rooms: enter, invite, members, rules, rename, delete, and **New room**. Deleting asks for confirmation and says how many people lose access.
+- A relay's card on the home screen lists its rooms. The sheet of a room has enter, invite, rename and delete; members and rules are managed inside the room; **New room** makes another one. Deleting asks for confirmation and says how many people lose access.
 - Requests from all rooms appear in one place, each with its room name. The safety code dialog names the room, so that a person is not admitted to the wrong one.
 - An invite is always made for one named room, shown next to the code.
 
@@ -258,11 +258,12 @@ Limits:
 
 ## 14.15 The screens (phase 6)
 
-The screens are in `internal/ui` (`rooms.go`, `relayui.go`, `requests.go`, `host.go`, `hostpanel.go`, `settings_pages.go`). The user's description is in [05-user-guide.md](05-user-guide.md#515-several-rooms-on-one-relay). They follow 14.6, with these differences:
+The screens are in `internal/ui` (`home.go`, `newroom.go`, `roomsheet.go`, `rooms.go`, `relayui.go`, `requests.go`, `host.go`, `hostpanel.go`, `settings_pages.go`). The user's description is in [05-user-guide.md](05-user-guide.md#515-several-rooms-on-one-relay). They follow 14.6, with these differences:
 
 | Difference | Reason |
 |---|---|
-| Members and rules are managed by entering the room. The page of a room has no member list and no rules; the host panel and **Settings → Hosting** show them for the room the owner is in | Each room has its own state (14.6), and the room the owner is in is the one that can change its members |
-| Invites made outside a room can be listed and revoked only inside that room. The page of a room makes invites for that room | An invite is listed by the room that made it, and only while the owner is in it |
+| Members and rules are managed by entering the room. The sheet of a room has no member list and no rules; the host panel and **Settings → Hosting** show them for the room the owner is in | Each room has its own state (14.6), and the room the owner is in is the one that can change its members |
+| Invites made outside a room can be listed and revoked only inside that room. The sheet of a room makes invites for that room | An invite is listed by the room that made it, and only while the owner is in it |
+| The question before deleting a room or removing a relay from a sheet takes no click for the first 0.5 s (`confirmGuard` in `roomsheet.go`) | The second click of a double click must not delete anything |
 | A card takes no click for the first 0.7 s after it appears (`cardGuard` in `requests.go`) | The second click of a double click, or a click meant for a button the card pushed away, must not admit somebody |
 | A request is announced from the tray also while the window is minimized, not only when it is closed | A minimized window shows no card, so the balloon is the only sign |

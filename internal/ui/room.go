@@ -107,6 +107,12 @@ func (a *App) layoutRoom(gtx C, snap engine.Snapshot, s config.Settings) D {
 func (a *App) scrollWith(gtx C, l *layout.List, items []W) D {
 	items = append(items, func(gtx C) D { return layout.Spacer{Height: 12}.Layout(gtx) })
 	d := a.scroll(gtx, l, items)
+	a.toastView(gtx)
+	return d
+}
+
+// toastView draws the current toast, if any, at the bottom.
+func (a *App) toastView(gtx C) {
 	if t := a.currentToast(); t != "" {
 		// A toast floats above the bottom bar.
 		layout.S.Layout(gtx, func(gtx C) D {
@@ -119,7 +125,6 @@ func (a *App) scrollWith(gtx C, l *layout.List, items []W) D {
 			})
 		})
 	}
-	return d
 }
 
 // selfStatus is the one-line description of your own transmit state.

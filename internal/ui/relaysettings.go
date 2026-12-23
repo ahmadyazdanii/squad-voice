@@ -23,7 +23,7 @@ func (a *App) relaysGroup(relays []engine.RelayView) pageItem {
 		if i == 0 {
 			key = []string{"host.relays"}
 		}
-		rows = append(rows, setRow{keys: key, w: func(gtx C) D { return a.relayRowView(gtx, r) }})
+		rows = append(rows, setRow{keys: key, w: func(gtx C) D { return a.relayRowView(gtx, r, a.relayRow(r.ID)) }})
 	}
 	if len(relays) == 0 {
 		rows = append(rows, setRow{keys: []string{"host.relays"}, w: func(gtx C) D {
@@ -44,9 +44,9 @@ func (a *App) relaysGroup(relays []engine.RelayView) pageItem {
 }
 
 // relayRowView is one relay: its name and state, Rename and Remove, or the
-// rename field, or the question before removing it.
-func (a *App) relayRowView(gtx C, r engine.RelayView) D {
-	ui := a.relayRow(r.ID)
+// rename field, or the question before removing it. The relay sheet of the home
+// screen draws the latter two with its own widgets.
+func (a *App) relayRowView(gtx C, r engine.RelayView, ui *relayRowUI) D {
 	switch ui.mode {
 	case relayRowRenaming:
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -194,6 +194,50 @@ func (a *App) portGroup(snap engine.Snapshot, s config.Settings) pageItem {
 	)
 }
 
+// relayRowInput handles Rename and Remove of one relay: Settings and the relay
+// sheet share it.
+func (a *App) relayRowInput(gtx C, r engine.RelayView, ui *relayRowUI) {
+	if ui.rename.Clicked(gtx) {
+		ui.mode = relayRowRenaming
+		ui.edit.SetText(r.Label)
+	}
+	if ui.remove.Clicked(gtx) && !r.Hosting {
+		ui.mode = relayRowConfirming
+	}
+	if ui.cancel.Clicked(gtx) || ui.keep.Clicked(gtx) {
+		ui.mode = relayRowNormal
+	}
+	submit := false
+	for {
+		ev, ok := ui.edit.Update(gtx)
+		if !ok {
+			break
+		}
+		if _, sub := ev.(widget.SubmitEvent); sub {
+			submit = true
+		}
+	}
+	if (ui.save.Clicked(gtx) || submit) && ui.mode == relayRowRenaming {
+		label := strings.TrimSpace(ui.edit.Text())
+		ui.mode = relayRowNormal
+		if label != "" {
+			a.bg(func() error {
+				err := a.be.SetRelayLabel(r.ID, label)
+				a.refreshData()
+				return err
+			})
+		}
+	}
+	if ui.confirm.Clicked(gtx) && ui.mode == relayRowConfirming {
+		ui.mode = relayRowNormal
+		a.bg(func() error {
+			err := a.be.ForgetRelay(r.ID)
+			a.refreshData()
+			return err
+		})
+	}
+}
+
 // syncRelaySettings handles the widgets of the relay groups of Hosting.
 func (a *App) syncRelaySettings(gtx C, s config.Settings, relays []engine.RelayView) {
 	st := &a.rl
@@ -219,37 +263,7 @@ func (a *App) syncRelaySettings(gtx C, s config.Settings, relays []engine.RelayV
 	for _, r := range relays {
 		r := r
 		ui := a.relayRow(r.ID)
-		if ui.rename.Clicked(gtx) {
-			ui.mode = relayRowRenaming
-			ui.edit.SetText(r.Label)
-		}
-		if ui.remove.Clicked(gtx) && !r.Hosting {
-			ui.mode = relayRowConfirming
-		}
-		if ui.cancel.Clicked(gtx) || ui.keep.Clicked(gtx) {
-			ui.mode = relayRowNormal
-		}
-		submit := false
-		for {
-			ev, ok := ui.edit.Update(gtx)
-			if !ok {
-				break
-			}
-			if _, sub := ev.(widget.SubmitEvent); sub {
-				submit = true
-			}
-		}
-		if (ui.save.Clicked(gtx) || submit) && ui.mode == relayRowRenaming {
-			label := strings.TrimSpace(ui.edit.Text())
-			ui.mode = relayRowNormal
-			if label != "" {
-				a.bg(func() error { return a.be.SetRelayLabel(r.ID, label) })
-			}
-		}
-		if ui.confirm.Clicked(gtx) {
-			ui.mode = relayRowNormal
-			a.bg(func() error { return a.be.ForgetRelay(r.ID) })
-		}
+		a.relayRowInput(gtx, r, ui)
 		if ui.move.Clicked(gtx) {
 			a.bg(func() error { return a.be.AnnounceRelayMove(r.ID) })
 		}

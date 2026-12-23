@@ -105,6 +105,7 @@ func (a *App) RunWindow() Result {
 
 // closeTransient drops state that must not survive a closed window.
 func (a *App) closeTransient() {
+	a.leaveHome()
 	a.mu.Lock()
 	if a.settings.cancelCap != nil {
 		a.settings.cancelCap()
@@ -119,6 +120,9 @@ func (a *App) checkMinimized() {
 	min := false
 	if h := a.hwnd.Load(); h != 0 {
 		min = iconic(uintptr(h))
+	}
+	if min {
+		a.home.onScreen = false // restored, the home screen comes on screen again
 	}
 	if a.minimized.Swap(min) != min && min && a.onMin != nil {
 		go func() {

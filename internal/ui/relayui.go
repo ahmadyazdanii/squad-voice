@@ -18,7 +18,7 @@ import (
 	"squadvoice/internal/engine"
 )
 
-// Where the room lives: the choice between this PC and a private relay, the
+// Where the room lives: starting it on this PC or on a private relay, the
 // question about opening a port on the router, and adding a relay. See
 // docs/05 (the guide), docs/11 (11.16) and docs/12 (the relay).
 
@@ -30,28 +30,22 @@ type flowPage int
 // The pages of the host flow, shown instead of the home screen.
 const (
 	flowNone flowPage = iota
-	flowChoose
+	flowNew           // New room (newroom.go)
 	flowPortAsk
-	flowRoom // the page of one room (rooms.go)
 )
 
 type hostFlow struct {
 	page    flowPage
 	pending string // where to host once the port question is answered
 	back    widget.Clickable
-	pc      widget.Clickable
-	add     widget.Clickable
-	change  widget.Clickable
 	allow   widget.Clickable
 	notNow  widget.Clickable
-	here    map[string]*relayBlockUI
-	rooms   map[roomKey]*roomRowUI
-	room    *roomPage
+	newRoom *newRoomUI
 	list    layout.List
 	// busyText says what is under way; it is read while the app is busy.
 	busyText string
 	// created and deleted are set (with a.mu held) by a finished call; the next
-	// frame of the pages acts on them.
+	// frame of the home screen or New room acts on them.
 	created *roomKey
 	deleted string
 }
@@ -63,9 +57,10 @@ type addRelayUI struct {
 	back                        widget.Clickable
 	addrTag, codeTag            struct{ _ int }
 	list                        layout.List
-	// done is set (with a.mu held) by a finished claim; the next frame closes
-	// the page.
-	done bool
+	// done is set (with a.mu held) by a finished claim, with the ID of the new
+	// relay; the next frame closes the page.
+	done  bool
+	added string
 }
 
 // relayRowUI is the state of one saved relay in Settings, Hosting.
@@ -126,8 +121,6 @@ type relayUI struct {
 
 func (a *App) initRelayUI() {
 	r := &a.rl
-	r.flow.here = map[string]*relayBlockUI{}
-	r.flow.rooms = map[roomKey]*roomRowUI{}
 	r.flow.list.Axis = layout.Vertical
 	r.add.list.Axis = layout.Vertical
 	r.add.addr.SingleLine, r.add.addr.Submit, r.add.addr.Mask, r.add.addr.MaxLen = true, true, '•', 4096
@@ -201,22 +194,6 @@ func (a *App) startHost(where, remember string, room e2e.RoomID) {
 		}
 		return a.be.HostRoomOnRelay(where, room)
 	}, nil)
-}
-
-// openChoice opens "Where should the room live?" and asks the relays for their
-// rooms.
-func (a *App) openChoice() {
-	a.rl.flow.page = flowChoose
-	a.mu.Lock()
-	a.rl.flow.created, a.rl.flow.deleted = nil, "" // of an earlier visit
-	a.mu.Unlock()
-	go func() {
-		for _, r := range a.be.Relays() {
-			_ = a.be.RefreshRooms(r.ID) // a relay that cannot say keeps what is shown
-		}
-		a.refreshData()
-		a.invalidate()
-	}()
 }
 
 // answerPort stores the answer to the port question and goes on hosting.
@@ -293,123 +270,6 @@ func (a *App) errBanner() []W {
 	return []W{func(gtx C) D {
 		return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icError, colBad, e) })
 	}}
-}
-
-// choiceCard is a card of the host choice; the remembered one has an accent
-// frame and says "Last used".
-func (a *App) choiceCard(gtx C, last bool, title string, body ...W) D {
-	border := colLine
-	if last {
-		border = colAccent
-	}
-	return layout.Inset{Bottom: 12}.Layout(gtx, func(gtx C) D {
-		return outlined(gtx, colPanel, border, 12, 14, func(gtx C) D {
-			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			kids := []layout.FlexChild{
-				layout.Rigid(func(gtx C) D {
-					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Flexed(1, func(gtx C) D { return a.label(gtx, title, 16, colText, bold) }),
-						layout.Rigid(func(gtx C) D {
-							if !last {
-								return D{}
-							}
-							return a.chip(gtx, "Last used", colAccent, mix(colPanel, colAccent, 0.18))
-						}),
-					)
-				}),
-			}
-			for _, w := range body {
-				kids = append(kids, layout.Rigid(sp(8).Layout), layout.Rigid(w))
-			}
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
-		})
-	})
-}
-
-// layoutHostChoice is the page "Where should the room live?".
-func (a *App) layoutHostChoice(gtx C, snap engine.Snapshot, s config.Settings) D {
-	f := &a.rl.flow
-	if f.back.Clicked(gtx) || a.escapePressed(gtx) {
-		f.page = flowNone
-		return a.layoutHome(gtx, snap, s)
-	}
-	a.mu.Lock()
-	created, deleted := f.created, f.deleted
-	f.created, f.deleted = nil, ""
-	a.mu.Unlock()
-	if deleted != "" {
-		f.page, f.room = flowChoose, nil
-		a.showToast(deleted + " deleted")
-	}
-	if created != nil {
-		a.openRoomPage(created.relay, created.room)
-		return a.layoutRoomPage(gtx, snap, s)
-	}
-	relays := a.be.Relays()
-	last, _ := hostChoice(s, relays)
-	if last != "" && last != config.HostOnPC {
-		if _, ok := a.lastRoom(s, last); !ok {
-			last = ""
-		}
-	}
-	if f.pc.Clicked(gtx) {
-		a.startHost(config.HostOnPC, "", e2e.RoomID{})
-	}
-	if f.add.Clicked(gtx) {
-		a.openAddRelay()
-	}
-	a.relayInput(gtx, relays)
-	busy := a.isBusy()
-
-	items := a.errBanner()
-	items = append(items, a.busyBanner(busy)...)
-	if msg := a.relaysDamagedText(); msg != "" {
-		items = append(items, func(gtx C) D {
-			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icWarning, colWarn, msg) })
-		})
-	}
-	items = append(items, a.requestCards(gtx, snap)...)
-	items = append(items,
-		func(gtx C) D {
-			return a.choiceCard(gtx, last == config.HostOnPC, "On this PC",
-				func(gtx C) D { return a.sub(gtx, "Free and simple. The room is open while you are in it.") },
-				a.bullets(
-					"Guests can see your home IP address.",
-					"A port is opened on your router, if you allow it.",
-					"It does not work behind a full-tunnel VPN, or at a provider that shares one address between customers (CGNAT).",
-				),
-				func(gtx C) D {
-					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return a.buttonIcon(gtx, &f.pc, icStar, "Host on this PC", btnPrimary, 44, !busy)
-				},
-			)
-		},
-		func(gtx C) D {
-			body := []W{
-				func(gtx C) D {
-					return a.sub(gtx, "The room stays open for remembered friends, also when you are away. Nobody sees your home IP address except the relay.")
-				},
-				a.bullets("Whoever runs the server sees who is connected and when, and their IP addresses, but not what is said, shared or written."),
-			}
-			for _, r := range relays {
-				r := r
-				views := a.roomsOf(r.ID)
-				body = append(body, func(gtx C) D { return a.relayRooms(gtx, r, views, last, s, busy) })
-			}
-			if len(relays) == 0 {
-				body = append(body, func(gtx C) D { return a.sub(gtx, "You have no relay yet.") })
-			}
-			body = append(body, func(gtx C) D {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				return a.buttonIcon(gtx, &f.add, icAdd, "Add a relay", btnSecondary, 44, !busy)
-			})
-			return a.choiceCard(gtx, last != "" && last != config.HostOnPC, "On a private relay", body...)
-		},
-	)
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx C) D { return a.pageTop(gtx, &f.back, "Where should the room live?") }),
-		layout.Flexed(1, func(gtx C) D { return a.scrollWith(gtx, &f.list, items) }),
-	)
 }
 
 // layoutPortAsk is the first-time question about opening a port.
@@ -513,20 +373,29 @@ func (a *App) claim() {
 		return
 	}
 	ad.code.SetText("")
+	var added string
 	a.run(func() error {
-		_, err := a.be.ClaimRelay(addr, code, name)
+		r, err := a.be.ClaimRelay(addr, code, name)
+		if err == nil {
+			added = r.ID
+			a.refreshData()
+		}
 		return err
-	}, func() { ad.done = true })
+	}, func() { ad.done, ad.added = true, added })
 }
 
 // layoutAddRelay is the page "Add a relay".
 func (a *App) layoutAddRelay(gtx C) D {
 	ad := &a.rl.add
 	a.mu.Lock()
-	done := ad.done
+	done, added := ad.done, ad.added
 	ad.done = false
 	a.mu.Unlock()
 	if done {
+		// Opened from New room: that page comes back with the new relay chosen.
+		if n := a.rl.flow.newRoom; a.rl.flow.page == flowNew && n != nil {
+			n.where = added
+		}
 		a.closeAddRelay()
 		a.showToast("Relay added")
 		return D{}

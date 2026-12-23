@@ -755,7 +755,7 @@ print_summary() { # PORT NOTE
   else
     printf '\n  %s%s%s\n' "$C_DIM" "$2" "$C_OFF"
   fi
-  printf '\n  In the app: Host a room -> Add a relay, paste both.\n'
+  printf '\n  In the app, on the home screen: Add a relay, paste both.\n'
   printf '  The claim code works once, for 10 minutes.\n'
   printf '  (Lost or expired? Run this installer again and choose "New claim code".)\n'
   printf '\n  %sDo not forget:%s allow UDP %s in your provider'"'"'s cloud firewall / security group too.\n' "$C_YELLOW" "$C_OFF" "$1"
@@ -1034,7 +1034,7 @@ action_reset_owner() {
   elif [ "$rc" != 0 ]; then
     die "reset-owner failed (exit code $rc)."
   fi
-  printf '\n  In the app: Host a room -> Add a relay, paste the address and this claim code.\n'
+  printf '\n  In the app, on the home screen: Add a relay, paste the address and this claim code.\n'
   printf '  The claim code works once, for 10 minutes. Show the address again with "Show relay address".\n'
 }
 

@@ -27,7 +27,7 @@
 
 <table>
 <tr>
-<td align="center" width="240"><img src="docs/images/home.png" alt="Home screen with Host and Join options" width="240"><br><sub><b>Home</b><br>Host a room or join one</sub></td>
+<td align="center" width="240"><img src="docs/images/home.png" alt="Home screen with your rooms and the invite field" width="240"><br><sub><b>Home</b><br>Your rooms, or join one</sub></td>
 <td align="center" width="240"><img src="docs/images/host.png" alt="Host panel with invites, room lock and room settings" width="240"><br><sub><b>Host panel</b><br>Invites, lock and room settings</sub></td>
 <td align="center" width="240"><img src="docs/images/room.png" alt="Room view with the user list and voice controls" width="240"><br><sub><b>Room</b><br>Users and voice controls</sub></td>
 </tr>
@@ -114,7 +114,7 @@ A secondary feature. Share one window or monitor with the room.
 
 ### Host
 
-1. Open SquadVoice and click **Host a room**. The first time, choose where the room should live: **On this PC**, or **On a private relay** (a small server you run; the room then stays open for remembered friends also when you are away, and your home IP address stays private).
+1. Open SquadVoice and click **New room**. Choose where the room should live: **This PC**, or a private relay (a small server you run; the room then stays open for remembered friends also when you are away, and your home IP address stays private).
 2. On this PC, SquadVoice asks whether it may ask your router to open a port; allow it or choose **Not now** (you can change it in **Settings → Hosting**). Allow the Windows Firewall prompt.
 3. Click the crown button at the top of the room, click **Create invite**, then **Create & copy**.
 4. Send the invite privately to one friend.
@@ -135,7 +135,7 @@ On a Linux (x86_64) server you control, run the installer as root:
 curl -fsSL https://github.com/ahmadyazdanii/squad-voice/releases/latest/download/install-relay.sh | sudo bash
 ```
 
-The installer asks whether to run the relay as a systemd service (recommended) or in a Docker container. You can also download the relay binary and set it up by hand. Then paste the relay address and claim code in the app (**Host a room → Add a relay**, or **Settings → Hosting → Add a relay**). Details are in [docs/12-relay.md](docs/12-relay.md).
+The installer asks whether to run the relay as a systemd service (recommended) or in a Docker container. You can also download the relay binary and set it up by hand. Then paste the relay address and claim code in the app (**Add a relay** on the home screen, or **Settings → Hosting → Add a relay**). Details are in [docs/12-relay.md](docs/12-relay.md).
 
 ## 🔧 Connection problems
 

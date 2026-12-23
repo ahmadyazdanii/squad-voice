@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 	"unicode/utf8"
 
 	"gioui.org/f32"
@@ -301,6 +302,25 @@ func initial(name string) string {
 		return "?"
 	}
 	return string(r)
+}
+
+// tile is the letter badge of a room: the colours of an avatar, as a rounded
+// square.
+func (a *App) tile(gtx C, name string, size unit.Dp) D {
+	px := gtx.Dp(size)
+	rrect(gtx, image.Pt(px, px), gtx.Dp(10), avatarColor(name))
+	gtx.Constraints = layout.Exact(image.Pt(px, px))
+	return layout.Center.Layout(gtx, func(gtx C) D {
+		return a.label(gtx, initial(strings.TrimPrefix(name, "\u200e")), unit.Sp(float32(size)*0.44), rgb(0xffffff), bold, oneLine)
+	})
+}
+
+// iconBadge is tile with an icon instead of a letter.
+func (a *App) iconBadge(gtx C, ic iconID, size unit.Dp) D {
+	px := gtx.Dp(size)
+	rrect(gtx, image.Pt(px, px), gtx.Dp(10), colPanel2)
+	gtx.Constraints = layout.Exact(image.Pt(px, px))
+	return layout.Center.Layout(gtx, func(gtx C) D { return a.icon(gtx, ic, size*5/9, colSub) })
 }
 
 // avatar draws a round initial badge with an optional speaking ring, on the

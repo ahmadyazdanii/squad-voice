@@ -29,6 +29,7 @@ type relayFake struct {
 	approveErr  error
 	roomErr     error
 	damaged     bool
+	refreshed   []string // the relays asked for their rooms
 }
 
 type claimCall struct{ addr, code, label string }
@@ -226,7 +227,18 @@ func (f *fakeBackend) RenameRoom(id string, room e2e.RoomID, name string) error 
 	f.rec("renameroom %s %x %s", id, room[:], name)
 	return nil
 }
-func (f *fakeBackend) RefreshRooms(string) error { return nil }
+func (f *fakeBackend) RefreshRooms(id string) error {
+	f.rmu.Lock()
+	defer f.rmu.Unlock()
+	f.refreshed = append(f.refreshed, id)
+	return nil
+}
+
+func (f *fakeBackend) refreshes() []string {
+	f.rmu.Lock()
+	defer f.rmu.Unlock()
+	return slices.Sorted(slices.Values(f.refreshed))
+}
 
 func (f *fakeBackend) CreateInviteFor(id string, room e2e.RoomID, d time.Duration, n int) (string, [8]byte, error) {
 	f.rec("invitefor %s %x %v %d", id, room[:], d, n)
