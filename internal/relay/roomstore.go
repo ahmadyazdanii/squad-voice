@@ -389,6 +389,22 @@ func (s *Store) loadRoom(owner *server.OwnerRecord) (*RoomState, error) {
 // documents. The owner and the claim code are the first room's alone.
 type roomStore struct{ *Store }
 
+// The room's server logs what these return, and a log names no room (I7).
+
+func (s roomStore) SaveRegistry(b []byte) error { return pathless(s.Store.SaveRegistry(b)) }
+func (s roomStore) SaveRules(b []byte) error    { return pathless(s.Store.SaveRules(b)) }
+func (s roomStore) SaveInvites(l []invite.Secret) error {
+	return pathless(s.Store.SaveInvites(l))
+}
+func (s roomStore) SavePasses(p server.PassState) error { return pathless(s.Store.SavePasses(p)) }
+
+func pathless(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(cause(err))
+}
+
 var errNotFirstRoom = errors.New("relay: only the first room keeps the owner")
 
 func (roomStore) SaveOwner(server.OwnerRecord) error  { return errNotFirstRoom }
