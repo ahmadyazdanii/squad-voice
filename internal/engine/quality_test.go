@@ -27,53 +27,57 @@ func (n *node) steadyAt(want, k int) bool {
 
 // A sender's quality setting changes its packet size live, without a restart.
 func TestVoiceQualityAppliesLive(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	waitFor(t, "audio", func() bool { return a.fac.c() != nil && b.fac.r() != nil })
-	a.fac.c().setAmp(0.3)
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		room(t, a, b)
+		waitFor(t, "audio", func() bool { return a.fac.c() != nil && b.fac.r() != nil })
+		a.fac.c().setAmp(0.3)
 
-	cases := []struct {
-		q    string
-		size int
-	}{{config.QualityMedium, 70}, {config.QualityLow, 50}, {config.QualityHigh, 100}, {config.QualityLow, 50}, {config.QualityMedium, 70}}
-	for _, c := range cases {
-		a.cfg.Update(func(s *config.Settings) { s.VoiceQuality = c.q })
+		cases := []struct {
+			q    string
+			size int
+		}{{config.QualityMedium, 70}, {config.QualityLow, 50}, {config.QualityHigh, 100}, {config.QualityLow, 50}, {config.QualityMedium, 70}}
+		for _, c := range cases {
+			a.cfg.Update(func(s *config.Settings) { s.VoiceQuality = c.q })
+			a.e.ApplyConfig()
+			waitFor(t, c.q+" packets", func() bool { return b.steadyAt(c.size, 25) })
+		}
+		// A value this version does not know is treated as medium.
+		a.cfg.Update(func(s *config.Settings) { s.VoiceQuality = "bogus" })
 		a.e.ApplyConfig()
-		waitFor(t, c.q+" packets", func() bool { return b.steadyAt(c.size, 25) })
-	}
-	// A value this version does not know is treated as medium.
-	a.cfg.Update(func(s *config.Settings) { s.VoiceQuality = "bogus" })
-	a.e.ApplyConfig()
-	waitFor(t, "unknown quality is medium", func() bool { return b.steadyAt(70, 25) })
-	// The default for a fresh config is medium.
-	if got := config.Default().VoiceQuality; got != config.QualityMedium {
-		t.Fatalf("default %q", got)
-	}
+		waitFor(t, "unknown quality is medium", func() bool { return b.steadyAt(70, 25) })
+		// The default for a fresh config is medium.
+		if got := config.Default().VoiceQuality; got != config.QualityMedium {
+			t.Fatalf("default %q", got)
+		}
+	})
 }
 
 // Loss reported by others turns FEC on, which raises the rate; the packet size
 // stays constant per setting (CBR) whatever is said.
 func TestAdaptiveFECChangesRate(t *testing.T) {
-	for _, c := range []struct {
-		q       string
-		off, on int
-	}{{config.QualityLow, 50, 60}, {config.QualityMedium, 70, 80}, {config.QualityHigh, 100, 100}} {
-		a := newNode(t, "Alice", func(s *config.Settings) { s.VoiceQuality = c.q })
-		b := newNode(t, "Bob", nil)
-		room(t, a, b)
-		waitFor(t, "audio", func() bool { return a.fac.c() != nil && b.fac.r() != nil })
-		a.fac.c().setAmp(0.3)
-		waitFor(t, c.q+" without loss", func() bool { return b.steadyAt(c.off, 25) })
-		a.e.testLoss.Store(10)
-		waitFor(t, c.q+" with loss", func() bool { return b.steadyAt(c.on, 25) })
-		a.e.testLoss.Store(0)
-		// 30 s of quiet are needed to turn it off: still on a second later.
-		time.Sleep(300 * time.Millisecond)
-		if !b.steadyAt(c.on, 10) {
-			t.Fatalf("%s: FEC turned off without the 30 s hold-off", c.q)
+	bubble(t, func(t *testing.T) {
+		for _, c := range []struct {
+			q       string
+			off, on int
+		}{{config.QualityLow, 50, 60}, {config.QualityMedium, 70, 80}, {config.QualityHigh, 100, 100}} {
+			a := newNode(t, "Alice", func(s *config.Settings) { s.VoiceQuality = c.q })
+			b := newNode(t, "Bob", nil)
+			room(t, a, b)
+			waitFor(t, "audio", func() bool { return a.fac.c() != nil && b.fac.r() != nil })
+			a.fac.c().setAmp(0.3)
+			waitFor(t, c.q+" without loss", func() bool { return b.steadyAt(c.off, 25) })
+			a.e.testLoss.Store(10)
+			waitFor(t, c.q+" with loss", func() bool { return b.steadyAt(c.on, 25) })
+			a.e.testLoss.Store(0)
+			// 30 s of quiet are needed to turn it off: still on a second later.
+			time.Sleep(300 * time.Millisecond)
+			if !b.steadyAt(c.on, 10) {
+				t.Fatalf("%s: FEC turned off without the 30 s hold-off", c.q)
+			}
 		}
-	}
+	})
 }
 
 func TestFECLoss(t *testing.T) {
@@ -99,77 +103,85 @@ func TestFECLoss(t *testing.T) {
 // The automatic threshold follows the room noise and is shown in the snapshot;
 // switching it off returns to the stored manual value.
 func TestAutoSensitivityThreshold(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	a.e.SetMicTest(true)
-	waitFor(t, "audio", func() bool { return a.fac.c() != nil })
-	a.fac.c().setAmp(0.0012) // a steady hum around -61 dBFS
-	waitFor(t, "threshold follows the hum", func() bool {
-		th := a.e.Snapshot().ThresholdDB
-		return th > -52 && th < -47
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		a.e.SetMicTest(true)
+		waitFor(t, "audio", func() bool { return a.fac.c() != nil })
+		a.fac.c().setAmp(0.0012) // a steady hum around -61 dBFS
+		waitFor(t, "threshold follows the hum", func() bool {
+			th := a.e.Snapshot().ThresholdDB
+			return th > -52 && th < -47
+		})
+		if a.e.Snapshot().Talking {
+			t.Fatal("the hum is being transmitted")
+		}
+		a.cfg.Update(func(s *config.Settings) { s.AutoSensitivity = false; s.GateThresholdDB = -42 })
+		a.e.ApplyConfig()
+		waitFor(t, "manual threshold", func() bool { return math.Abs(a.e.Snapshot().ThresholdDB+42) < 0.01 })
+		a.cfg.Update(func(s *config.Settings) { s.AutoSensitivity = true })
+		a.e.ApplyConfig()
+		waitFor(t, "automatic again", func() bool { th := a.e.Snapshot().ThresholdDB; return th > -52 && th < -47 })
 	})
-	if a.e.Snapshot().Talking {
-		t.Fatal("the hum is being transmitted")
-	}
-	a.cfg.Update(func(s *config.Settings) { s.AutoSensitivity = false; s.GateThresholdDB = -42 })
-	a.e.ApplyConfig()
-	waitFor(t, "manual threshold", func() bool { return math.Abs(a.e.Snapshot().ThresholdDB+42) < 0.01 })
-	a.cfg.Update(func(s *config.Settings) { s.AutoSensitivity = true })
-	a.e.ApplyConfig()
-	waitFor(t, "automatic again", func() bool { th := a.e.Snapshot().ThresholdDB; return th > -52 && th < -47 })
 }
 
 // Loopback traffic (the host's own client) does not count as network use.
 func TestDataMeterIgnoresLoopback(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	waitFor(t, "audio", func() bool { return a.fac.c() != nil && b.fac.r() != nil })
-	a.fac.c().setAmp(0.3)
-	waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
-	for _, n := range []*node{a, b} {
-		d := n.e.Snapshot().Data
-		if d.UpBytes != 0 || d.DownBytes != 0 || d.UpKbps != 0 || d.DownKbps != 0 {
-			t.Fatalf("%s counted loopback traffic: %+v", n.e.userName(), d)
+	bubble(t, func(t *testing.T) {
+		// Both on one machine, so that all their traffic is loopback.
+		dir := t.TempDir()
+		a := newNodeAt(t, "Alice", dir, false, nil, false, loopbackInvites)
+		b := newNodeAt(t, "Bob", t.TempDir(), false, nil, false, onMachineOf(t, dir))
+		room(t, a, b)
+		waitFor(t, "audio", func() bool { return a.fac.c() != nil && b.fac.r() != nil })
+		a.fac.c().setAmp(0.3)
+		waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+		for _, n := range []*node{a, b} {
+			d := n.e.Snapshot().Data
+			if d.UpBytes != 0 || d.DownBytes != 0 || d.UpKbps != 0 || d.DownKbps != 0 {
+				t.Fatalf("%s counted loopback traffic: %+v", n.e.userName(), d)
+			}
 		}
-	}
-	a.e.Leave()
-	if d := a.e.Snapshot().Data; d != (DataView{}) {
-		t.Fatalf("data after leaving: %+v", d)
-	}
+		a.e.Leave()
+		if d := a.e.Snapshot().Data; d != (DataView{}) {
+			t.Fatalf("data after leaving: %+v", d)
+		}
+	})
 }
 
 // What Activity reports for the settings screen changes with the threshold
 // marker and the data line, and only while the settings screen asks for detail.
 func TestActivityIncludesDataAndThresholdOnlyInDetail(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	a.e.SetMicTest(true)
-	waitFor(t, "audio", func() bool { return a.fac.c() != nil })
-	a.fac.c().setAmp(0.0012)
-	waitFor(t, "threshold settled", func() bool { th := a.e.Snapshot().ThresholdDB; return th > -52 && th < -47 })
-	a.e.SetMeterDetail(true) // the peak hold needs a few seconds to settle after the start
-	waitFor(t, "peak settled", func() bool {
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		a.e.SetMicTest(true)
+		waitFor(t, "audio", func() bool { return a.fac.c() != nil })
+		a.fac.c().setAmp(0.0012)
+		waitFor(t, "threshold settled", func() bool { th := a.e.Snapshot().ThresholdDB; return th > -52 && th < -47 })
+		a.e.SetMeterDetail(true) // the peak hold needs a few seconds to settle after the start
+		waitFor(t, "peak settled", func() bool {
+			s0 := a.e.Activity()
+			time.Sleep(150 * time.Millisecond)
+			return s0 == a.e.Activity()
+		})
+		stable := func(detail bool) bool {
+			a.e.SetMeterDetail(detail)
+			s0 := a.e.Activity()
+			time.Sleep(200 * time.Millisecond)
+			return s0 == a.e.Activity()
+		}
+		if !stable(false) {
+			t.Error("Activity changes while the settings screen is closed and nothing is happening")
+		}
+		if !stable(true) {
+			t.Error("Activity changes with a steady hum and a settled threshold")
+		}
+		// Moving the threshold moves the signature.
+		a.e.SetMeterDetail(true)
 		s0 := a.e.Activity()
-		time.Sleep(150 * time.Millisecond)
-		return s0 == a.e.Activity()
+		a.fac.c().setAmp(0.003) // threshold rises by ~15 dB within seconds
+		waitFor(t, "threshold moved", func() bool { return a.e.Activity() != s0 })
+		a.e.SetMeterDetail(false)
 	})
-	stable := func(detail bool) bool {
-		a.e.SetMeterDetail(detail)
-		s0 := a.e.Activity()
-		time.Sleep(200 * time.Millisecond)
-		return s0 == a.e.Activity()
-	}
-	if !stable(false) {
-		t.Error("Activity changes while the settings screen is closed and nothing is happening")
-	}
-	if !stable(true) {
-		t.Error("Activity changes with a steady hum and a settled threshold")
-	}
-	// Moving the threshold moves the signature.
-	a.e.SetMeterDetail(true)
-	s0 := a.e.Activity()
-	a.fac.c().setAmp(0.003) // threshold rises by ~15 dB within seconds
-	waitFor(t, "threshold moved", func() bool { return a.e.Activity() != s0 })
-	a.e.SetMeterDetail(false)
 }
 
 // The wire size is what the sender's meter counts per voice packet. Protocol v2
@@ -236,20 +248,22 @@ func TestMicTestUsesSelectedQualityOnSeparateCodec(t *testing.T) {
 
 // Nothing extra reaches the network while the test runs in a room.
 func TestMicTestInRoomSendsNothingExtra(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	waitFor(t, "audio", func() bool { return a.fac.c() != nil && b.fac.r() != nil })
-	a.e.SetMuted(true)
-	waitFor(t, "quiet", func() bool { return b.fac.r().avg(100*time.Millisecond) < 0.001 })
-	n0 := b.sizeCount()
-	a.e.SetMicTest(true)
-	a.fac.c().setAmp(0.3)
-	waitFor(t, "loopback", func() bool { return a.fac.r().avg(200*time.Millisecond) > 0.03 })
-	time.Sleep(300 * time.Millisecond)
-	if b.sizeCount() != n0 {
-		t.Fatalf("%d packets sent during the mic test while muted", b.sizeCount()-n0)
-	}
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		room(t, a, b)
+		waitFor(t, "audio", func() bool { return a.fac.c() != nil && b.fac.r() != nil })
+		a.e.SetMuted(true)
+		waitFor(t, "quiet", func() bool { return b.fac.r().avg(100*time.Millisecond) < 0.001 })
+		n0 := b.sizeCount()
+		a.e.SetMicTest(true)
+		a.fac.c().setAmp(0.3)
+		waitFor(t, "loopback", func() bool { return a.fac.r().avg(200*time.Millisecond) > 0.03 })
+		time.Sleep(300 * time.Millisecond)
+		if b.sizeCount() != n0 {
+			t.Fatalf("%d packets sent during the mic test while muted", b.sizeCount()-n0)
+		}
+	})
 }
 
 // onCapture with everything on: chain with automatic sensitivity, adaptive FEC,
@@ -309,27 +323,29 @@ func BenchmarkOnCapture(b *testing.B) {
 // row shows 0; the host's own client talks over loopback, so it gets no
 // connection line at all.
 func TestSnapshotLinkFigures(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	waitFor(t, "Bob's link figures", func() bool {
-		s := b.e.Snapshot().Self
-		return s.LinkKnown && s.UpLossPct == 0 && s.DownLossPct == 0
-	})
-	waitFor(t, "rows", func() bool {
-		u, ok := b.userByName("Alice")
-		return ok && u.PingMs >= 0 && len(b.e.Snapshot().Users) == 2
-	})
-	for _, n := range []*node{a, b} {
-		for _, u := range n.e.Snapshot().Users {
-			if u.LossPct != 0 {
-				t.Fatalf("%s shows %d%% loss for %s on a perfect link", n.e.Snapshot().Self.Name, u.LossPct, u.Name)
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		room(t, a, b)
+		waitFor(t, "Bob's link figures", func() bool {
+			s := b.e.Snapshot().Self
+			return s.LinkKnown && s.UpLossPct == 0 && s.DownLossPct == 0
+		})
+		waitFor(t, "rows", func() bool {
+			u, ok := b.userByName("Alice")
+			return ok && u.PingMs >= 0 && len(b.e.Snapshot().Users) == 2
+		})
+		for _, n := range []*node{a, b} {
+			for _, u := range n.e.Snapshot().Users {
+				if u.LossPct != 0 {
+					t.Fatalf("%s shows %d%% loss for %s on a perfect link", n.e.Snapshot().Self.Name, u.LossPct, u.Name)
+				}
 			}
 		}
-	}
-	if s := a.e.Snapshot().Self; s.LinkKnown {
-		t.Fatalf("the host's loopback link must not be shown: %+v", s)
-	}
+		if s := a.e.Snapshot().Self; s.LinkKnown {
+			t.Fatalf("the host's loopback link must not be shown: %+v", s)
+		}
+	})
 }
 
 // The voice figures are the total without the video; video never exceeds the

@@ -44,54 +44,60 @@ func netState(n *node) server.PortMapState {
 }
 
 func TestPortMappingNotAskedSendsNothingAndNeverBlocksHosting(t *testing.T) {
-	n, asked := pmNode(t, nil)
-	if err := n.e.Host(); err != nil { // not asked: hosting starts without a question
-		t.Fatal(err)
-	}
-	n.waitPhase(PhaseConnected)
-	time.Sleep(300 * time.Millisecond)
-	if netState(n) != server.PortMapNotAsked || asked.Load() != 0 {
-		t.Fatalf("state %v, asked %d", netState(n), asked.Load())
-	}
+	bubble(t, func(t *testing.T) {
+		n, asked := pmNode(t, nil)
+		if err := n.e.Host(); err != nil { // not asked: hosting starts without a question
+			t.Fatal(err)
+		}
+		n.waitPhase(PhaseConnected)
+		time.Sleep(300 * time.Millisecond)
+		if netState(n) != server.PortMapNotAsked || asked.Load() != 0 {
+			t.Fatalf("state %v, asked %d", netState(n), asked.Load())
+		}
+	})
 }
 
 func TestPortMappingChangesWhileHosting(t *testing.T) {
-	n, asked := pmNode(t, nil)
-	if err := n.e.Host(); err != nil {
-		t.Fatal(err)
-	}
-	n.waitPhase(PhaseConnected)
-	n.e.SetPortMapping(config.PortMappingOn)
-	if n.cfg.Get().PortMapping != "on" {
-		t.Fatal("not stored")
-	}
-	waitFor(t, "failed (the fake router answers nothing)", func() bool { return netState(n) == server.PortMapFailed })
-	if asked.Load() == 0 {
-		t.Fatal("permission on, but the router was not asked")
-	}
-	if n.e.Snapshot().Phase != PhaseConnected {
-		t.Fatal("the room was interrupted")
-	}
-	n.e.SetPortMapping(config.PortMappingOff)
-	waitFor(t, "off", func() bool { return netState(n) == server.PortMapOff })
-	if n.cfg.Get().PortMapping != "off" {
-		t.Fatal("not stored")
-	}
-	if n.e.Snapshot().Phase != PhaseConnected {
-		t.Fatal("the room was interrupted")
-	}
+	bubble(t, func(t *testing.T) {
+		n, asked := pmNode(t, nil)
+		if err := n.e.Host(); err != nil {
+			t.Fatal(err)
+		}
+		n.waitPhase(PhaseConnected)
+		n.e.SetPortMapping(config.PortMappingOn)
+		if n.cfg.Get().PortMapping != "on" {
+			t.Fatal("not stored")
+		}
+		waitFor(t, "failed (the fake router answers nothing)", func() bool { return netState(n) == server.PortMapFailed })
+		if asked.Load() == 0 {
+			t.Fatal("permission on, but the router was not asked")
+		}
+		if n.e.Snapshot().Phase != PhaseConnected {
+			t.Fatal("the room was interrupted")
+		}
+		n.e.SetPortMapping(config.PortMappingOff)
+		waitFor(t, "off", func() bool { return netState(n) == server.PortMapOff })
+		if n.cfg.Get().PortMapping != "off" {
+			t.Fatal("not stored")
+		}
+		if n.e.Snapshot().Phase != PhaseConnected {
+			t.Fatal("the room was interrupted")
+		}
+	})
 }
 
 func TestPortMappingOffSendsNothing(t *testing.T) {
-	n, asked := pmNode(t, func(s *config.Settings) { s.PortMapping = config.PortMappingOff })
-	if err := n.e.Host(); err != nil {
-		t.Fatal(err)
-	}
-	n.waitPhase(PhaseConnected)
-	time.Sleep(200 * time.Millisecond)
-	if netState(n) != server.PortMapOff || asked.Load() != 0 {
-		t.Fatalf("state %v, asked %d", netState(n), asked.Load())
-	}
+	bubble(t, func(t *testing.T) {
+		n, asked := pmNode(t, func(s *config.Settings) { s.PortMapping = config.PortMappingOff })
+		if err := n.e.Host(); err != nil {
+			t.Fatal(err)
+		}
+		n.waitPhase(PhaseConnected)
+		time.Sleep(200 * time.Millisecond)
+		if netState(n) != server.PortMapOff || asked.Load() != 0 {
+			t.Fatalf("state %v, asked %d", netState(n), asked.Load())
+		}
+	})
 }
 
 func TestRandomPortIsChosenOnceAndRestored(t *testing.T) {

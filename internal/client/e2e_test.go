@@ -384,6 +384,9 @@ func shareFrom(t *testing.T, r *room, a *node) {
 // watchOf makes w watch a (refreshing like a viewer does) until the key is in.
 func watchOf(t *testing.T, w, a *node) time.Duration {
 	t.Helper()
+	if w.s.TestWatchKeyed(a.uid()) {
+		t.Fatalf("%s has the share key before asking to watch", w.name)
+	}
 	t0 := time.Now()
 	eventually(t, w.name+" has the share key", func() bool {
 		_ = w.s.SendWatch(a.uid(), true)
@@ -422,8 +425,9 @@ func TestShareKeyGoesToWatchersOnly(t *testing.T) {
 		talk(t, a, w)
 		shareFrom(t, r, a)
 		d := watchOf(t, w, a)
-		// The key is there at the first look after asking (10 ms, one step).
-		if d != 10*time.Millisecond {
+		// The key is there at the first look after asking (10 ms, one step), or
+		// already at the look right after the request: the network has no delay.
+		if d > 10*time.Millisecond {
 			t.Fatalf("watching took %v to start", d)
 		}
 		for i := uint16(1); i <= 40 && w.videoFrom(a.uid()) < 5; i++ {
@@ -596,7 +600,7 @@ func TestLateWatcherGetsTheKey(t *testing.T) {
 		watchOf(t, w1, a)
 		w2 := r.join("Two", false)
 		d := watchOf(t, w2, a)
-		if d != 10*time.Millisecond {
+		if d > 10*time.Millisecond { // 0 when it arrives before the first look
 			t.Fatalf("the late watcher waited %v", d)
 		}
 		eventually(t, "late watcher sees frames", func() bool {

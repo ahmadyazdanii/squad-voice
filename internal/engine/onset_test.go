@@ -116,99 +116,103 @@ func (n *node) packetsFrom(user uint8) []tapPacket {
 // the gate: every packet of the talkspurt arrives once, in order, with
 // consecutive sequence numbers, and only the final one carries the last flag.
 func TestHeldBackOnsetFramesAreSentInOrder(t *testing.T) {
-	x, wantSent, wantLB := onsetScript(t)
-	a := aiNode(t, "Alice")
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	waitFor(t, "audio", func() bool { return a.fac.c() != nil && a.fac.c().running.Load() })
-	aliceID := a.e.Snapshot().Self.ID
-	time.Sleep(100 * time.Millisecond)
-	if n := len(b.packetsFrom(aliceID)); n != 0 {
-		t.Fatalf("%d packets before speech", n)
-	}
-	a.fac.c().setScript(x)
-	waitFor(t, "last frame", func() bool {
-		p := b.packetsFrom(aliceID)
-		return len(p) > 0 && p[len(p)-1].flags&jitter.FlagLast != 0
-	})
-	time.Sleep(200 * time.Millisecond)
-	pk := b.packetsFrom(aliceID)
-	if len(pk) != wantSent+wantLB {
-		t.Errorf("%d packets, want %d sent frames + %d held-back frames", len(pk), wantSent, wantLB)
-	}
-	lasts := 0
-	for i, p := range pk {
-		if i > 0 && p.seq != pk[i-1].seq+1 {
-			t.Fatalf("packet %d: seq %d after %d", i, p.seq, pk[i-1].seq)
+	bubble(t, func(t *testing.T) {
+		x, wantSent, wantLB := onsetScript(t)
+		a := aiNode(t, "Alice")
+		b := newNode(t, "Bob", nil)
+		room(t, a, b)
+		waitFor(t, "audio", func() bool { return a.fac.c() != nil && a.fac.c().running.Load() })
+		aliceID := a.e.Snapshot().Self.ID
+		time.Sleep(100 * time.Millisecond)
+		if n := len(b.packetsFrom(aliceID)); n != 0 {
+			t.Fatalf("%d packets before speech", n)
 		}
-		if p.flags&jitter.FlagLast != 0 {
-			lasts++
-			if i != len(pk)-1 {
-				t.Errorf("last flag on packet %d of %d", i, len(pk))
+		a.fac.c().setScript(x)
+		waitFor(t, "last frame", func() bool {
+			p := b.packetsFrom(aliceID)
+			return len(p) > 0 && p[len(p)-1].flags&jitter.FlagLast != 0
+		})
+		time.Sleep(200 * time.Millisecond)
+		pk := b.packetsFrom(aliceID)
+		if len(pk) != wantSent+wantLB {
+			t.Errorf("%d packets, want %d sent frames + %d held-back frames", len(pk), wantSent, wantLB)
+		}
+		lasts := 0
+		for i, p := range pk {
+			if i > 0 && p.seq != pk[i-1].seq+1 {
+				t.Fatalf("packet %d: seq %d after %d", i, p.seq, pk[i-1].seq)
+			}
+			if p.flags&jitter.FlagLast != 0 {
+				lasts++
+				if i != len(pk)-1 {
+					t.Errorf("last flag on packet %d of %d", i, len(pk))
+				}
 			}
 		}
-	}
-	if lasts != 1 {
-		t.Errorf("%d packets with the last flag", lasts)
-	}
-	t.Logf("%d packets, %d of them held-back onset frames", len(pk), wantLB)
+		if lasts != 1 {
+			t.Errorf("%d packets with the last flag", lasts)
+		}
+		t.Logf("%d packets, %d of them held-back onset frames", len(pk), wantLB)
+	})
 }
 
 // Nothing is sent while muted or server-muted, speech frames included; sending
 // resumes afterwards with consecutive numbers and no old frames.
 func TestNothingSentWhileMutedOrServerMuted(t *testing.T) {
-	x, _, _ := onsetScript(t)
-	a := newNode(t, "Alice", nil)
-	b := aiNode(t, "Bob")
-	room(t, a, b)
-	waitFor(t, "audio", func() bool { return b.fac.c() != nil && b.fac.c().running.Load() })
-	bobID := b.e.Snapshot().Self.ID
-	play := func(what string) {
-		b.fac.c().setScript(x)
-		time.Sleep(4*time.Second + 200*time.Millisecond)
-		_ = what
-	}
-
-	b.e.SetMuted(true)
-	waitFor(t, "muted", func() bool { return b.e.Snapshot().Self.Muted })
-	play("muted")
-	if n := len(a.packetsFrom(bobID)); n != 0 {
-		t.Fatalf("%d packets while muted", n)
-	}
-	b.e.SetMuted(false)
-
-	if err := a.e.SetServerMuted(bobID, true); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "server muted", func() bool { return b.e.Snapshot().Self.ServerMuted })
-	play("server muted")
-	if n := len(a.packetsFrom(bobID)); n != 0 {
-		t.Fatalf("%d packets while server-muted", n)
-	}
-	if b.e.Snapshot().Talking {
-		t.Error("talking while server-muted")
-	}
-	if err := a.e.SetServerMuted(bobID, false); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "server unmuted", func() bool { return !b.e.Snapshot().Self.ServerMuted })
-	time.Sleep(300 * time.Millisecond)
-
-	play("after")
-	pk := a.packetsFrom(bobID)
-	if len(pk) < 20 {
-		t.Fatalf("only %d packets after unmuting", len(pk))
-	}
-	lasts := 0
-	for i, p := range pk {
-		if i > 0 && p.seq != pk[i-1].seq+1 {
-			t.Fatalf("packet %d: seq %d after %d", i, p.seq, pk[i-1].seq)
+	bubble(t, func(t *testing.T) {
+		x, _, _ := onsetScript(t)
+		a := newNode(t, "Alice", nil)
+		b := aiNode(t, "Bob")
+		room(t, a, b)
+		waitFor(t, "audio", func() bool { return b.fac.c() != nil && b.fac.c().running.Load() })
+		bobID := b.e.Snapshot().Self.ID
+		play := func(what string) {
+			b.fac.c().setScript(x)
+			time.Sleep(4*time.Second + 200*time.Millisecond)
+			_ = what
 		}
-		if p.flags&jitter.FlagLast != 0 {
-			lasts++
+
+		b.e.SetMuted(true)
+		waitFor(t, "muted", func() bool { return b.e.Snapshot().Self.Muted })
+		play("muted")
+		if n := len(a.packetsFrom(bobID)); n != 0 {
+			t.Fatalf("%d packets while muted", n)
 		}
-	}
-	if lasts != 1 || pk[len(pk)-1].flags&jitter.FlagLast == 0 {
-		t.Errorf("last flags: %d, on the final packet: %v", lasts, pk[len(pk)-1].flags&jitter.FlagLast != 0)
-	}
+		b.e.SetMuted(false)
+
+		if err := a.e.SetServerMuted(bobID, true); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "server muted", func() bool { return b.e.Snapshot().Self.ServerMuted })
+		play("server muted")
+		if n := len(a.packetsFrom(bobID)); n != 0 {
+			t.Fatalf("%d packets while server-muted", n)
+		}
+		if b.e.Snapshot().Talking {
+			t.Error("talking while server-muted")
+		}
+		if err := a.e.SetServerMuted(bobID, false); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "server unmuted", func() bool { return !b.e.Snapshot().Self.ServerMuted })
+		time.Sleep(300 * time.Millisecond)
+
+		play("after")
+		pk := a.packetsFrom(bobID)
+		if len(pk) < 20 {
+			t.Fatalf("only %d packets after unmuting", len(pk))
+		}
+		lasts := 0
+		for i, p := range pk {
+			if i > 0 && p.seq != pk[i-1].seq+1 {
+				t.Fatalf("packet %d: seq %d after %d", i, p.seq, pk[i-1].seq)
+			}
+			if p.flags&jitter.FlagLast != 0 {
+				lasts++
+			}
+		}
+		if lasts != 1 || pk[len(pk)-1].flags&jitter.FlagLast == 0 {
+			t.Errorf("last flags: %d, on the final packet: %v", lasts, pk[len(pk)-1].flags&jitter.FlagLast != 0)
+		}
+	})
 }

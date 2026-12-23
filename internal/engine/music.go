@@ -53,7 +53,7 @@ type MusicApp struct {
 
 // musicState is the engine's music state.
 type musicState struct {
-	op sync.Mutex // serializes StartMusic, StopMusic and teardown
+	op opLock // serializes StartMusic, StopMusic and teardown
 
 	lis  *music.Listener // read by the render thread; never replaced
 	duck *music.Ducker   // render thread only

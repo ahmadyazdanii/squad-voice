@@ -10,6 +10,7 @@ import (
 	"squadvoice/internal/client"
 	"squadvoice/internal/codec"
 	"squadvoice/internal/config"
+	"squadvoice/internal/proto"
 )
 
 // legacyPeer behaves like a v1.0.0 client on the wire: 20 ms frames, always
@@ -44,10 +45,11 @@ func joinLegacy(t *testing.T, host *node, name string) *legacyPeer {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A device of its own on the test's network, with the product's timings.
+	tn := netOf(t)
 	l.s = client.New(client.Config{
-		Key: key, Name: name, Bind4: "127.0.0.1:0",
-		Timings: client.Timings{HandshakeTimeout: 450 * time.Millisecond, HandshakeRetransmit: 50 * time.Millisecond,
-			PingInterval: 100 * time.Millisecond, SilenceTimeout: testClientSilence},
+		Key: key, Name: name, Bind4: "0.0.0.0:0", Network: tn.nw.Host(tn.addr(name)),
+		Stamper: proto.NewStamper(nil, nil),
 		OnVoice: l.onVoice,
 	})
 	t.Cleanup(l.s.Close)
@@ -134,100 +136,100 @@ func (l *legacyPeer) heard(user uint8) (loud, total int) {
 // quality (with and without FEC) is heard by a v1.0.0-style receiver and by
 // the current one.
 func TestInteropWithV100(t *testing.T) {
-	a := newNode(t, "Alice", nil) // current host and receiver
-	if err := a.e.Host(); err != nil {
-		t.Fatal(err)
-	}
-	a.waitPhase(PhaseConnected)
-	waitFor(t, "audio", func() bool { return a.fac.r() != nil })
-	old := joinLegacy(t, a, "Old")
-	oldID := a.uid("Old")
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil) // current host and receiver
+		if err := a.e.Host(); err != nil {
+			t.Fatal(err)
+		}
+		a.waitPhase(PhaseConnected)
+		waitFor(t, "audio", func() bool { return a.fac.r() != nil })
+		old := joinLegacy(t, a, "Old")
+		oldID := a.uid("Old")
 
-	// 1. v1.0.0 sender -> current receiver.
-	done := make(chan struct{})
-	go func() { old.speak(1500 * time.Millisecond); close(done) }()
-	waitFor(t, "current receiver plays the v1.0.0 sender", func() bool { return a.fac.r().avg(150*time.Millisecond) > 0.05 })
-	<-done
-	rm := a.e.remoteByID(oldID)
-	if rm == nil {
-		t.Fatal("no playback state for the v1.0.0 sender")
-	}
-	st := rm.buf.Stats()
-	t.Logf("v1.0.0 -> current: %+v", st)
-	if st.Played < 60 || st.DecodeErrors != 0 || st.Rejected != 0 {
-		t.Fatalf("v1.0.0 frames not played cleanly: %+v", st)
-	}
+		// 1. v1.0.0 sender -> current receiver.
+		done := make(chan struct{})
+		go func() { old.speak(1500 * time.Millisecond); close(done) }()
+		waitFor(t, "current receiver plays the v1.0.0 sender", func() bool { return a.fac.r().avg(150*time.Millisecond) > 0.05 })
+		<-done
+		rm := a.e.remoteByID(oldID)
+		if rm == nil {
+			t.Fatal("no playback state for the v1.0.0 sender")
+		}
+		st := rm.buf.Stats()
+		t.Logf("v1.0.0 -> current: %+v", st)
+		if st.Played < 60 || st.DecodeErrors != 0 || st.Rejected != 0 {
+			t.Fatalf("v1.0.0 frames not played cleanly: %+v", st)
+		}
 
-	// 2. current sender (a second engine as guest) at every quality -> v1.0.0
-	// receiver and current receiver.
-	b := newNode(t, "Bob", nil)
-	code, err := a.e.CreateInvite(time.Hour, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := b.e.Join(code); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "pending", func() bool { return len(a.e.Snapshot().Host.Pending) == 1 })
-	if err := a.e.Allow(a.e.Snapshot().Host.Pending[0].ID, false); err != nil {
-		t.Fatal(err)
-	}
-	b.waitPhase(PhaseConnected)
-	waitFor(t, "b audio", func() bool { return b.fac.c() != nil })
-	var bobID uint8
-	waitFor(t, "bob in roster", func() bool {
-		for _, u := range old.s.Status().Roster {
-			if u.Name == "Bob" {
-				bobID = u.ID
-				return true
+		// 2. current sender (a second engine as guest) at every quality -> v1.0.0
+		// receiver and current receiver.
+		b := newNode(t, "Bob", nil)
+		code, err := a.e.CreateInvite(time.Hour, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.e.Join(code); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "pending", func() bool { return len(a.e.Snapshot().Host.Pending) == 1 })
+		if err := a.e.Allow(a.e.Snapshot().Host.Pending[0].ID, false); err != nil {
+			t.Fatal(err)
+		}
+		b.waitPhase(PhaseConnected)
+		waitFor(t, "b audio", func() bool { return b.fac.c() != nil })
+		var bobID uint8
+		waitFor(t, "bob in roster", func() bool {
+			for _, u := range old.s.Status().Roster {
+				if u.Name == "Bob" {
+					bobID = u.ID
+					return true
+				}
+			}
+			return false
+		})
+		b.fac.c().setAmp(0.3)
+		for _, c := range []struct {
+			q    string
+			loss int32
+			size int
+		}{
+			{config.QualityLow, 0, 50}, {config.QualityMedium, 0, 70}, {config.QualityHigh, 0, 100},
+			{config.QualityLow, 10, 60}, {config.QualityMedium, 10, 80}, {config.QualityHigh, 10, 100},
+		} {
+			b.cfg.Update(func(s *config.Settings) { s.VoiceQuality = c.q })
+			b.e.ApplyConfig()
+			b.e.testLoss.Store(c.loss)
+			waitFor(t, "packets of the new size", func() bool { return a.steadyAt(c.size, 20) })
+			// Measure over a number of frames: the share of loud frames among
+			// those decoded is what counts.
+			const frames = 25
+			oldLoud0, oldTotal0 := old.heard(bobID)
+			avgA := a.fac.r().avgFrames(t, frames)
+			waitFor(t, "the v1.0.0 receiver to decode frames", func() bool {
+				_, total := old.heard(bobID)
+				return total-oldTotal0 >= frames
+			})
+			oldLoud1, oldTotal1 := old.heard(bobID)
+			loud, total := oldLoud1-oldLoud0, oldTotal1-oldTotal0
+			if avgA < 0.05 {
+				t.Errorf("%s loss %d%%: current receiver hears RMS %.3f", c.q, c.loss, avgA)
+			}
+			if loud*4 < total*3 { // at least 75% of the frames carry the tone
+				t.Errorf("%s loss %d%%: the v1.0.0 receiver decoded only %d loud frames of %d", c.q, c.loss, loud, total)
 			}
 		}
-		return false
+		old.mu.Lock()
+		t.Logf("v1.0.0 receiver: packet sizes seen %v, decode failures %d", old.size, old.bad)
+		bad := old.bad
+		old.mu.Unlock()
+		if bad != 0 {
+			t.Fatalf("%d packets failed to decode at the v1.0.0 receiver", bad)
+		}
+		_ = audio.FrameSamples
 	})
-	b.fac.c().setAmp(0.3)
-	for _, c := range []struct {
-		q    string
-		loss int32
-		size int
-	}{
-		{config.QualityLow, 0, 50}, {config.QualityMedium, 0, 70}, {config.QualityHigh, 0, 100},
-		{config.QualityLow, 10, 60}, {config.QualityMedium, 10, 80}, {config.QualityHigh, 10, 100},
-	} {
-		b.cfg.Update(func(s *config.Settings) { s.VoiceQuality = c.q })
-		b.e.ApplyConfig()
-		b.e.testLoss.Store(c.loss)
-		waitFor(t, "packets of the new size", func() bool { return a.steadyAt(c.size, 20) })
-		// Measure over a number of frames, not a fixed 400 ms: on a starved
-		// machine the 20 ms senders and receivers fall behind in wall time,
-		// but the share of loud frames among those decoded does not.
-		const frames = 25
-		oldLoud0, oldTotal0 := old.heard(bobID)
-		avgA := a.fac.r().avgFrames(t, frames)
-		waitFor(t, "the v1.0.0 receiver to decode frames", func() bool {
-			_, total := old.heard(bobID)
-			return total-oldTotal0 >= frames
-		})
-		oldLoud1, oldTotal1 := old.heard(bobID)
-		loud, total := oldLoud1-oldLoud0, oldTotal1-oldTotal0
-		if avgA < 0.05 {
-			t.Errorf("%s loss %d%%: current receiver hears RMS %.3f", c.q, c.loss, avgA)
-		}
-		if loud*4 < total*3 { // at least 75% of the frames carry the tone
-			t.Errorf("%s loss %d%%: the v1.0.0 receiver decoded only %d loud frames of %d", c.q, c.loss, loud, total)
-		}
-	}
-	old.mu.Lock()
-	t.Logf("v1.0.0 receiver: packet sizes seen %v, decode failures %d", old.size, old.bad)
-	bad := old.bad
-	old.mu.Unlock()
-	if bad != 0 {
-		t.Fatalf("%d packets failed to decode at the v1.0.0 receiver", bad)
-	}
-	_ = audio.FrameSamples
 }
 
-// avgFrames returns the mean RMS of the next n frames played, however long
-// they take (up to a generous limit).
+// avgFrames returns the mean RMS of the next n frames played.
 func (r *fakeRen) avgFrames(t *testing.T, n int) float64 {
 	t.Helper()
 	r.mu.Lock()

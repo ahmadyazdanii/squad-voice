@@ -141,7 +141,7 @@ type Engine struct {
 	// opMu serializes lifecycle operations (Host, Join, Leave, teardown, Close)
 	// so a new session waits for the previous one to finish shutting down. It
 	// is never held by code that an e.mu holder waits for.
-	opMu sync.Mutex
+	opMu opLock
 
 	// Lifecycle, guarded by mu.
 	mu       sync.Mutex
@@ -240,7 +240,8 @@ func New(opt Options) (*Engine, error) {
 		}
 	}
 	e := &Engine{opt: opt, cfg: opt.Config, log: opt.Logger, fac: opt.Audio,
-		changed: make(chan struct{}, 1)}
+		changed: make(chan struct{}, 1), opMu: newOpLock()}
+	e.sh.op, e.mus.op = newOpLock(), newOpLock()
 	if opt.DataDir != "" {
 		e.stamper = proto.NewStamper(proto.FileStamps{Path: filepath.Join(opt.DataDir, "init-stamp")}, nil)
 	}

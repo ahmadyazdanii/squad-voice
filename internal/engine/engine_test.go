@@ -110,6 +110,9 @@ type fakeRen struct {
 	done       chan struct{}
 	mu         sync.Mutex
 	rms        []float64
+	// settle, in a bubble, lets the frame due at this instant be played before
+	// a window of frames is read, so that a window holds exactly its frames.
+	settle func()
 }
 
 func (r *fakeRen) Start(string) {
@@ -161,6 +164,7 @@ func (r *fakeRen) record(d time.Duration) (l, rt []float32) {
 	r.rec, r.recL, r.recR = true, nil, nil
 	r.mu.Unlock()
 	time.Sleep(d)
+	r.settle()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.rec = false
@@ -182,6 +186,7 @@ func (r *fakeRen) avg(d time.Duration) float64 {
 	start := len(r.rms)
 	r.mu.Unlock()
 	time.Sleep(d)
+	r.settle()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.rms) == start {
@@ -201,6 +206,8 @@ type fakeFactory struct {
 	// amp0 is the loudness of the tone from the very first frame of every new
 	// capture stream (0: silence until a test calls setAmp).
 	amp0 float64
+	// settle is handed to every render stream (see fakeRen.settle).
+	settle func()
 }
 
 func (f *fakeFactory) NewCapture(on func([]float32), _ func(audio.State)) audio.CaptureStream {
@@ -213,7 +220,7 @@ func (f *fakeFactory) NewCapture(on func([]float32), _ func(audio.State)) audio.
 func (f *fakeFactory) NewRender(fill func([]float32), _ func(audio.State)) audio.RenderStream {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.ren = &fakeRen{fill: fill}
+	f.ren = &fakeRen{fill: fill, settle: f.settle}
 	return f.ren
 }
 func (f *fakeFactory) c() *fakeCap { f.mu.Lock(); defer f.mu.Unlock(); return f.cap }
@@ -271,33 +278,25 @@ func newNodeWith(t *testing.T, name string, tweak func(*config.Settings), realAu
 // newNodeAt builds a node whose data directory is dir. With persist the
 // settings are read from and saved to dir, so a second node on the same dir
 // behaves like an app restart.
-// The silence timeouts of the test nodes, their servers and harness relays.
-// They are short so that a lost peer shows quickly, but longer than a busy CI
-// runner can leave the whole test process without a CPU: at 600 ms (client)
-// and 1.5 s (server, relay) a stall made a client drop a live link and
-// reconnect, and a relay call in that moment failed with "the relay does not
-// answer" (seen on main's run of 7acaa6e; stalls of 0.6 to 4.5 s measured
-// locally under load).
-const (
-	testClientSilence = 2 * time.Second
-	testServerSilence = 4 * time.Second
-)
-
-// newRelay starts a harness relay. Its silence timeout is the product's (10 s,
-// the harness default), not testServerSilence: a relay that a stalled test
-// process makes drop its owner ignores every invite until the owner is back,
-// and one that drops a guest or a member ends their place in the room. With
-// 4 s, a stall of 6.5 s (the whole process frozen) reaped sessions of live
-// peers; the relay's own guard skips only the first expiry round after a stall.
-// A test that waits for the relay's silence timeout sets it in its Options.
+// newRelay starts a harness relay with the product's timings, on the network of
+// the bubble the test runs in. A second relay of one test needs a Listen of its
+// own.
 func newRelay(t *testing.T, o relaytest.Options) *relaytest.Relay {
 	t.Helper()
+	if n := netOf(t); n != nil {
+		o.Net = n.nw
+	}
 	return relaytest.New(t, o)
 }
 
+// newNodeAt builds a node whose data directory is dir. With persist the
+// settings are read from and saved to dir, so a second node on the same dir
+// behaves like an app restart. In a bubble the node is on the in-memory network
+// (testNet.options), else on real sockets over loopback; the timings are the
+// product's either way.
 func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.Settings), realAudio bool, optFns ...func(*Options)) *node {
 	t.Helper()
-	n := &node{t: t, fac: &fakeFactory{}}
+	n := &node{t: t, fac: &fakeFactory{settle: func() { settled(t) }}}
 	cfgPath := ""
 	if persist {
 		cfgPath = filepath.Join(dir, "config.json")
@@ -315,14 +314,8 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 	})
 	opts := Options{
 		DataDir: dir, Config: n.cfg, Audio: audioFor(n, realAudio),
-		VoiceTap: n.tap,
-		KeyState: func(vk uint8) bool { return vk == 5 && n.ptt.Load() },
-		ClientTimings: client.Timings{
-			HandshakeTimeout: 450 * time.Millisecond, HandshakeRetransmit: 50 * time.Millisecond,
-			PingInterval: 100 * time.Millisecond, SilenceTimeout: testClientSilence,
-			BackoffStart: 30 * time.Millisecond, BackoffMax: 150 * time.Millisecond,
-			ReconnectGiveUp: 6 * time.Second,
-		},
+		VoiceTap:    n.tap,
+		KeyState:    func(vk uint8) bool { return vk == 5 && n.ptt.Load() },
 		ClientBind4: "127.0.0.1:0",
 		ServerHook: func(c *server.Config) {
 			l, err := net.ListenPacket("udp4", "127.0.0.1:0")
@@ -334,13 +327,10 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 			c.Listen4, c.DisableIPv6 = addr.String(), true
 			c.Candidates = []netip.AddrPort{addr}
 			c.NAT = server.NATConfig{DisableSTUN: true}
-			c.Timings = server.Timings{
-				UnconfirmedTTL: 800 * time.Millisecond, SilenceTimeout: testServerSilence,
-				WaitingTimeout: 5 * time.Second, RosterInterval: 100 * time.Millisecond,
-				StatusInterval: 100 * time.Millisecond, Tick: 20 * time.Millisecond,
-				LinkStatsInterval: 100 * time.Millisecond,
-			}
 		},
+	}
+	if tn := netOf(t); tn != nil {
+		tn.options(dir)(&opts)
 	}
 	for _, f := range optFns {
 		f(&opts)
@@ -354,16 +344,10 @@ func newNodeAt(t *testing.T, name, dir string, persist bool, tweak func(*config.
 	return n
 }
 
+// waitFor waits until f holds, at most 15 s (of virtual time in a bubble).
 func waitFor(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if f() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("timeout waiting for %s", what)
+	waitWithin(t, 15*time.Second, what, f)
 }
 
 func (n *node) waitPhase(p Phase) {
@@ -425,262 +409,281 @@ func room(t *testing.T, host *node, guests ...*node) {
 }
 
 func TestVoiceFanOutAndNoEcho(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	c := newNode(t, "Carol", nil)
-	room(t, a, b, c)
-	waitFor(t, "audio", func() bool { return a.fac.c() != nil && b.fac.r() != nil && c.fac.r() != nil })
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		c := newNode(t, "Carol", nil)
+		room(t, a, b, c)
+		waitFor(t, "audio", func() bool { return a.fac.c() != nil && b.fac.r() != nil && c.fac.r() != nil })
 
-	a.fac.c().setAmp(0.3)
-	waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
-	waitFor(t, "C hears A", func() bool { return c.fac.r().avg(200*time.Millisecond) > 0.03 })
-	if v := a.fac.r().avg(400 * time.Millisecond); v > 0.001 {
-		t.Fatalf("A hears itself: %v", v)
-	}
-	waitFor(t, "B sees Alice speaking", func() bool { u, ok := b.userByName("Alice"); return ok && u.Speaking && u.Host })
-	waitFor(t, "self speaking indicator", func() bool { return a.e.Snapshot().Self.Speaking })
+		a.fac.c().setAmp(0.3)
+		waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+		waitFor(t, "C hears A", func() bool { return c.fac.r().avg(200*time.Millisecond) > 0.03 })
+		if v := a.fac.r().avg(400 * time.Millisecond); v > 0.001 {
+			t.Fatalf("A hears itself: %v", v)
+		}
+		waitFor(t, "B sees Alice speaking", func() bool { u, ok := b.userByName("Alice"); return ok && u.Speaking && u.Host })
+		waitFor(t, "self speaking indicator", func() bool { return a.e.Snapshot().Self.Speaking })
 
-	// A guest talking reaches the host and the other guest, not itself.
-	a.fac.c().setAmp(0)
-	b.fac.c().setAmp(0.3)
-	waitFor(t, "A hears B", func() bool { return a.fac.r().avg(200*time.Millisecond) > 0.03 })
-	waitFor(t, "C hears B", func() bool { return c.fac.r().avg(200*time.Millisecond) > 0.03 })
-	if v := b.fac.r().avg(400 * time.Millisecond); v > 0.001 {
-		t.Fatalf("B hears itself: %v", v)
-	}
+		// A guest talking reaches the host and the other guest, not itself.
+		a.fac.c().setAmp(0)
+		b.fac.c().setAmp(0.3)
+		waitFor(t, "A hears B", func() bool { return a.fac.r().avg(200*time.Millisecond) > 0.03 })
+		waitFor(t, "C hears B", func() bool { return c.fac.r().avg(200*time.Millisecond) > 0.03 })
+		if v := b.fac.r().avg(400 * time.Millisecond); v > 0.001 {
+			t.Fatalf("B hears itself: %v", v)
+		}
+	})
 }
 
 func TestMuteSendsLastFrame(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	a.fac.c().setAmp(0.3)
-	waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
-	aliceID := a.e.Snapshot().Self.ID
-	rm := b.e.remoteByID(aliceID)
-	if rm == nil {
-		t.Fatal("no remote for Alice at B")
-	}
-	before := rm.buf.Stats()
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		room(t, a, b)
+		a.fac.c().setAmp(0.3)
+		waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+		aliceID := a.e.Snapshot().Self.ID
+		rm := b.e.remoteByID(aliceID)
+		if rm == nil {
+			t.Fatal("no remote for Alice at B")
+		}
+		before := rm.buf.Stats()
 
-	a.e.SetMuted(true)
-	waitFor(t, "silence", func() bool { return b.fac.r().avg(100*time.Millisecond) < 0.001 })
-	waitFor(t, "B sees mute", func() bool { u, _ := b.userByName("Alice"); return u.Muted })
-	st := rm.buf.Stats()
-	// A run-out needs 5 concealed frames in a row; the last frame ends the
-	// talkspurt without one. A late frame on a loaded machine may still be
-	// concealed once or twice mid-talkspurt, which is not what is tested.
-	if st.RunOuts != before.RunOuts || st.Concealed-before.Concealed >= 5 {
-		t.Fatalf("talkspurt must end with a last frame, not PLC run-out: before %+v after %+v", before, st)
-	}
-	waitFor(t, "speaking indicator off", func() bool { u, _ := b.userByName("Alice"); return !u.Speaking })
+		a.e.SetMuted(true)
+		waitFor(t, "silence", func() bool { return b.fac.r().avg(100*time.Millisecond) < 0.001 })
+		waitFor(t, "B sees mute", func() bool { u, _ := b.userByName("Alice"); return u.Muted })
+		st := rm.buf.Stats()
+		// The last frame ends the talkspurt: nothing is concealed after it and the
+		// buffer does not run out.
+		if st.RunOuts != before.RunOuts || st.Concealed != before.Concealed {
+			t.Fatalf("talkspurt must end with a last frame, not PLC run-out: before %+v after %+v", before, st)
+		}
+		waitFor(t, "speaking indicator off", func() bool { u, _ := b.userByName("Alice"); return !u.Speaking })
 
-	a.e.SetMuted(false)
-	waitFor(t, "voice returns", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+		a.e.SetMuted(false)
+		waitFor(t, "voice returns", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+	})
 }
 
 func TestDeafen(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	a.fac.c().setAmp(0.3)
-	waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		room(t, a, b)
+		a.fac.c().setAmp(0.3)
+		waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
 
-	b.e.SetDeafened(true)
-	if !b.e.Snapshot().Muted || !b.e.Snapshot().Deafened {
-		t.Fatal("deafen must also mute")
-	}
-	// Audio that was already queued for the speaker when the switch was thrown
-	// may still play out for a moment; after that it must stay silent.
-	waitFor(t, "silence after the queue ran out", func() bool { return b.fac.r().avg(60*time.Millisecond) == 0 })
-	if v := b.fac.r().avg(300 * time.Millisecond); v != 0 {
-		t.Fatalf("deafened output must be silence, got %v", v)
-	}
-	waitFor(t, "A sees B deafened", func() bool { u, _ := a.userByName("Bob"); return u.Deafened && u.Muted })
+		b.e.SetDeafened(true)
+		if !b.e.Snapshot().Muted || !b.e.Snapshot().Deafened {
+			t.Fatal("deafen must also mute")
+		}
+		// Audio that was already queued for the speaker when the switch was thrown
+		// may still play out for a moment; after that it must stay silent.
+		waitFor(t, "silence after the queue ran out", func() bool { return b.fac.r().avg(60*time.Millisecond) == 0 })
+		if v := b.fac.r().avg(300 * time.Millisecond); v != 0 {
+			t.Fatalf("deafened output must be silence, got %v", v)
+		}
+		waitFor(t, "A sees B deafened", func() bool { u, _ := a.userByName("Bob"); return u.Deafened && u.Muted })
 
-	// Unmuting while deafened undeafens.
-	b.e.SetMuted(false)
-	if b.e.Snapshot().Deafened {
-		t.Fatal("unmute must undeafen")
-	}
-	waitFor(t, "B hears again", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+		// Unmuting while deafened undeafens.
+		b.e.SetMuted(false)
+		if b.e.Snapshot().Deafened {
+			t.Fatal("unmute must undeafen")
+		}
+		waitFor(t, "B hears again", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+	})
 }
 
 func TestLocalVolumeAndMute(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	c := newNode(t, "Carol", nil)
-	room(t, a, b, c)
-	a.fac.c().setAmp(0.3)
-	waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
-	full := b.fac.r().avg(500 * time.Millisecond)
-	aliceID := b.uid("Alice")
-	b.e.SetUserVolume(aliceID, 50)
-	half := b.fac.r().avg(500 * time.Millisecond)
-	if half < full*0.35 || half > full*0.65 {
-		t.Fatalf("50%% volume: full %v half %v", full, half)
-	}
-	b.e.SetUserMuted(aliceID, true)
-	if v := b.fac.r().avg(300 * time.Millisecond); v > 0.001 {
-		t.Fatalf("local mute: %v", v)
-	}
-	waitFor(t, "snapshot shows local mute and volume", func() bool {
-		u, _ := b.userByName("Alice")
-		return u.LocalMuted && u.VolumePct == 50
-	})
-	// Carol is unaffected by Bob's local settings.
-	if v := c.fac.r().avg(300 * time.Millisecond); v < 0.03 {
-		t.Fatalf("carol should still hear Alice: %v", v)
-	}
-	// Preferences persist per host key and name.
-	found := false
-	for _, p := range b.cfg.Get().Users {
-		if p.Percent == 50 && p.Muted {
-			found = true
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		c := newNode(t, "Carol", nil)
+		room(t, a, b, c)
+		a.fac.c().setAmp(0.3)
+		waitFor(t, "B hears A", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+		full := b.fac.r().avg(500 * time.Millisecond)
+		aliceID := b.uid("Alice")
+		b.e.SetUserVolume(aliceID, 50)
+		half := b.fac.r().avg(500 * time.Millisecond)
+		if half < full*0.35 || half > full*0.65 {
+			t.Fatalf("50%% volume: full %v half %v", full, half)
 		}
-	}
-	if !found {
-		t.Fatal("user preference not stored")
-	}
+		b.e.SetUserMuted(aliceID, true)
+		if v := b.fac.r().avg(300 * time.Millisecond); v > 0.001 {
+			t.Fatalf("local mute: %v", v)
+		}
+		waitFor(t, "snapshot shows local mute and volume", func() bool {
+			u, _ := b.userByName("Alice")
+			return u.LocalMuted && u.VolumePct == 50
+		})
+		// Carol is unaffected by Bob's local settings.
+		if v := c.fac.r().avg(300 * time.Millisecond); v < 0.03 {
+			t.Fatalf("carol should still hear Alice: %v", v)
+		}
+		// Preferences persist per host key and name.
+		found := false
+		for _, p := range b.cfg.Get().Users {
+			if p.Percent == 50 && p.Muted {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("user preference not stored")
+		}
+	})
 }
 
 func TestWaitingUserIsIsolated(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	d := newNode(t, "Dave", nil)
-	room(t, a)
-	a.fac.c().setAmp(0.3)
-	d.fac.c() // not yet created
-	code, err := a.e.CreateInvite(time.Hour, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.e.Join(code); err != nil {
-		t.Fatal(err)
-	}
-	d.waitPhase(PhaseWaiting)
-	waitFor(t, "pending", func() bool { return len(a.e.Snapshot().Host.Pending) == 1 })
-	if d.fac.c() != nil || d.fac.r() != nil {
-		t.Fatal("a waiting user must not open audio streams")
-	}
-	time.Sleep(400 * time.Millisecond)
-	if n := len(a.e.Snapshot().Users); n != 1 {
-		t.Fatalf("waiting user must not be in the roster: %d users", n)
-	}
-	p := a.e.Snapshot().Host.Pending[0]
-	if err := a.e.Deny(p.ID); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "denied", func() bool {
-		s := d.e.Snapshot()
-		return s.Phase == PhaseIdle && s.EndReason == client.ReasonDenied
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		d := newNode(t, "Dave", nil)
+		room(t, a)
+		a.fac.c().setAmp(0.3)
+		d.fac.c() // not yet created
+		code, err := a.e.CreateInvite(time.Hour, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.e.Join(code); err != nil {
+			t.Fatal(err)
+		}
+		d.waitPhase(PhaseWaiting)
+		waitFor(t, "pending", func() bool { return len(a.e.Snapshot().Host.Pending) == 1 })
+		if d.fac.c() != nil || d.fac.r() != nil {
+			t.Fatal("a waiting user must not open audio streams")
+		}
+		time.Sleep(400 * time.Millisecond)
+		if n := len(a.e.Snapshot().Users); n != 1 {
+			t.Fatalf("waiting user must not be in the roster: %d users", n)
+		}
+		p := a.e.Snapshot().Host.Pending[0]
+		if err := a.e.Deny(p.ID); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "denied", func() bool {
+			s := d.e.Snapshot()
+			return s.Phase == PhaseIdle && s.EndReason == client.ReasonDenied
+		})
+		if d.e.Snapshot().EndText == "" {
+			t.Fatal("end text missing")
+		}
+		// The idle state can show before teardown finishes; a dismissal made in
+		// that window must stay dismissed once teardown completes.
+		d.e.DismissEnded()
+		if d.e.Snapshot().EndReason != client.ReasonNone {
+			t.Fatal("dismiss")
+		}
+		d.e.opMu.Lock() // teardown holds opMu; once we get it, teardown is done
+		d.e.opMu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		if d.e.Snapshot().EndReason != client.ReasonNone {
+			t.Fatal("dismissed end came back after teardown")
+		}
 	})
-	if d.e.Snapshot().EndText == "" {
-		t.Fatal("end text missing")
-	}
-	// The idle state can show before teardown finishes; a dismissal made in
-	// that window must stay dismissed once teardown completes.
-	d.e.DismissEnded()
-	if d.e.Snapshot().EndReason != client.ReasonNone {
-		t.Fatal("dismiss")
-	}
-	d.e.opMu.Lock() // teardown holds opMu; once we get it, teardown is done
-	d.e.opMu.Unlock()
-	time.Sleep(50 * time.Millisecond)
-	if d.e.Snapshot().EndReason != client.ReasonNone {
-		t.Fatal("dismissed end came back after teardown")
-	}
 }
 
 func TestLeaveAndHostClose(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	c := newNode(t, "Carol", nil)
-	room(t, a, b, c)
-	cr := c.fac.r()
-	c.e.Leave()
-	if c.e.Snapshot().Phase != PhaseIdle {
-		t.Fatal("leave must go idle")
-	}
-	waitFor(t, "audio stop after leave", func() bool { return !cr.running.Load() })
-	waitFor(t, "roster shrinks", func() bool { return len(a.e.Snapshot().Users) == 2 })
-	waitFor(t, "remote dropped", func() bool { return b.e.nRemote == 1 })
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		c := newNode(t, "Carol", nil)
+		room(t, a, b, c)
+		cr := c.fac.r()
+		c.e.Leave()
+		if c.e.Snapshot().Phase != PhaseIdle {
+			t.Fatal("leave must go idle")
+		}
+		waitFor(t, "audio stop after leave", func() bool { return !cr.running.Load() })
+		waitFor(t, "roster shrinks", func() bool { return len(a.e.Snapshot().Users) == 2 })
+		waitFor(t, "remote dropped", func() bool { return b.e.nRemote == 1 })
 
-	a.e.Leave() // host leaves: the server stops and the guest is told
-	waitFor(t, "guest ended", func() bool {
-		s := b.e.Snapshot()
-		return s.Phase == PhaseIdle && s.EndReason == client.ReasonHostClosed
+		a.e.Leave() // host leaves: the server stops and the guest is told
+		waitFor(t, "guest ended", func() bool {
+			s := b.e.Snapshot()
+			return s.Phase == PhaseIdle && s.EndReason == client.ReasonHostClosed
+		})
+		waitFor(t, "guest audio stop", func() bool { return b.fac.r() == nil || !b.fac.r().running.Load() })
+		// The engine can host again afterwards.
+		if err := a.e.Host(); err != nil {
+			t.Fatal(err)
+		}
+		a.waitPhase(PhaseConnected)
 	})
-	waitFor(t, "guest audio stop", func() bool { return b.fac.r() == nil || !b.fac.r().running.Load() })
-	// The engine can host again afterwards.
-	if err := a.e.Host(); err != nil {
-		t.Fatal(err)
-	}
-	a.waitPhase(PhaseConnected)
 }
 
 func TestPTT(t *testing.T) {
-	a := newNode(t, "Alice", func(s *config.Settings) { s.GateMode = config.GatePTT })
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	a.fac.c().setAmp(0.3)
-	if v := b.fac.r().avg(400 * time.Millisecond); v > 0.001 {
-		t.Fatalf("PTT not held but audio sent: %v", v)
-	}
-	a.ptt.Store(true)
-	waitFor(t, "audio with PTT", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
-	a.ptt.Store(false)
-	waitFor(t, "silence after release", func() bool { return b.fac.r().avg(200*time.Millisecond) < 0.001 })
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", func(s *config.Settings) { s.GateMode = config.GatePTT })
+		b := newNode(t, "Bob", nil)
+		room(t, a, b)
+		a.fac.c().setAmp(0.3)
+		if v := b.fac.r().avg(400 * time.Millisecond); v > 0.001 {
+			t.Fatalf("PTT not held but audio sent: %v", v)
+		}
+		a.ptt.Store(true)
+		waitFor(t, "audio with PTT", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+		a.ptt.Store(false)
+		waitFor(t, "silence after release", func() bool { return b.fac.r().avg(200*time.Millisecond) < 0.001 })
+	})
 }
 
 func TestServerMuteAndKick(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	bobID := a.uid("Bob")
-	b.fac.c().setAmp(0.3)
-	waitFor(t, "A hears B", func() bool { return a.fac.r().avg(200*time.Millisecond) > 0.03 })
-	if err := a.e.SetServerMuted(bobID, true); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "server mute", func() bool { return a.fac.r().avg(200*time.Millisecond) < 0.001 })
-	waitFor(t, "B sees server mute", func() bool { return b.e.Snapshot().Self.ServerMuted })
-	if err := a.e.Kick(bobID); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "kicked", func() bool { return b.e.Snapshot().EndReason == client.ReasonKicked })
-	if err := b.e.Kick(1); err != ErrNotHosting {
-		t.Fatalf("non-host kick: %v", err)
-	}
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		room(t, a, b)
+		bobID := a.uid("Bob")
+		b.fac.c().setAmp(0.3)
+		waitFor(t, "A hears B", func() bool { return a.fac.r().avg(200*time.Millisecond) > 0.03 })
+		if err := a.e.SetServerMuted(bobID, true); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "server mute", func() bool { return a.fac.r().avg(200*time.Millisecond) < 0.001 })
+		waitFor(t, "B sees server mute", func() bool { return b.e.Snapshot().Self.ServerMuted })
+		if err := a.e.Kick(bobID); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "kicked", func() bool { return b.e.Snapshot().EndReason == client.ReasonKicked })
+		if err := b.e.Kick(1); err != ErrNotHosting {
+			t.Fatalf("non-host kick: %v", err)
+		}
+	})
 }
 
 func TestMicTestIsLocalOnly(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	b.e.SetDeafened(true) // silence B so it cannot hear anything but its own test
-	b.e.SetDeafened(false)
-	b.e.SetMuted(true) // the test works even when muted, and nothing is sent
-	b.e.SetMicTest(true)
-	b.fac.c().setAmp(0.3)
-	waitFor(t, "loopback", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
-	if v := a.fac.r().avg(400 * time.Millisecond); v > 0.001 {
-		t.Fatalf("mic test leaked to the room: %v", v)
-	}
-	b.e.SetMicTest(false)
-	waitFor(t, "loopback off", func() bool { return b.fac.r().avg(200*time.Millisecond) < 0.001 })
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		room(t, a, b)
+		b.e.SetDeafened(true) // silence B so it cannot hear anything but its own test
+		b.e.SetDeafened(false)
+		b.e.SetMuted(true) // the test works even when muted, and nothing is sent
+		b.e.SetMicTest(true)
+		b.fac.c().setAmp(0.3)
+		waitFor(t, "loopback", func() bool { return b.fac.r().avg(200*time.Millisecond) > 0.03 })
+		if v := a.fac.r().avg(400 * time.Millisecond); v > 0.001 {
+			t.Fatalf("mic test leaked to the room: %v", v)
+		}
+		b.e.SetMicTest(false)
+		waitFor(t, "loopback off", func() bool { return b.fac.r().avg(200*time.Millisecond) < 0.001 })
+	})
 }
 
 func TestMicTestWithoutRoom(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	a.e.SetMicTest(true)
-	waitFor(t, "streams", func() bool { return a.fac.c() != nil && a.fac.r() != nil })
-	a.fac.c().setAmp(0.3)
-	waitFor(t, "loopback", func() bool { return a.fac.r().avg(200*time.Millisecond) > 0.03 })
-	waitFor(t, "level", func() bool { return a.e.Snapshot().MicLevelDB > -30 })
-	a.e.SetMicTest(false)
-	if a.fac.c().running.Load() {
-		t.Fatal("streams must stop with the test when not in a room")
-	}
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		a.e.SetMicTest(true)
+		waitFor(t, "streams", func() bool { return a.fac.c() != nil && a.fac.r() != nil })
+		a.fac.c().setAmp(0.3)
+		waitFor(t, "loopback", func() bool { return a.fac.r().avg(200*time.Millisecond) > 0.03 })
+		waitFor(t, "level", func() bool { return a.e.Snapshot().MicLevelDB > -30 })
+		a.e.SetMicTest(false)
+		if a.fac.c().running.Load() {
+			t.Fatal("streams must stop with the test when not in a room")
+		}
+	})
 }
 
 func TestRenderDoesNotAllocate(t *testing.T) {
@@ -740,35 +743,40 @@ func TestRemoteReuseOfIDResets(t *testing.T) {
 }
 
 func TestCloseWhileHostingIsFast(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	room(t, a, b)
-	a.e.SetMicTest(true)
-	start := time.Now()
-	a.e.Close()
-	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("close took %v", d)
-	}
-	waitFor(t, "guest told", func() bool { return b.e.Snapshot().EndReason == client.ReasonHostClosed })
-	if a.fac.r().running.Load() || a.fac.c().running.Load() {
-		t.Fatal("audio still running after Close")
-	}
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		room(t, a, b)
+		a.e.SetMicTest(true)
+		start := time.Now()
+		a.e.Close()
+		// Nothing in Close waits for a timer: it takes no virtual time.
+		if d := time.Since(start); d != 0 {
+			t.Fatalf("close took %v", d)
+		}
+		waitFor(t, "guest told", func() bool { return b.e.Snapshot().EndReason == client.ReasonHostClosed })
+		if a.fac.r().running.Load() || a.fac.c().running.Load() {
+			t.Fatal("audio still running after Close")
+		}
+	})
 }
 
 func TestStateAnnouncedOnNewSession(t *testing.T) {
-	a := newNode(t, "Alice", nil)
-	b := newNode(t, "Bob", nil)
-	c := newNode(t, "Carol", nil)
-	b.e.SetMuted(true) // before any session exists
-	c.e.SetDeafened(true)
-	room(t, a, b, c)
-	waitFor(t, "Bob muted at host", func() bool { u, _ := a.userByName("Bob"); return u.Muted && !u.Deafened })
-	waitFor(t, "Carol deafened at host", func() bool { u, _ := a.userByName("Carol"); return u.Deafened })
-	// Bob's tone must not be sent while muted from the start.
-	b.fac.c().setAmp(0.3)
-	if v := a.fac.r().avg(400 * time.Millisecond); v > 0.001 {
-		t.Fatalf("muted guest was heard: %v", v)
-	}
+	bubble(t, func(t *testing.T) {
+		a := newNode(t, "Alice", nil)
+		b := newNode(t, "Bob", nil)
+		c := newNode(t, "Carol", nil)
+		b.e.SetMuted(true) // before any session exists
+		c.e.SetDeafened(true)
+		room(t, a, b, c)
+		waitFor(t, "Bob muted at host", func() bool { u, _ := a.userByName("Bob"); return u.Muted && !u.Deafened })
+		waitFor(t, "Carol deafened at host", func() bool { u, _ := a.userByName("Carol"); return u.Deafened })
+		// Bob's tone must not be sent while muted from the start.
+		b.fac.c().setAmp(0.3)
+		if v := a.fac.r().avg(400 * time.Millisecond); v > 0.001 {
+			t.Fatalf("muted guest was heard: %v", v)
+		}
+	})
 }
 
 // audioFor returns the fake factory, or nil for the real WASAPI one.

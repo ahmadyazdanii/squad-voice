@@ -93,7 +93,7 @@ type MyShareView struct {
 
 // shareState is the engine's screen sharing state.
 type shareState struct {
-	op sync.Mutex // serializes StartShare, StopShare and teardown
+	op opLock // serializes StartShare, StopShare and teardown
 
 	mu       sync.Mutex
 	sharer   *share.Sharer
