@@ -224,6 +224,10 @@ type Settings struct {
 	// HostOn is the last choice of where to host: "" (not chosen yet), "pc", or
 	// the ID of a saved relay.
 	HostOn string `json:"hostOn"`
+	// HostRoom is the room of the relay in HostOn that was used last, as 32 hex
+	// digits; empty is its first room. A field of its own, so that an older
+	// version still reads HostOn.
+	HostRoom string `json:"hostRoom,omitempty"`
 
 	Hotkeys Hotkeys `json:"hotkeys"`
 
@@ -342,6 +346,9 @@ func (s *Settings) clamp() {
 	}
 	if len(s.HostOn) > maxHostOn {
 		s.HostOn = ""
+	}
+	if len(s.HostRoom) > maxHostOn {
+		s.HostOn, s.HostRoom = "", "" // never another room than the one chosen
 	}
 	if s.RandomPort && (s.Port < RandomPortMin || s.Port > RandomPortMax) {
 		s.RandomPort = false // the port was changed by hand

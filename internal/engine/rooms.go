@@ -70,6 +70,9 @@ type RoomView struct {
 	State   RoomState
 	Sync    RoomSync
 	Waiting int
+	// Members is how many people a further room remembers: in this PC's store of
+	// that room, or for RoomNotHere as the relay counts them. 0 for the first.
+	Members int
 	// UndoPending: a failed approval is not taken back on the relay yet.
 	UndoPending bool
 }
@@ -142,6 +145,11 @@ func (e *Engine) RelayRooms(id string) ([]RoomView, error) {
 			v.Sync = RoomGoneOnRelay
 		}
 		v.Waiting = entry.Waiting
+		if !v.First {
+			if r, err := e.homes.Further(room); err == nil {
+				v.Members = len(r.Members().List())
+			}
+		}
 		o := e.outsideRoomOf(ref)
 		switch {
 		case v.Here:
@@ -181,7 +189,7 @@ func (e *Engine) RelayRooms(id string) ([]RoomView, error) {
 	}
 	for _, r := range list {
 		if !known[r.ID] && !r.First {
-			out = append(out, RoomView{Relay: id, Room: r.ID, Sync: RoomNotHere, Waiting: r.Waiting})
+			out = append(out, RoomView{Relay: id, Room: r.ID, Sync: RoomNotHere, Waiting: r.Waiting, Members: r.Members})
 		}
 	}
 	return out, nil

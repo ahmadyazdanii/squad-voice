@@ -598,3 +598,35 @@ func TestRoomsNothingHostedMeansTheFirstRoom(t *testing.T) {
 		w.data(t, second).mustEqual(t, was)
 	})
 }
+
+// RoomView.Members counts the people of that room's own store, for the question
+// before deleting it.
+func TestRoomsViewCountsTheMembersOfThatRoom(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		w := newTwoRooms(t)
+		first, err := w.host.e.homes.First()
+		if err != nil {
+			t.Fatal(err)
+		}
+		further, err := w.host.e.homes.Further(w.id[second])
+		if err != nil {
+			t.Fatal(err)
+		}
+		add := func(r *hostroom.Room, key byte) {
+			t.Helper()
+			if err := r.Members().AddIdentity([32]byte{key}, "Guest", nil, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		add(first, 1)
+		add(further, 2)
+		add(further, 3)
+		list, err := w.host.e.RelayRooms(w.rv.ID)
+		if err != nil || len(list) != 2 {
+			t.Fatalf("%v %v", list, err)
+		}
+		if list[0].Members != 0 || list[1].Members != 2 {
+			t.Fatalf("members %d and %d, want 0 and 2", list[0].Members, list[1].Members)
+		}
+	})
+}

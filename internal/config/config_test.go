@@ -379,3 +379,28 @@ func TestEchoModeRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// The room last used is kept next to the place: an older config has none, and a
+// nonsense value drops the place too, so that no other room is entered.
+func TestHostRoomSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"hostOn":"r1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := Open(path)
+	if g := st.Get(); g.HostOn != "r1" || g.HostRoom != "" {
+		t.Fatalf("old config: %q %q", g.HostOn, g.HostRoom)
+	}
+	st.Update(func(s *Settings) { s.HostRoom = "00112233445566778899aabbccddeeff" })
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	again := Open(path)
+	if g := again.Get(); g.HostOn != "r1" || g.HostRoom != "00112233445566778899aabbccddeeff" {
+		t.Fatalf("saved: %q %q", g.HostOn, g.HostRoom)
+	}
+	again.Update(func(s *Settings) { s.HostRoom = string(make([]byte, 100)) })
+	if g := again.Get(); g.HostOn != "" || g.HostRoom != "" {
+		t.Fatalf("nonsense: %q %q", g.HostOn, g.HostRoom)
+	}
+}
