@@ -19,6 +19,7 @@ func (f *fakeEcho) Process(mic, ref, out []float32) {
 
 func TestChainEchoHook(t *testing.T) {
 	c := NewCaptureChain()
+	c.Gate = NewGateSeeded(1) // the default is seeded at random
 	c.Noise, c.AutoGain = NoiseOff, false
 	f := &fakeEcho{mark: 0.25}
 	refs := 0
@@ -79,6 +80,7 @@ func TestChainEchoHook(t *testing.T) {
 
 func TestChainEchoRunsAfterHighPass(t *testing.T) {
 	c := NewCaptureChain()
+	c.Gate = NewGateSeeded(2) // the default is seeded at random
 	c.Noise, c.AutoGain = NoiseOff, false
 	f := &fakeEcho{}
 	c.SetEcho(f, func([]float32) {})
