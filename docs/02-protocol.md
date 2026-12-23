@@ -768,7 +768,7 @@ Ping, Pong, Roster (forwarder), Bye, Status, LinkStats, Caps, ShareState, Watch,
 
 ### 2.12.1 Transport of a pairwise message
 
-PairC2S (`0x1A`): type, destination user ID, opaque bytes (1 to 1173). PairS2C (`0x1B`): type, **sender** user ID (set by the forwarder from the session), opaque bytes. The forwarder checks only who may talk to whom: an admitted user to any other admitted user; the host's own member client also to a waiting user (to answer its handshake); a waiting user **to the host only**. It limits each session to 100 pairwise datagrams a second (burst 100) and never parses the opaque part. Everything else is dropped silently.
+PairC2S (`0x1A`): type, destination user ID, opaque bytes (1 to 1173). PairS2C (`0x1B`): type, **sender** user ID (set by the forwarder from the session), opaque bytes. The forwarder checks only who may talk to whom: an admitted user to any other admitted user; the host's own member client also to a waiting user (to answer its handshake); a waiting user **to the host only** (on a relay, the manage session of the room stands in for an absent owner, 2.13.5). It limits each session to 100 pairwise datagrams a second (burst 100) and never parses the opaque part. Everything else is dropped silently.
 
 The opaque part, in the client:
 
@@ -875,8 +875,8 @@ All Inits are Noise IKpsk2 v2 with mac1 made with the relay's public key. Everyt
 | member (0), owner | zero | the static key is the owner's X25519 key |
 | member (0), remembered | zero | the key is in the newest owner-signed registry and either the owner is connected or the entry has "can join without the owner" |
 | member (0), guest | zero | the key holds an active guest pass: allowed once and not left (Bye) or gone for more than the 2 minute reconnect window; ended pass IDs are kept for ever (the newest 1024), and the passes a registry lists as ended end at once. A pass whose issue number is below the registry's minimum (2.14) is refused |
-| invite (1) | the invite secret | the owner registered the invite, it is not expired, used up or revoked, **and the owner is connected** |
-| manage (3) | zero | the Init is made to the **first room's** key (the key of the `SQR1` address) and the static key is the owner's. Its timestamp is compared only with those of earlier manage Inits (2.13.5) |
+| invite (1) | the invite secret | the owner registered the invite, it is not expired, used up or revoked, **and the owner can answer**: connected, or holding a manage session of the room (2.13.5) |
+| manage (3) | zero | the Init is made to the key of any room and the static key is the owner's. Rooms are managed only with the first room's key (the key of the `SQR1` address). Its timestamp is compared only with those of earlier manage Inits (2.13.5) |
 
 Claim proof (Init payload bytes 17 to 48): `HKDF-SHA256(claim code bytes, info "squadvoice relay claim proof")`. The relay stores the PSK and `SHA-256("squadvoice relay claim proof hash" || proof)`, never the code. The proof is what makes a wrong code fail silently: Noise IKpsk2 mixes the PSK in only after the first message, so the PSK alone would not stop the relay from answering.
 
@@ -884,11 +884,11 @@ A claim code is 16 Crockford base32 characters (80 bits, `XXXX-XXXX-XXXX-XXXX`),
 
 ### 2.13.2 Status and the owner
 
-The Status message (2.9.2) carries the user ID of the owner while the owner is connected and admitted, and **0 ("no host")** otherwise. In a relay the owner's session is the host's.
+The Status message (2.9.2) carries the user ID of the owner while the owner is connected and admitted, and **0 ("no host")** otherwise. In a relay the owner's session is the host's. One exception: while the owner is not connected and a manage session of the room is (2.13.5), a Status that says **waiting** names that session's user ID, so that the waiting person opens its pairwise channel to it. Members are never told of that ID.
 
 ### 2.13.3 Owner control messages (Data payload types 0x20 to 0x2E)
 
-Only the owner's own admitted session may send 0x21 to 0x29; from any other session they are dropped without an answer. 0x20 is accepted only on a claim session; once that session has won the claim, a repeated 0x20 with the same keys and room is answered with Ack OK again and changes nothing (the first Ack may have been lost). Parsers demand the exact length; all integers are big endian. Messages 0x21 to 0x29 start with `type | seq(2)`; the relay answers each with an Ack and answers a retransmission (same seq, remembered for the last 128) with the first result without doing the work again. The sender retransmits until it is answered. The relay does the work of 0x20 to 0x29 one message at a time, in the order of arrival, on a goroutine of its own, so that a slow disk delays an Ack but never voice or pings; a message whose session is gone or is no longer the owner's when its turn comes, or that finds 64 messages already waiting, is dropped without an answer. A message that names a user ID means the person who had it when the message arrived; if that person has left by its turn, the answer is "not found", also when somebody else has the ID by then.
+Only the owner's own admitted session may send 0x21 to 0x29 (a manage session may send 0x21 to 0x24, 2.13.5); from any other session they are dropped without an answer. 0x20 is accepted only on a claim session; once that session has won the claim, a repeated 0x20 with the same keys and room is answered with Ack OK again and changes nothing (the first Ack may have been lost). Parsers demand the exact length; all integers are big endian. Messages 0x21 to 0x29 start with `type | seq(2)`; the relay answers each with an Ack and answers a retransmission (same seq, remembered for the last 128) with the first result without doing the work again. The sender retransmits until it is answered. The relay does the work of 0x20 to 0x29 one message at a time, in the order of arrival, on a goroutine of its own, so that a slow disk delays an Ack but never voice or pings; a message whose session is gone or is no longer the owner's when its turn comes, or that finds 64 messages already waiting, is dropped without an answer. A message that names a user ID means the person who had it when the message arrived; if that person has left by its turn, the answer is "not found", also when somebody else has the ID by then.
 
 | Type | Message | Layout after the type byte |
 |---|---|---|
@@ -926,13 +926,13 @@ The relay verifies every signed document with the owner's Ed25519 key stored at 
 
 The bytes without the checksum (at most 186) are what a signed relay move (2.12) carries. Relay invites (2.10) use mode `1` and put the relay key, the relay's candidates, and the owner's signing and device keys and room ID.
 
-### 2.13.5 Manage session (Data payload types 0x30 to 0x35)
+### 2.13.5 Manage session (Data payload types 0x30 to 0x38)
 
-The relay's owner creates, deletes and lists rooms (14.5) over a session of its own, opened with Init mode 3. Nobody else learns that a relay has this: a manage Init from any other key, to any other room's key, to a relay without an owner or to a forwarder that is not a relay gets exactly what an invalid Init gets, no reply, and nothing is kept for it. A relay of version 2.1.3 or older does not know mode 3 and is silent too. The app cannot reach this yet: the client side is the Go package `internal/relayctl` only.
+The relay's owner uses a session of its own, opened with Init mode 3, for two things (14.5): on the **first room**, to create, delete and list rooms; on **any room**, to approve the people who wait there while the owner is not in it. Nobody else learns that a relay has this: a manage Init from any other key, to a relay without an owner or to a forwarder that is not a relay gets exactly what an invalid Init gets, no reply, and nothing is kept for it. A relay of version 2.1.3 or older does not know mode 3 and is silent too. The app cannot reach this yet: the client side is the Go package `internal/relayctl` only.
 
-**The session.** It is no member of any room. The Response gives it user ID 0; it is in no roster, takes no place, does not count as the owner being connected, and leaves the owner's other sessions alone, as they leave it. There is one at a time: a confirmed one replaces the older one, without a message to it. It is confirmed by its first Data packet, and ends after the silence timeout, on reset-owner, when the relay fails closed and when the relay stops (the last three with a Bye). The client sends an **empty payload** about once a second to confirm and keep it. The relay sends it no Ping answer, Status or roster.
+**The session.** It is no member of any room. The Response gives it user ID 0; it is in no roster, takes no place, does not count as the owner being connected, and leaves the owner's other sessions alone, as they leave it. The relay reserves a user ID of the room for it (the highest free one), which only waiting people are told; a session that replaces it takes the same ID, and the ID is free again when the session ends. There is one per room at a time: a confirmed one replaces the older one, without a message to it. It is confirmed by its first Data packet, and ends after the silence timeout, on reset-owner, when the relay fails closed and when the relay stops (the last three with a Bye). The client sends an **empty payload** about once a second to confirm and keep it. The relay sends it no Ping answer, Status or roster.
 
-The session carries only the messages below. Everything else on it is dropped without a reply, Ping and Bye included, and messages 0x30 to 0x35 on any other session are dropped the same way. The relay takes at most 20 requests a second (burst 20) and lets at most 16 wait for the one in work, which can be writing to disk; what is over that is dropped.
+The session carries only the messages below. Everything else on it is dropped without a reply, Ping and Bye included, and messages 0x30 to 0x38 on any other session are dropped the same way. Messages 0x30 to 0x32 are served on the first room only and dropped on any other; there the relay takes at most 20 requests a second (burst 20) and lets at most 16 wait for the one in work, which can be writing to disk; what is over that is dropped.
 
 All integers are big endian and parsers demand the exact length. `request` is a number the client chooses, not 0, which the answer repeats. The client sends a request until it is answered (every 300 ms, for 6 s). The relay remembers no requests, because each may be done again.
 
@@ -947,7 +947,25 @@ All integers are big endian and parsers demand the exact length. `request` is a 
 
 **Pages.** A datagram holds 22 rooms, so a list of more takes two. `count` is exactly `min(total - offset, 22)`, or 0 when offset is not below total; the first room, and only it, is the first entry of the page at offset 0. `generation` changes whenever a room is created or deleted. The client takes two pages as one list only if both have the same generation and total, and starts again otherwise (three times, then it gives up). A lost, repeated or late page cannot be mistaken for another, since each page is asked for with its own request number.
 
-**What a client can tell from silence.** Init mode 3 has no refusal. When it is not answered, the client sends the same Init with the version byte set to 0 and a new mac1. A host that holds the key answers that with "update required" (2.5.2) without reading who sent it. An answer means the relay is there and did not take the manage session: it is older than room management, or this device is not its owner, or it has none, and these cannot be told apart. No answer means the relay cannot be reached (or the address is of another relay, or it has sent as many such answers as its limits allow).
+**Approving people.** On the manage session of a room these are carried too:
+
+| Type | Message | Layout after the type byte |
+|---|---|---|
+| 0x36 | ListWaiting | request(4, not 0) |
+| 0x37 | WaitingList | request(4: of the ListWaiting it answers, 0 for a notice) revision(4) flags(1: 1 the owner is in the room) count(1, at most 16), then per person: id(4) uid(1) transport key(32) age s(2) |
+| 0x38 | ManageClose | nothing: the session ends now |
+| 0x21 to 0x24, 0x2A | RegisterInvite, RevokeInvite, Decide, PushDoc, Ack | as in 2.13.3. The relay checks them exactly as from the owner's session |
+| 0x1A, 0x1B | PairC2S, PairS2C | 2.12.1, to and from **waiting** people only |
+
+- The relay sends a WaitingList notice once when the list or its flag changes. It is not repeated: the client asks with ListWaiting (once a second), which also keeps the session. A list with a lower revision than one already seen is late; the revision starts again when the relay restarts.
+- While the owner is connected to the room with an ordinary session, that session is the owner: waiting people and the manage session cannot reach each other (flag 1). Decide and PushDoc still work.
+- A member can never send to the manage session or get anything from it, whatever user ID it uses.
+- Invites are accepted while a confirmed manage session exists. Waiting people stay when the owner leaves such a room. When the manage session ends and the owner is not connected, they get Bye "host closed"; ManageClose makes that happen at once, otherwise it takes the silence timeout.
+- The limits of waiting people are unchanged (4 at once, 2 minutes, 256 pairwise messages and 128 KiB each). From a manage session the relay takes at most 100 approval messages a second (burst 100), and its pairwise messages are limited like anyone's. The client answers at most 2 first handshake messages a second per user ID (burst 5) and 8 in all (burst 16).
+
+**The order of an approval.** A guest takes part only if it holds the document that admits it, so the owner's side does: (1) for "allow and remember", PushDoc the new registry and wait for its Ack; (2) send the person the registry or the signed guest pass over the pairwise channel (and the rules); (3) wait until the person shows it holds it (DocHave with that registry version or higher, or the pass sent back), repeating the same datagrams; (4) only then Decide. Without a receipt the person is not admitted, and the owner's side takes back what it issued (a registry without the entry, or the pass listed as ended).
+
+**What a client can tell from silence.** Init mode 3 has no refusal. When it is not answered, the client sends the same Init with the version byte set to 0 and a new mac1. A host that holds the key answers that with "update required" (2.5.2) without reading who sent it. An answer means the relay is there and did not take the manage session: it is older than room management (or, for the key of a further room, older than approving from outside), or this device is not its owner, or it has none, and these cannot be told apart. No answer means the relay cannot be reached (or the address is of another relay, or it has sent as many such answers as its limits allow).
 
 ## 2.15 The room without its owner
 

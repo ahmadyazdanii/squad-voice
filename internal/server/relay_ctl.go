@@ -172,7 +172,9 @@ func (s *Server) relayRun(m ctlMsg) {
 		}
 		return
 	}
-	if !s.ownerSession(sc) {
+	// The owner's session in the room, or the manage session, which may do only
+	// what needs nobody's presence.
+	if !s.ownerSession(sc) && !(s.managing(sc) && manageMay(pl[0])) {
 		return
 	}
 	seq, ok := relaywire.OwnerSeq(pl)
@@ -441,7 +443,7 @@ func (s *Server) relayDecide(m relaywire.Decide) byte {
 		return relaywire.AckNotFound
 	}
 	sc := pe.sess
-	if !s.ownerHereLocked() {
+	if !s.ownerReachableLocked() {
 		s.mu.Unlock()
 		return relaywire.AckRejected
 	}

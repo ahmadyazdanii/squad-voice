@@ -96,18 +96,28 @@ func TestRelayManageKeepsNoStateForAnyoneElse(t *testing.T) {
 	})
 }
 
-// A room without a manager, which every room but the first is, answers nobody.
+// A room without a manager, which every room but the first is, answers the
+// owner's manage session (it approves people there) and manages nothing on it.
 func TestRelayManageNeedsAManager(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		r := newSlowRelay(t)
 		owner := r.device()
 		r.claim(owner)
 		before := keptState(r.srv)
-		if r.rawInit(owner.key, proto.ModeManage, uint64(time.Now().UnixMilli())+1).tryHandshake() {
-			t.Fatal("answered")
+		if r.rawInit(r.device().key, proto.ModeManage, uint64(time.Now().UnixMilli())+1).tryHandshake() {
+			t.Fatal("a stranger was answered")
 		}
 		if after := keptState(r.srv); after != before {
 			t.Fatalf("state kept: %+v, was %+v", after, before)
+		}
+		c := r.rawInit(owner.key, proto.ModeManage, uint64(time.Now().UnixMilli())+1)
+		if !c.tryHandshake() {
+			t.Fatal("the owner was not answered")
+		}
+		c.send(listRequest())
+		settle()
+		if got := c.drain(0); len(got) != 0 {
+			t.Fatalf("a request to manage rooms was answered: %v", got)
 		}
 	})
 }

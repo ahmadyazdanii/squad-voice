@@ -89,8 +89,9 @@ func (s *Server) processInit(job *initJob) {
 			return
 		}
 	case proto.ModeInvite:
-		// A relay needs its owner to approve anyone who comes with an invite.
-		if s.rel != nil && !s.ownerHereLocked() {
+		// A relay needs its owner to approve anyone who comes with an invite: in the
+		// room, or on a manage session of it.
+		if s.rel != nil && !s.ownerReachableLocked() {
 			s.mu.Unlock()
 			return
 		}

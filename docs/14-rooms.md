@@ -1,6 +1,6 @@
 # 14. Several rooms on one relay (design)
 
-Status: the relay side, the manage session and the app's per-room state (phases 2 to 4 of 14.8) are implemented; the app has no screen for further rooms, so no user can create a room yet. Target: 2.2.0. A released relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9 to 14.11.
+Status: the relay side, the manage session and the app's per-room state (phases 2 to 4 of 14.8) are implemented, and so are the relay, protocol and client library parts of approving from outside (phase 5); the app has no screen for further rooms, so no user can create a room yet. Target: 2.2.0. A released relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9 to 14.12.
 
 ## 14.1 Requirements
 
@@ -95,7 +95,7 @@ Today a relay accepts an invite only while the owner is in that room, and the ow
 - The members see the owner as away, and the room keeps running by the rules of 11.7.1.
 - An approval is a registry entry ("Allow and remember") or a guest pass ("Allow once"). Both already work while the owner is away.
 
-**Open point, to be settled by a prototype before phase 5:** that a 2.1.3 guest gets from "waiting" to "admitted" when the owner is on a manage session and never joins the member list. If it does not, the choice comes back to the owner: guests update first, or the owner has to enter the room to approve.
+**Settled by a prototype:** a 2.1.3 guest gets from "waiting" to "admitted" this way, without the owner ever joining the member list, if two things hold. The relay names the manage session's reserved user ID as the owner to waiting people (without it the guest opens no channel). And the owner's side hands the guest its signed registry or guest pass and sees a receipt before it admits it (without that the guest shows "connected" but nobody gives it keys). Guests need no update.
 
 ## 14.6 The app
 
@@ -180,3 +180,20 @@ As with every Init, after a restart of the relay someone who recorded one of the
 | After an update restart the app returns to the room the resume file names. A name that is neither the relay's first room nor one in its list restores nothing and changes no file | The resume file of 2.1.3 names the first room |
 
 **Going back to 2.1.3.** The first room works. 2.1.3 ignores `rooms/` and the `rooms` list in `relays.json`, but drops that list the next time it writes the file (claim, rename, forget or move of any relay). The directories and the rooms on the relay remain; the app loses the public keys and the names. The keys can be read from the relay again (ListRooms); the names cannot.
+
+## 14.12 Where approving from outside differs from this design (phase 5)
+
+The formats and rules are in 2.13.5. The client library is `relayctl.Approver`; the app does not use it yet.
+
+| Difference or decision | Reason |
+|---|---|
+| The manage session is told of the waiting list on a change and when it asks, not every 500 ms like the owner's session | Less traffic for a session that may be open for hours in many rooms |
+| The manage Response still carries user ID 0. The reserved ID shows only in the Status of waiting people | The client needs no ID of its own, and the message is as before |
+| The reserved ID is the highest free one | Members get the same IDs with or without a manage session |
+| A request to manage rooms on a further room is dropped without a reply; the client sees "no answer" | A refusal would be a new message, and there is nothing to say |
+| With the owner connected to the room, the manage session reaches nobody | One "owner" at a time: the guest has one channel |
+| There is one manage session per room, and a new one replaces it. So the Approver of the first room also offers its session for managing rooms, and two devices with the owner's key would keep replacing each other | As decided for phase 3 |
+| A manage session that is closed says so (ManageClose) | Who waits is told at once instead of after the silence timeout. A relay that does not know the message ignores it |
+| The Approver signs nothing; the caller signs through a callback and undoes an approval that failed | The members, passes and version counters are the app's |
+| If an answer is lost for good, a failed approval cannot say whether the relay did the step. It reports that something was issued, and the caller takes it back | Guessing the other way could leave an entry nobody meant |
+| The pairwise framing moved to `internal/pairframe` | The member client and the Approver share it |

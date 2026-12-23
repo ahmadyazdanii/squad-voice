@@ -100,6 +100,7 @@ type sess struct {
 	pairl    voiceLimiter // pairwise messages between members
 	ctll     voiceLimiter // owner control messages (relay mode)
 	claiml   voiceLimiter // claim messages (relay mode); apart from ctll, which has a larger burst
+	apprl    voiceLimiter // approval messages of a manage session
 	mnl      voiceLimiter // MusicNack messages from a listener
 	mrl      voiceLimiter // music frames repaired for a listener
 	nackl    voiceLimiter // video retransmissions served to this viewer
@@ -591,7 +592,7 @@ func (s *Server) hostUID() uint8 {
 
 func (s *Server) sendStatus(sc *sess, status byte) {
 	var p [proto.StatusLen]byte
-	s.sendPayload(sc, proto.AppendStatus(p[:0], status, s.hostUID()))
+	s.sendPayload(sc, proto.AppendStatus(p[:0], status, s.statusHostUID(status)))
 }
 
 // UserKey returns the transport key of the admitted user with this ID. The

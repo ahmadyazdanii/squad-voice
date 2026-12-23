@@ -162,6 +162,14 @@ type relayState struct {
 
 	// s.mu:
 	manage *sess // the confirmed manage session (nil: none)
+	// The waiting list as it was last made (its revision and contents), and what
+	// the manage session toldTo was last sent (relay_approve.go).
+	waitRev   uint32
+	waitFlags byte
+	waitLast  []relaywire.WaitingEntry
+	toldTo    *sess
+	toldRev   uint32
+	toldSome  bool
 	// manageStamps are the newest Init timestamps of manage sessions per owner
 	// key. They outlive a reset, so an owner who claims again cannot be replayed.
 	manageStamps map[[32]byte]uint64
