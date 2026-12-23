@@ -26,6 +26,7 @@ type RunOptions struct {
 	Listen     string
 	MaxMembers int     // 0: the default (16)
 	MaxMbps    float64 // total send bandwidth cap in Mbit/s (0: none)
+	MaxRooms   int     // most rooms, the first included (0: DefaultMaxRooms)
 	LogIPs     bool
 	Version    string
 	Logger     *slog.Logger
@@ -41,11 +42,15 @@ type RunOptions struct {
 	Watch time.Duration
 	// StatusEvery is how often the status file is written (default 2 s).
 	StatusEvery time.Duration
+	// WrapStore, if set, wraps the store of each room as it starts (a test hook:
+	// a test makes one room's disk slow with it).
+	WrapStore func(first bool, s server.RelayStore) server.RelayStore
 }
 
 // Running is a relay that Start started.
 type Running struct {
-	Srv   *server.Server
+	Srv   *server.Server // the first room
+	rooms *roomSet
 	Addr  netip.AddrPort
 	st    *Store
 	log   *slog.Logger
@@ -137,6 +142,12 @@ func Start(o RunOptions) (*Running, error) {
 	if o.MaxMbps < 0 {
 		return nil, errors.New("relay: --max-mbps must not be negative")
 	}
+	if o.MaxRooms == 0 {
+		o.MaxRooms = DefaultMaxRooms
+	}
+	if o.MaxRooms < 1 || o.MaxRooms > MaxRoomsLimit {
+		return nil, fmt.Errorf("relay: --max-rooms must be 1 to %d", MaxRoomsLimit)
+	}
 	st, err := OpenDir(o.Dir)
 	if err != nil {
 		return nil, err
@@ -149,22 +160,12 @@ func Start(o RunOptions) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := server.Config{
-		Identity: state.Key, Listen4: l4, Listen6: l6, DisableIPv6: no6,
-		Candidates: []netip.AddrPort{}, // no address discovery: a relay is silent
-		Network:    o.Network,
-		Timings:    o.Timings, Logger: o.Logger, Tap: o.Tap,
-		Relay: &server.RelayConfig{
-			Store: st, Crypto: Crypto{}, Owner: state.Owner, Claim: state.Claim, Registry: state.Registry, Rules: state.Rules,
-			Invites: state.Invites, Passes: state.Passes, MaxMembers: o.MaxMembers,
-			EgressBps: int64(o.MaxMbps * 1e6 / 8), Version: o.Version, LogIPs: o.LogIPs,
-		},
-	}
-	srv, err := server.Start(cfg)
+	rs, err := startRooms(o, st, state, l4, l6, no6)
 	if err != nil {
 		return nil, err
 	}
-	r := &Running{Srv: srv, Addr: srv.Addr(), st: st, log: o.Logger, stop: make(chan struct{}), done: make(chan struct{}), opt: o}
+	srv := rs.first
+	r := &Running{Srv: srv, rooms: rs, Addr: srv.Addr(), st: st, log: o.Logger, stop: make(chan struct{}), done: make(chan struct{}), opt: o}
 	info := srv.RelayInfo()
 	o.Logger.Info("relay started", "version", o.Version, "protocol", proto.Version, "listen", r.Addr.Port(),
 		"claimed", info.OwnerSet, "claim_pending", info.ClaimPending)
@@ -183,11 +184,7 @@ func Start(o RunOptions) (*Running, error) {
 		for {
 			select {
 			case <-r.stop:
-				if r.abort {
-					srv.Abort()
-				} else {
-					srv.Stop()
-				}
+				rs.stop(r.abort)
 				_ = st.remove(StatusFile)
 				o.Logger.Info("relay stopped")
 				return
@@ -239,7 +236,7 @@ func (r *Running) checkClaimFile() {
 			}
 			return
 		case claim != nil && claim.Reset:
-			if err := r.Srv.RelayApplyReset(claim); err != nil {
+			if err := r.rooms.reset(func() error { return r.Srv.RelayApplyReset(claim) }); err != nil {
 				r.log.Error("reset-owner could not be applied", "err", err)
 				return
 			}
@@ -282,13 +279,13 @@ func (r *Running) clearResetFlag(claim *server.ClaimRecord) {
 	}
 }
 
-// failClosed closes the room and says so once.
+// failClosed closes every room and says so once.
 func (r *Running) failClosed(why string) {
 	if !r.closedLogged {
 		r.closedLogged = true
 		r.log.Error("closing the room: the relay cannot be sure who its owner is; restart it after checking the data directory", "why", why)
 	}
-	r.Srv.RelayFailClosed()
+	_ = r.rooms.reset(func() error { r.Srv.RelayFailClosed(); return nil })
 	r.writeStatusNow()
 }
 
@@ -311,6 +308,7 @@ type StatusJSON struct {
 	Waiting  int  `json:"waiting"`
 	Invites  int  `json:"invites"`
 	Passes   int  `json:"guestPasses"`
+	Rooms    int  `json:"rooms,omitempty"` // only with several; the counts are over all
 }
 
 // writeStatusNow writes the status file at once (after something happened that a
@@ -318,10 +316,13 @@ type StatusJSON struct {
 func (r *Running) writeStatusNow() { r.writeStatus(r.opt, r.started) }
 
 func (r *Running) writeStatus(o RunOptions, started time.Time) {
-	in := r.Srv.RelayInfo()
+	in, rooms := r.rooms.totals()
 	s := StatusJSON{Version: formatNumber, PID: os.Getpid(), Updated: time.Now().Unix(), UpdatedMs: time.Now().UnixMilli(), Started: started.Unix(),
 		RelayVersion: o.Version, Protocol: proto.Version, Listen: int(r.Addr.Port()), OwnerHere: in.OwnerHere, OwnerSet: in.OwnerSet,
 		Members: in.Members, Waiting: in.Waiting, Invites: in.Invites, Passes: in.Passes}
+	if rooms > 1 {
+		s.Rooms = rooms // left out with one room: the file is then what it was before rooms
+	}
 	b, _ := json.Marshal(s)
 	if err := r.st.writeFile(StatusFile, append(b, '\n'), false); err != nil {
 		r.log.Warn("writing the status file failed", "err", err)
@@ -338,4 +339,58 @@ func (s *Store) readStatus(now time.Time) (*StatusJSON, bool) {
 		return nil, false
 	}
 	return &st, true
+}
+
+// startRooms opens the sockets and starts every saved room on them. No datagram
+// is read before all of them have started: a room that cannot start makes the
+// relay refuse to run, and nothing was answered by then.
+func startRooms(o RunOptions, st *Store, state *State, l4, l6 string, no6 bool) (*roomSet, error) {
+	m, err := openMux(o.Network, l4, l6, no6, o.Logger)
+	if err != nil {
+		return nil, err
+	}
+	rs := &roomSet{mux: m, st: st, log: o.Logger, firstKey: state.Key.Public,
+		maxRooms: o.MaxRooms, maxMembers: o.MaxMembers, retired: state.Retired}
+	work := server.NewWorkBound()
+	var egress *server.Egress
+	if bps := int64(o.MaxMbps * 1e6 / 8); bps > 0 {
+		egress = server.NewEgress(bps)
+	}
+	rs.start = func(key proto.Keypair, store server.RelayStore, rel server.RelayConfig) (*server.Server, *muxRoom, error) {
+		seat := m.newRoom(key.Public)
+		if o.WrapStore != nil {
+			store = o.WrapStore(key.Public == state.Key.Public, store)
+		}
+		rel.Store, rel.Crypto, rel.Version, rel.LogIPs = store, Crypto{}, o.Version, o.LogIPs
+		rel.SessionIDs, rel.Work, rel.Egress = seat, work.Room(), egress
+		at := m.socks[0].LocalAddrPort()
+		cfg := server.Config{
+			Identity: key, Listen4: netip.AddrPortFrom(at.Addr().Unmap(), at.Port()).String(), DisableIPv6: len(m.socks) < 2,
+			Candidates: []netip.AddrPort{}, // no address discovery: a relay is silent
+			Network:    seat, Timings: o.Timings, Logger: o.Logger, Tap: o.Tap, Relay: &rel,
+		}
+		srv, err := server.Start(cfg)
+		return srv, seat, err
+	}
+	first, seat, err := rs.start(state.Key, st, server.RelayConfig{
+		Owner: state.Owner, Claim: state.Claim, Registry: state.Registry, Rules: state.Rules,
+		Invites: state.Invites, Passes: state.Passes, MaxMembers: o.MaxMembers,
+	})
+	if err != nil {
+		m.close()
+		return nil, err
+	}
+	rs.first = first
+	m.add(seat)
+	for _, saved := range state.Rooms {
+		r, err := rs.open(saved, *state.Owner)
+		if err != nil {
+			rs.stop(true)
+			return nil, fmt.Errorf("room directory %s/%s: %w", RoomsDir, saved.name, err)
+		}
+		rs.list = append(rs.list, r)
+		m.add(r.seat)
+	}
+	m.serve()
+	return rs, nil
 }

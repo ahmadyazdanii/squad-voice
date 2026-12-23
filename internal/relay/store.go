@@ -24,7 +24,9 @@ import (
 )
 
 // File names in the data directory. Everything is mode 0600 in a 0700
-// directory. Nothing holds content or names.
+// directory. Nothing holds content or names. The owner, the claim code and the
+// status are the relay's; the other state files are the first room's, and every
+// further room has its own set in a directory under RoomsDir.
 const (
 	KeyFile      = "relay.key"    // the relay's X25519 private key
 	ConfigFile   = "config.json"  // the public addresses and the port
@@ -307,9 +309,11 @@ func (s *Store) SaveKey(k proto.Keypair) error {
 }
 
 // LoadKey reads the relay key.
-func (s *Store) LoadKey() (proto.Keypair, error) {
+func (s *Store) LoadKey() (proto.Keypair, error) { return s.loadKeyFile(KeyFile) }
+
+func (s *Store) loadKeyFile(name string) (proto.Keypair, error) {
 	var f keyFile
-	ok, err := s.readJSON(KeyFile, &f)
+	ok, err := s.readJSON(name, &f)
 	if err != nil {
 		return proto.Keypair{}, err
 	}
@@ -318,13 +322,13 @@ func (s *Store) LoadKey() (proto.Keypair, error) {
 	}
 	b, good := hexN(f.Private, 32)
 	if f.Version != formatNumber || !good {
-		return proto.Keypair{}, fmt.Errorf("%w: %s", ErrCorrupt, KeyFile)
+		return proto.Keypair{}, fmt.Errorf("%w: %s", ErrCorrupt, name)
 	}
 	var priv [32]byte
 	copy(priv[:], b)
 	kp, err := proto.KeypairFromPrivate(priv)
 	if err != nil || kp.Public == ([32]byte{}) {
-		return proto.Keypair{}, fmt.Errorf("%w: %s", ErrCorrupt, KeyFile)
+		return proto.Keypair{}, fmt.Errorf("%w: %s", ErrCorrupt, name)
 	}
 	return kp, nil
 }
@@ -369,8 +373,12 @@ type ownerFile struct {
 	Claimed string `json:"claimed"`
 }
 
-// SaveOwner implements server.RelayStore.
+// SaveOwner implements server.RelayStore. It is a claim: no room that is left
+// from before may come with it.
 func (s *Store) SaveOwner(o server.OwnerRecord) error {
+	if err := s.removeAllRooms(); err != nil {
+		return err
+	}
 	return s.write(OwnerFile, ownerFile{Version: formatNumber, X25519: hex.EncodeToString(o.X25519[:]),
 		Ed25519: hex.EncodeToString(o.Ed25519[:]), Room: hex.EncodeToString(o.Room[:]), Claimed: o.Claimed.UTC().Format(time.RFC3339)})
 }
@@ -574,9 +582,12 @@ func (s *Store) LoadPasses() (server.PassState, error) {
 }
 
 // ClearOwnerState implements server.RelayStore: it removes everything that
-// belongs to an owner, the owner file last (so an interrupted clean-up is
-// finished by the next start, see Load).
+// belongs to an owner, every further room first and the owner file last (so an
+// interrupted clean-up is finished by the next start, see Load).
 func (s *Store) ClearOwnerState() error {
+	if err := s.removeAllRooms(); err != nil {
+		return err
+	}
 	for _, n := range []string{RegistryFile, RulesFile, InvitesFile, PassesFile, OwnerFile} {
 		if err := s.remove(n); err != nil {
 			return err
@@ -606,12 +617,16 @@ type State struct {
 	Rules    []byte
 	Invites  []invite.Secret
 	Passes   server.PassState
+	// Rooms are the rooms besides the first, which the fields above belong to;
+	// Retired the IDs of rooms that were deleted.
+	Rooms   []*RoomState
+	Retired [][8]byte
 }
 
 // Load reads and checks the whole directory. Any damaged or inconsistent file
 // is an error wrapping ErrCorrupt; nothing is ever repaired or reset here,
-// except the completion of a reset-owner that was interrupted and the removal
-// of a claim record that is out of date.
+// except the completion of a reset-owner or of a room's creation or deletion
+// that was interrupted, and the removal of a claim record that is out of date.
 func (s *Store) Load() (*State, error) { return s.load(!s.ro) }
 
 // LoadReadOnly is Load that changes nothing on disk (the status command): it
@@ -662,7 +677,12 @@ func (s *Store) load(repair bool) (*State, error) {
 			_ = s.SaveClaim(nil)
 		}
 	}
-	if st.Claim != nil && st.Claim.Reset && st.Owner == nil && repair {
+	// A reset that left no owner also leaves no room, whatever is still on disk.
+	resetDone := st.Claim != nil && st.Claim.Reset && st.Owner == nil
+	if resetDone && repair {
+		if err := s.removeAllRooms(); err != nil {
+			return nil, err
+		}
 		// The reset is done: the flag has nothing left to say, and would only wait
 		// for the next owner's claim to be mistaken for an interrupted reset.
 		st.Claim.Reset = false
@@ -671,34 +691,23 @@ func (s *Store) load(repair bool) (*State, error) {
 		}
 	}
 	if !skipOwnerState {
-		if st.Registry, err = s.loadDoc(RegistryFile, e2e.MaxSignedRegistry); err != nil {
-			return nil, err
+		var room [8]byte
+		if st.Owner != nil {
+			room = st.Owner.Room
 		}
-		if st.Rules, err = s.loadDoc(RulesFile, e2e.SignedRulesLen); err != nil {
-			return nil, err
-		}
-		if st.Invites, err = s.LoadInvites(); err != nil {
-			return nil, err
-		}
-		if st.Passes, err = s.LoadPasses(); err != nil {
+		if st.Registry, st.Rules, st.Invites, st.Passes, err = s.loadDocs(st.Owner, room); err != nil {
 			return nil, err
 		}
 	}
 	if st.Owner == nil && (st.Registry != nil || st.Rules != nil || len(st.Invites) > 0 || len(st.Passes.Active) > 0) {
 		return nil, fmt.Errorf("%w: owner state without an owner (run `reset-owner` to start over)", ErrCorrupt)
 	}
-	if st.Owner != nil {
-		// Verify the documents now so the error names the file.
-		oid := OwnerIdentity(st.Owner)
-		if st.Registry != nil {
-			if r, err := e2e.ParseSignedRegistry(st.Registry, oid); err != nil || r.Room != e2e.RoomID(st.Owner.Room) {
-				return nil, fmt.Errorf("%w: %s does not verify under the owner key", ErrCorrupt, RegistryFile)
-			}
-		}
-		if st.Rules != nil {
-			if r, err := e2e.ParseSignedRules(st.Rules, oid); err != nil || r.Room != e2e.RoomID(st.Owner.Room) {
-				return nil, fmt.Errorf("%w: %s does not verify under the owner key", ErrCorrupt, RulesFile)
-			}
+	if st.Retired, err = s.loadRetired(); err != nil {
+		return nil, err
+	}
+	if !skipOwnerState && !resetDone {
+		if err := s.loadRooms(st, repair); err != nil {
+			return nil, err
 		}
 	}
 	return st, nil
