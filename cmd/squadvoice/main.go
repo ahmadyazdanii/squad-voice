@@ -99,7 +99,7 @@ func main() {
 		fatal(err)
 	}
 
-	a := &application{dir: dir, cfg: cfg, eng: eng, openReq: make(chan struct{}, 1), seen: map[uint32]bool{}}
+	a := &application{dir: dir, cfg: cfg, eng: eng, openReq: make(chan struct{}, 1), seen: map[engine.RequestRef]bool{}}
 	a.startUpdater(*dataFlag != "")
 	if *updatedFrom != "" && *resumeTok != "" {
 		// This start is the restart of an update during a call: put the room back.
@@ -149,7 +149,7 @@ type application struct {
 	quitOnce sync.Once
 
 	mu        sync.Mutex
-	seen      map[uint32]bool
+	seen      map[engine.RequestRef]bool
 	prevPhase engine.Phase
 	prevEnd   client.Reason
 
@@ -193,7 +193,7 @@ func (a *application) command(id int) {
 	case tray.CmdDeafen:
 		a.eng.SetDeafened(!s.Deafened)
 	case tray.CmdLeave:
-		a.eng.Leave()
+		go a.eng.Leave() // may wait for the relay; this is the tray's thread
 	case tray.CmdStopShare:
 		a.eng.StopShare()
 	case tray.CmdStopMusic:
@@ -297,16 +297,9 @@ func (a *application) onChange() {
 	})
 
 	hidden := !a.gui.WindowOpen()
+	requests := a.eng.Requests()
 	a.mu.Lock()
-	var balloons []string
-	if s.Host != nil {
-		for _, p := range s.Host.Pending {
-			if !a.seen[p.ID] {
-				a.seen[p.ID] = true
-				balloons = append(balloons, p.Name+" wants to join")
-			}
-		}
-	}
+	balloons := newRequests(a.seen, requests)
 	if s.Phase == engine.PhaseReconnecting && a.prevPhase == engine.PhaseConnected {
 		balloons = append(balloons, "Connection lost. Reconnecting...")
 	}
@@ -320,6 +313,32 @@ func (a *application) onChange() {
 			a.tr.Balloon("SquadVoice", b)
 		}
 	}
+}
+
+// newRequests are the balloon texts for the people who did not wait at the last
+// call, in any of the owner's rooms, and remembers in seen who waits now. A text
+// names the room, never the safety code.
+func newRequests(seen map[engine.RequestRef]bool, requests []engine.JoinRequest) []string {
+	now := map[engine.RequestRef]bool{}
+	var out []string
+	for _, r := range requests {
+		now[r.Ref] = true
+		if seen[r.Ref] {
+			continue
+		}
+		seen[r.Ref] = true
+		text := r.Name + " wants to join"
+		if r.RoomName != "" {
+			text += " " + r.RoomName
+		}
+		out = append(out, text)
+	}
+	for ref := range seen {
+		if !now[ref] {
+			delete(seen, ref) // a relay that restarted counts from the start again
+		}
+	}
+	return out
 }
 
 // logCrashes sends fatal Go runtime errors (all goroutines) to crash.log. The
