@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,3 +154,71 @@ func TestAtMostMaxRelays(t *testing.T) {
 }
 
 func mustAP(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
+
+// A relays.json written before relays had further rooms loads as it is, and the
+// further rooms are saved and read back.
+func TestFurtherRooms(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relays.json")
+	a := &relaywire.Address{Key: [32]byte{1}, Candidates: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:7788")}}
+	addr, err := a.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := `{"version":1,"relays":[{"addr":"` + addr + `","room":"0102030405060708","label":"Mine","claimed":"2026-12-01T00:00:00Z"}]}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := s.Get(a.Key)
+	if !ok || r.Label != "Mine" || len(r.Rooms) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	// A relay without further rooms is written as before.
+	if err := s.Upsert(r); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(path); strings.Contains(string(raw), `"rooms"`) {
+		t.Fatalf("a new field without rooms: %s", raw)
+	}
+
+	sub := SubRoom{Room: e2e.RoomID{9}, Key: [32]byte{9}, Name: "Raid night"}
+	r.Rooms = []SubRoom{sub}
+	if err := s.Upsert(r); err != nil {
+		t.Fatal(err)
+	}
+	r.Rooms[0].Name = "changed by the caller"
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s2.Get(a.Key)
+	if f, ok := got.Further(sub.Room); !ok || f != sub {
+		t.Fatalf("%+v", got.Rooms)
+	}
+	if kept, _ := s.Get(a.Key); kept.Rooms[0].Name != sub.Name {
+		t.Fatal("the store shares the list with its caller")
+	}
+
+	// No two rooms, of one relay or of two, share an ID or a key.
+	other := Relay{Addr: addr, Key: [32]byte{2}, Room: r.Room}
+	for name, bad := range map[string]Relay{
+		"the first room's ID":     {Addr: r.Addr, Key: r.Key, Room: r.Room, Rooms: []SubRoom{{Room: r.Room, Key: [32]byte{7}}}},
+		"the relay's key":         {Addr: r.Addr, Key: r.Key, Room: r.Room, Rooms: []SubRoom{{Room: e2e.RoomID{7}, Key: r.Key}}},
+		"the same room twice":     {Addr: r.Addr, Key: r.Key, Room: r.Room, Rooms: []SubRoom{sub, sub}},
+		"a zero ID":               {Addr: r.Addr, Key: r.Key, Room: r.Room, Rooms: []SubRoom{{Key: [32]byte{7}}}},
+		"a long name":             {Addr: r.Addr, Key: r.Key, Room: r.Room, Rooms: []SubRoom{{Room: e2e.RoomID{7}, Key: [32]byte{7}, Name: strings.Repeat("x", MaxRoomName+1)}}},
+		"another relay's ID":      {Addr: other.Addr, Key: other.Key, Room: other.Room, Rooms: []SubRoom{{Room: sub.Room, Key: [32]byte{7}}}},
+		"another relay's key":     {Addr: other.Addr, Key: other.Key, Room: other.Room, Rooms: []SubRoom{{Room: e2e.RoomID{7}, Key: sub.Key}}},
+		"another relay's own key": {Addr: other.Addr, Key: other.Key, Room: other.Room, Rooms: []SubRoom{{Room: e2e.RoomID{7}, Key: r.Key}}},
+	} {
+		if err := s.Upsert(bad); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if got, _ := s.Get(a.Key); len(got.Rooms) != 1 || len(s.List()) != 1 {
+		t.Fatalf("a refused change was kept: %+v", s.List())
+	}
+}

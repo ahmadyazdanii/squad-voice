@@ -107,6 +107,30 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
+// Create writes the file of a store with no members, for a new room.
+func Create(path string) error {
+	s := &Store{path: path}
+	data, err := s.marshalLocked()
+	if err != nil {
+		return err
+	}
+	return s.write(data)
+}
+
+// OpenExisting is Open for a store that was made with Create: a missing file, or
+// one that is not such a file, is an error and never an empty store.
+func OpenExisting(path string) (*Store, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var f fileFormat
+	if len(data) > maxFileSize || json.Unmarshal(data, &f) != nil || f.Version != 1 || f.Members == nil {
+		return nil, errors.New("members: corrupt file")
+	}
+	return Open(path)
+}
+
 // Has reports whether key is remembered.
 func (s *Store) Has(key [32]byte) bool {
 	s.mu.RLock()

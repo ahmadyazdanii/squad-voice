@@ -60,32 +60,52 @@ type State struct {
 // Open loads the state in dir, or makes a new room ID and counter. An empty dir
 // gives a state that lives in memory only (tests).
 func Open(dir string) (*State, error) {
-	s := &State{}
 	if dir != "" {
-		s.path = filepath.Join(dir, fileName)
-		data, err := os.ReadFile(s.path)
-		switch {
-		case err == nil:
-			var f file
-			if json.Unmarshal(data, &f) != nil {
-				return nil, errors.New("roomstate: corrupt file")
-			}
-			b, err := hex.DecodeString(f.Room)
-			if err != nil || len(b) != len(s.room) || f.Version != 1 {
-				return nil, errors.New("roomstate: corrupt file")
-			}
-			copy(s.room[:], b)
-			s.epoch = counter{f.Reserved, f.Reserved}
-			s.reg = counter{f.RegistryReserved, f.RegistryReserved}
-			s.rules = counter{f.RulesReserved, f.RulesReserved}
-			s.pass = counter{f.PassReserved, f.PassReserved}
-			return s, nil
-		case !errors.Is(err, os.ErrNotExist):
-			return nil, err
+		s, err := Load(dir)
+		if !errors.Is(err, os.ErrNotExist) {
+			return s, err
 		}
 	}
-	if _, err := rand.Read(s.room[:]); err != nil {
+	var room e2e.RoomID
+	if _, err := rand.Read(room[:]); err != nil {
 		return nil, err
+	}
+	return create(dir, room)
+}
+
+// Load is Open for a room that exists: a missing file is an error.
+func Load(dir string) (*State, error) {
+	s := &State{path: filepath.Join(dir, fileName)}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return nil, err
+	}
+	var f file
+	if json.Unmarshal(data, &f) != nil {
+		return nil, errors.New("roomstate: corrupt file")
+	}
+	b, err := hex.DecodeString(f.Room)
+	if err != nil || len(b) != len(s.room) || f.Version != 1 {
+		return nil, errors.New("roomstate: corrupt file")
+	}
+	copy(s.room[:], b)
+	s.epoch = counter{f.Reserved, f.Reserved}
+	s.reg = counter{f.RegistryReserved, f.RegistryReserved}
+	s.rules = counter{f.RulesReserved, f.RulesReserved}
+	s.pass = counter{f.PassReserved, f.PassReserved}
+	return s, nil
+}
+
+// Create writes the state of a new room with the given ID into dir.
+func Create(dir string, room e2e.RoomID) error {
+	_, err := create(dir, room)
+	return err
+}
+
+func create(dir string, room e2e.RoomID) (*State, error) {
+	s := &State{room: room}
+	if dir != "" {
+		s.path = filepath.Join(dir, fileName)
 	}
 	if err := s.save(); err != nil {
 		return nil, err

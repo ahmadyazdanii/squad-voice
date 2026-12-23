@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -48,6 +49,37 @@ type Relay struct {
 	// again, until the owner stops doing so (Announcing false).
 	Move       []byte
 	Announcing bool
+	// Rooms are the rooms of this relay besides the first one, which is Room with
+	// the key Key (docs/14).
+	Rooms []SubRoom
+}
+
+// SubRoom is one further room of a relay.
+type SubRoom struct {
+	Room e2e.RoomID
+	// Key is the room's public key.
+	Key [32]byte
+	// Name is for the owner's app alone: the relay never gets it.
+	Name string
+}
+
+// Bounds of the further rooms.
+const (
+	// MaxSubRooms is how many further rooms one relay can have (a relay holds at
+	// most 32 rooms, the first included).
+	MaxSubRooms = 31
+	// MaxRoomName bounds a room's name in bytes.
+	MaxRoomName = 64
+)
+
+// Further returns the further room with this room ID.
+func (r Relay) Further(room e2e.RoomID) (SubRoom, bool) {
+	for _, s := range r.Rooms {
+		if s.Room == room {
+			return s, true
+		}
+	}
+	return SubRoom{}, false
 }
 
 // ID is the stable identifier of the relay (its key in hex).
@@ -72,6 +104,13 @@ type relayJSON struct {
 	Claimed    time.Time `json:"claimed"`
 	Move       string    `json:"move,omitempty"`
 	Announcing bool      `json:"announcing,omitempty"`
+	Rooms      []subJSON `json:"rooms,omitempty"`
+}
+
+type subJSON struct {
+	Room string `json:"room"`
+	Key  string `json:"key"`
+	Name string `json:"name,omitempty"`
 }
 
 // Store is safe for concurrent use.
@@ -120,6 +159,24 @@ func Open(path string) (*Store, error) {
 				return nil, errors.New("relaystore: damaged file")
 			}
 		}
+		for _, sj := range j.Rooms {
+			var sub SubRoom
+			id, err := hex.DecodeString(sj.Room)
+			if err != nil || len(id) != len(sub.Room) {
+				return nil, errors.New("relaystore: damaged file")
+			}
+			key, err := hex.DecodeString(sj.Key)
+			if err != nil || len(key) != len(sub.Key) {
+				return nil, errors.New("relaystore: damaged file")
+			}
+			copy(sub.Room[:], id)
+			copy(sub.Key[:], key)
+			sub.Name = sj.Name
+			r.Rooms = append(r.Rooms, sub)
+		}
+		if s.checkRoomsLocked(r) != nil {
+			return nil, errors.New("relaystore: damaged file")
+		}
 		s.relays[r.Key] = r
 	}
 	for id, v := range f.Reserved {
@@ -149,7 +206,36 @@ func (s *Store) List() []Relay {
 func clone(r Relay) Relay {
 	r.Candidates = append([]netip.AddrPort(nil), r.Candidates...)
 	r.Move = bytes.Clone(r.Move)
+	r.Rooms = slices.Clone(r.Rooms)
 	return r
+}
+
+// checkRoomsLocked checks the further rooms of r. A room's ID names its folder
+// and its key is what preferences are kept under, so neither may be that of
+// another room of any relay.
+func (s *Store) checkRoomsLocked(r Relay) error {
+	bad := errors.New("relaystore: invalid room list")
+	if len(r.Rooms) > MaxSubRooms {
+		return bad
+	}
+	ids := map[e2e.RoomID]bool{{}: true, r.Room: true}
+	keys := map[[32]byte]bool{{}: true, r.Key: true}
+	for k, o := range s.relays {
+		if k == r.Key {
+			continue
+		}
+		ids[o.Room], keys[o.Key] = true, true
+		for _, sub := range o.Rooms {
+			ids[sub.Room], keys[sub.Key] = true, true
+		}
+	}
+	for _, sub := range r.Rooms {
+		if ids[sub.Room] || keys[sub.Key] || len(sub.Name) > MaxRoomName {
+			return bad
+		}
+		ids[sub.Room], keys[sub.Key] = true, true
+	}
+	return nil
 }
 
 // Get returns the relay with this key.
@@ -176,6 +262,9 @@ func (s *Store) Upsert(r Relay) error {
 	old, had := s.relays[r.Key]
 	if !had && len(s.relays) >= MaxRelays {
 		return fmt.Errorf("relaystore: at most %d relays", MaxRelays)
+	}
+	if err := s.checkRoomsLocked(r); err != nil {
+		return err
 	}
 	s.relays[r.Key] = clone(r)
 	if err := s.saveLocked(); err != nil {
@@ -238,6 +327,9 @@ func (s *Store) saveLocked() error {
 		j := relayJSON{Addr: r.Addr, Room: hex.EncodeToString(r.Room[:]), Label: r.Label, Claimed: r.Claimed.UTC(), Announcing: r.Announcing}
 		if len(r.Move) > 0 {
 			j.Move = hex.EncodeToString(r.Move)
+		}
+		for _, sub := range r.Rooms {
+			j.Rooms = append(j.Rooms, subJSON{Room: hex.EncodeToString(sub.Room[:]), Key: hex.EncodeToString(sub.Key[:]), Name: sub.Name})
 		}
 		f.Relays = append(f.Relays, j)
 	}
