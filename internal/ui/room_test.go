@@ -406,7 +406,7 @@ func joinRequestCardButtons(t *testing.T) {
 		a := roomApp(sn)
 		fb := a.be.(*fakeBackend)
 		f := &frames{w: 420, h: 700}
-		f.frame(a)
+		settle(f, a)
 		ok := false
 		for y := 100; y < 330 && !ok; y += 3 {
 			a.resetForSweep(-1)
@@ -434,7 +434,7 @@ func onlyTheFirstRequestHasACard(t *testing.T) {
 	sn.Host.Pending = hostView().Pending
 	a := roomApp(sn)
 	f := &frames{w: 420, h: 700}
-	f.frame(a)
+	settle(f, a)
 	fb := a.be.(*fakeBackend)
 	for y := 100; y < 330; y += 3 {
 		a.resetForSweep(-1)

@@ -40,6 +40,9 @@ func (a *App) Stop() {
 // WindowOpen reports whether a window currently exists.
 func (a *App) WindowOpen() bool { return a.shown.Load() }
 
+// WindowVisible reports whether a window exists that is not minimized.
+func (a *App) WindowVisible() bool { return a.shown.Load() && !a.minimized.Load() }
+
 // trayWanted reports whether closing should keep the app in the tray.
 func (a *App) trayWanted() bool {
 	if !a.cfg.Get().KeepInTray {

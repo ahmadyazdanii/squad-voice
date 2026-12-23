@@ -299,7 +299,8 @@ func (a *application) onChange() {
 	hidden := !a.gui.WindowOpen()
 	requests := a.eng.Requests()
 	a.mu.Lock()
-	balloons := newRequests(a.seen, requests)
+	asks := newRequests(a.seen, requests)
+	var balloons []string
 	if s.Phase == engine.PhaseReconnecting && a.prevPhase == engine.PhaseConnected {
 		balloons = append(balloons, "Connection lost. Reconnecting...")
 	}
@@ -308,10 +309,14 @@ func (a *application) onChange() {
 	}
 	a.prevPhase, a.prevEnd = s.Phase, s.EndReason
 	a.mu.Unlock()
-	if hidden {
-		for _, b := range balloons {
-			a.tr.Balloon("SquadVoice", b)
-		}
+	if !hidden {
+		balloons = nil
+	}
+	if !a.gui.WindowVisible() {
+		balloons = append(asks, balloons...) // somebody waits for an answer
+	}
+	for _, b := range balloons {
+		a.tr.Balloon("SquadVoice", b)
 	}
 }
 

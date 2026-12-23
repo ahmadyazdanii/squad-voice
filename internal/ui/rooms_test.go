@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"gioui.org/io/input"
 
@@ -46,6 +47,12 @@ func roomsApp(set func(*fakeBackend), cfg func(*config.Settings)) *App {
 func ask(room e2e.RoomID, roomName string, id uint32, name string) engine.JoinRequest {
 	return engine.JoinRequest{Ref: engine.RequestRef{Relay: "r1", Room: room, ID: id, Key: [32]byte{byte(id)}},
 		RoomName: roomName, Name: name, SafetyCode: "K3QD-8M2V"}
+}
+
+// settle draws the card on top and lets it be there long enough to take a click.
+func settle(f *frames, a *App) {
+	f.frame(a)
+	time.Sleep(cardGuard)
 }
 
 // tall draws every row of a page.
@@ -99,17 +106,56 @@ func TestSameWaitingNumberInTwoRoomsActsOnTheShownOne(t *testing.T) {
 		has(t, f, "Bob wants to join Games")
 		hasNot(t, f, "Bob wants to join Work")
 		has(t, f, "+1 more waiting")
+		settle(f, a)
 		a.reqUI.rows[games.Ref].remember.Click()
 		f.frame(a)
 		synctest.Wait()
 		f.frame(a)
 		has(t, f, "Bob wants to join Work")
+		settle(f, a)
 		a.reqUI.rows[work.Ref].deny.Click()
 		f.frame(a)
 		synctest.Wait()
 		got := appFB(a).decisions()
 		want := []decision{{ref: games.Ref, remember: true}, {ref: work.Ref, deny: true}}
 		if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("answered %+v", got)
+		}
+	})
+}
+
+// Two quick clicks at the same place: the second one meets the card of the next
+// person, which has just appeared, and lets nobody in.
+func TestSecondClickDoesNotAnswerTheNextCard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		games, work := ask(gamesID, "Games", 1, "Bob"), ask(workID, "Work", 2, "Sara")
+		a := roomsApp(func(f *fakeBackend) { f.reqs = []engine.JoinRequest{games, work} }, nil)
+		f := tall()
+		// The first card is just as new: it may have pushed another button away.
+		f.frame(a)
+		a.reqUI.rows[games.Ref].remember.Click()
+		f.frame(a)
+		synctest.Wait()
+		if n := len(appFB(a).decisions()); n != 0 {
+			t.Fatalf("a new card took a click: %d", n)
+		}
+		settle(f, a)
+		a.reqUI.rows[games.Ref].remember.Click()
+		f.frame(a)
+		synctest.Wait()
+		f.frame(a)
+		time.Sleep(cardGuard - time.Millisecond)
+		a.reqUI.rows[work.Ref].remember.Click()
+		f.frame(a)
+		synctest.Wait()
+		if got := appFB(a).decisions(); len(got) != 1 || got[0].ref != games.Ref {
+			t.Fatalf("answered %+v", got)
+		}
+		time.Sleep(time.Millisecond)
+		a.reqUI.rows[work.Ref].remember.Click()
+		f.frame(a)
+		synctest.Wait()
+		if got := appFB(a).decisions(); len(got) != 2 || got[1].ref != work.Ref {
 			t.Fatalf("answered %+v", got)
 		}
 	})
@@ -123,6 +169,7 @@ func TestClickStaysWithTheDrawnRequest(t *testing.T) {
 		a := roomsApp(func(f *fakeBackend) { f.reqs = []engine.JoinRequest{games, work} }, nil)
 		f := tall()
 		f.frame(a)
+		settle(f, a)
 		a.reqUI.rows[games.Ref].once.Click()
 		appFB(a).reqs = []engine.JoinRequest{work, games}
 		a.refreshData()
@@ -147,6 +194,7 @@ func TestBusyRequestCard(t *testing.T) {
 		f := tall()
 		f.frame(a)
 		row := a.reqUI.rows[games.Ref]
+		settle(f, a)
 		row.remember.Click()
 		f.frame(a) // returns although Approve does not
 		synctest.Wait()
@@ -156,11 +204,13 @@ func TestBusyRequestCard(t *testing.T) {
 		has(t, f, "Sara wants to join Work")
 		hasNot(t, f, "more waiting")
 		// The busy card has no buttons: nothing more is sent for it.
+		settle(f, a)
 		row.deny.Click()
 		f.frame(a)
 		synctest.Wait()
 		a.decide(games, false, false)
 		synctest.Wait()
+		settle(f, a)
 		a.reqUI.rows[work.Ref].once.Click()
 		f.frame(a)
 		synctest.Wait()
@@ -185,6 +235,7 @@ func TestFailedApprovalSaysWhy(t *testing.T) {
 		}, nil)
 		f := tall()
 		f.frame(a)
+		settle(f, a)
 		a.reqUI.rows[games.Ref].remember.Click()
 		f.frame(a)
 		synctest.Wait()

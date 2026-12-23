@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"slices"
+	"time"
 
 	"gioui.org/layout"
 	"gioui.org/widget"
@@ -37,9 +38,16 @@ type failedRequest struct {
 // failed are guarded by App.mu.
 type reqState struct {
 	rows   map[engine.RequestRef]*reqRow
+	shown  engine.RequestRef // the card with buttons, and since when
+	since  time.Time
 	busy   []busyRequest
 	failed []*failedRequest
 }
+
+// cardGuard is how long a card that just appeared takes no click: the second
+// click of a double click on the card before it, or one meant for a button that
+// the card pushed away, must not let somebody in.
+const cardGuard = 700 * time.Millisecond
 
 // queuedRequest is a request with what only the room on screen knows.
 type queuedRequest struct {
@@ -129,15 +137,18 @@ func (a *App) badge(snap engine.Snapshot) int {
 func (a *App) requestCards(gtx C, snap engine.Snapshot) []W {
 	st := &a.reqUI
 	q := a.queue(snap)
-	for _, row := range st.rows {
-		if row.remember.Clicked(gtx) {
-			a.decide(row.req, true, false)
+	for ref, row := range st.rows {
+		remember, once, deny := row.remember.Clicked(gtx), row.once.Clicked(gtx), row.deny.Clicked(gtx)
+		if ref != st.shown || gtx.Now.Sub(st.since) < cardGuard {
+			continue // the click was meant for what was there before
 		}
-		if row.once.Clicked(gtx) {
-			a.decide(row.req, false, false)
-		}
-		if row.deny.Clicked(gtx) {
+		switch {
+		case deny:
 			a.decide(row.req, false, true)
+		case once:
+			a.decide(row.req, false, false)
+		case remember:
+			a.decide(row.req, true, false)
 		}
 	}
 	a.mu.Lock()
@@ -194,13 +205,18 @@ func (a *App) requestCards(gtx C, snap engine.Snapshot) []W {
 		}
 		add(func(gtx C) D { return a.requestCard(gtx, c) })
 	}
-	if next != nil {
+	if next == nil {
+		st.shown = engine.RequestRef{}
+	} else {
 		row := st.rows[next.Ref]
 		if row == nil {
 			row = &reqRow{}
 			st.rows[next.Ref] = row
 		}
 		row.req = next.JoinRequest
+		if st.shown != next.Ref {
+			st.shown, st.since = next.Ref, gtx.Now
+		}
 		c := card{title: a.requestTitle(next.JoinRequest), req: *next, more: more, row: row}
 		for _, f := range failed {
 			if f.req.Ref == next.Ref {
