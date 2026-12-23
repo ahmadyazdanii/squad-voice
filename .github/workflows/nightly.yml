@@ -69,4 +69,4 @@ jobs:
       - name: Test with the race detector
         env:
           CGO_ENABLED: "1"
-        run: go test -race -count=3 -shuffle=on -timeout=40m ./internal/client ./internal/server ./internal/relay
+        run: go test -race -count=3 -shuffle=on -timeout=40m ./internal/client ./internal/server ./internal/relay ./internal/config ./internal/music ./internal/nat ./internal/share ./internal/update
