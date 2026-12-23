@@ -258,11 +258,12 @@ Limits:
 
 ## 14.15 The screens (phase 6)
 
-The screens are in `internal/ui` (`rooms.go`, `relayui.go`, `requests.go`, `host.go`, `hostpanel.go`, `settings_pages.go`). The user's description is in [05-user-guide.md](05-user-guide.md#515-several-rooms-on-one-relay). They follow 14.6, with these differences:
+The screens are in `internal/ui` (`home.go`, `newroom.go`, `roomsheet.go`, `rooms.go`, `relayui.go`, `requests.go`, `host.go`, `hostpanel.go`, `settings_pages.go`). The user's description is in [05-user-guide.md](05-user-guide.md#515-several-rooms-on-one-relay). They follow 14.6, with these differences:
 
 | Difference | Reason |
 |---|---|
-| Members and rules are managed by entering the room. The page of a room has no member list and no rules; the host panel and **Settings → Hosting** show them for the room the owner is in | Each room has its own state (14.6), and the room the owner is in is the one that can change its members |
-| Invites made outside a room can be listed and revoked only inside that room. The page of a room makes invites for that room | An invite is listed by the room that made it, and only while the owner is in it |
+| Members and rules are managed by entering the room. The sheet of a room has no member list and no rules; the host panel and **Settings → Hosting** show them for the room the owner is in | Each room has its own state (14.6), and the room the owner is in is the one that can change its members |
+| Invites made outside a room can be listed and revoked only inside that room. The sheet of a room makes invites for that room | An invite is listed by the room that made it, and only while the owner is in it |
+| The question before deleting a room or removing a relay from a sheet takes no click for the first 0.5 s (`confirmGuard` in `roomsheet.go`) | The second click of a double click must not delete anything |
 | A card takes no click for the first 0.7 s after it appears (`cardGuard` in `requests.go`) | The second click of a double click, or a click meant for a button the card pushed away, must not admit somebody |
 | A request is announced from the tray also while the window is minimized, not only when it is closed | A minimized window shows no card, so the balloon is the only sign |

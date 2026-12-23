@@ -113,7 +113,8 @@ func (a *App) homeSheetInput(gtx C) {
 	}
 	// The answer of the question before removing is held back for a moment.
 	if p.row.mode == relayRowConfirming && time.Since(p.askedAt) < confirmGuard {
-		p.row.confirm.Clicked(gtx)
+		for p.row.confirm.Clicked(gtx) {
+		}
 	}
 	was := p.row.mode
 	a.relayRowInput(gtx, r, &p.row)

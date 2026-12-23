@@ -14,7 +14,7 @@
    - uses: 1 (default) to 15
 3. Click **Create & copy**. The invite is copied to the clipboard (the message "Invite copied to clipboard" appears), and you send it privately to one friend. The invite text is not displayed in the window, because it contains your IP address.
 4. When a friend joins, compare the **safety code** with them over another channel (a call or a message). The code is made from both devices' keys, so nobody on the way (not even your own program's relay part) can change it. If the codes differ, click **Deny**.
-5. A card with the person's name and safety code appears at the top of the room list. Choose **Allow**, **Allow once**, or **Deny**. The crown button shows an amber number while people wait.
+5. A card with the person's name and safety code appears at the top of the home screen. Choose **Allow**, **Allow once**, or **Deny**. The crown button shows an amber number while people wait.
    - **Allow once** lasts **until the person leaves**: a short network drop or an update restart of either side does not end it, but after the person chooses **Leave**, closes the app, or stays away for more than 2 minutes, they need a new invite and your approval again. (Before version 2 it lasted until you restarted the server.)
    - **Allow** saves the device on your PC, so it can join later without an invite or approval.
 6. Connectivity (a room on this PC): the first time, SquadVoice asks whether it may ask your router to open the UDP port (default **7788**) for you (see 5.2.2). If you say no, or the router refuses, forward UDP 7788 to your PC on your router yourself. A room on a relay needs no port at home.
@@ -472,7 +472,7 @@ The invites in the host panel belong to the room you are in. Invites made for a 
 
 ### Answering requests from any room
 
-Requests from all your rooms, including rooms you are not in, appear in one list at the top of the room list. Each card names the room it is for: **<name> wants to join <room name>**. Check the safety code with the person as usual, then choose:
+Requests from all your rooms, including rooms you are not in, appear in one list at the top of the home screen. Each card names the room it is for: **<name> wants to join <room name>**. Check the safety code with the person as usual, then choose:
 
 - **Allow**: the device is remembered in that room (see 5.2, step 5).
 - **Allow once**: the person can join until they leave, as in 5.2.
@@ -512,14 +512,14 @@ A room's sheet shows one of these sentences. The home screen shows a short form 
 | A failed approval is not undone on the relay yet. Stay online and it is retried. | An approval that failed is still being taken back on the relay. | Stay online. SquadVoice retries. |
 | Connecting… | The app is connecting to the room. | Wait. |
 | You are in it | This is the room you are in. | Nothing. |
-| *n* waiting to join | People are waiting in this room. | Answer their cards at the top of the room list. |
+| *n* waiting to join | People are waiting in this room. | Answer their cards at the top of the home screen. |
+| Ready | Nothing needs doing. | Enter the room. |
+
+The room you entered last says **Last used** on the home screen when there is nothing more important to say.
 
 ### Rename or remove a relay
 
 The **⋯** button of a relay's card opens its sheet: **Rename**, **New room here** and **Remove**. Removing works as in **Settings → Hosting**: the app forgets the relay, the server keeps its owner.
-| Ready | Nothing needs doing. | Enter the room. |
-
-On a relay with one room, its row says **Saved** or **Hosting now**. On a relay with several rooms, the room you entered last says **Last used.** before its sentence.
 
 ### Limits and what cannot be hidden
 
