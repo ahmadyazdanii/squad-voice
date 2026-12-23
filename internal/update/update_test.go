@@ -11,14 +11,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -168,6 +171,47 @@ func TestKeysParse(t *testing.T) {
 }
 
 // ---- release server ----
+
+// inMemory answers requests with the handler without any socket, so that a
+// test can run in a synctest bubble. A body ends early, with the context's
+// error, when the request is given up, as it does over a real connection.
+type inMemory func(http.ResponseWriter, *http.Request)
+
+func (h inMemory) RoundTrip(r *http.Request) (*http.Response, error) {
+	pr, pw := io.Pipe()
+	w := &pipeWriter{hdr: http.Header{}, pw: pw, sent: make(chan struct{})}
+	stop := context.AfterFunc(r.Context(), func() { pw.CloseWithError(r.Context().Err()) })
+	go func() {
+		defer stop()
+		h(w, r)
+		w.WriteHeader(http.StatusOK)
+		pw.Close()
+	}()
+	select {
+	case <-w.sent:
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	return &http.Response{StatusCode: w.code, Header: w.hdr, Body: pr, ContentLength: -1, Request: r}, nil
+}
+
+type pipeWriter struct {
+	hdr  http.Header
+	pw   *io.PipeWriter
+	once sync.Once
+	code int
+	sent chan struct{} // closed when the status line is out
+}
+
+func (w *pipeWriter) Header() http.Header { return w.hdr }
+func (w *pipeWriter) WriteHeader(code int) {
+	w.once.Do(func() { w.code = code; close(w.sent) })
+}
+func (w *pipeWriter) Write(p []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
+	return w.pw.Write(p)
+}
+func (w *pipeWriter) Flush() { w.WriteHeader(http.StatusOK) }
 
 type fakeRelease struct {
 	t       *testing.T
@@ -549,31 +593,28 @@ func TestHashMismatchDeletes(t *testing.T) {
 
 func TestSlowServerTimesOut(t *testing.T) {
 	f := newFakeRelease(t, "1.4.0")
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
 	f.tweak = func(path string, w http.ResponseWriter, r *http.Request) bool {
 		if strings.HasSuffix(path, "/SquadVoice.exe") {
 			w.Write(f.exe[:100])
 			w.(http.Flusher).Flush()
-			select {
-			case <-release:
-			case <-r.Context().Done():
-			}
+			<-r.Context().Done() // the rest never comes
 			return true
 		}
 		return false
 	}
-	u, exe := f.updater(t, "1.3.0", func(o *Options) { o.FileTimeout = 300 * time.Millisecond })
-	start := time.Now()
-	if err := u.Check(context.Background()); err == nil {
-		t.Fatal("slow download accepted")
-	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatal("did not time out")
-	}
-	if _, err := os.Stat(TempPath(exe)); err == nil {
-		t.Fatal("partial file kept")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		u, exe := f.updater(t, "1.3.0", func(o *Options) { o.Transport = inMemory(f.serve) })
+		start := time.Now()
+		if err := u.Check(context.Background()); err == nil {
+			t.Fatal("slow download accepted")
+		}
+		if d := time.Since(start); d != fileTimeout {
+			t.Fatalf("gave up after %v, want %v", d, fileTimeout)
+		}
+		if _, err := os.Stat(TempPath(exe)); err == nil {
+			t.Fatal("partial file kept")
+		}
+	})
 }
 
 func TestRateLimitHeadersBackoff(t *testing.T) {
@@ -595,12 +636,15 @@ func TestRateLimitHeadersBackoff(t *testing.T) {
 }
 
 func TestThrottle(t *testing.T) {
-	f := &fetcher{rate: func() int64 { return 100 << 10 }}
-	start := time.Now()
-	n, _ := copyAll(f.throttle(bytes.NewReader(make([]byte, 30<<10))))
-	if n != 30<<10 || time.Since(start) < 200*time.Millisecond {
-		t.Fatalf("not throttled: %d in %v", n, time.Since(start))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := &fetcher{rate: func() int64 { return 100 << 10 }}
+		start := time.Now()
+		n, _ := copyAll(f.throttle(bytes.NewReader(make([]byte, 30<<10))))
+		// Three reads of a tenth of a second of data each.
+		if n != 30<<10 || time.Since(start) != 300*time.Millisecond {
+			t.Fatalf("not throttled: %d in %v", n, time.Since(start))
+		}
+	})
 }
 
 func copyAll(r interface{ Read([]byte) (int, error) }) (int, error) {
@@ -617,9 +661,10 @@ func copyAll(r interface{ Read([]byte) (int, error) }) (int, error) {
 
 func TestNoConcurrentChecks(t *testing.T) {
 	f := newFakeRelease(t, "1.4.0")
-	gate := make(chan struct{})
+	gate, entered := make(chan struct{}), make(chan struct{})
 	f.tweak = func(path string, w http.ResponseWriter, r *http.Request) bool {
 		if path == "/api" {
+			close(entered) // only the first check gets this far
 			<-gate
 		}
 		return false
@@ -627,7 +672,7 @@ func TestNoConcurrentChecks(t *testing.T) {
 	u, _ := f.updater(t, "1.3.0", nil)
 	done := make(chan error)
 	go func() { done <- u.Check(context.Background()) }()
-	time.Sleep(100 * time.Millisecond)
+	<-entered
 	if err := u.Check(context.Background()); !errors.Is(err, ErrBusy) {
 		t.Fatalf("%v", err)
 	}
@@ -639,23 +684,24 @@ func TestNoConcurrentChecks(t *testing.T) {
 
 func TestSchedulerFirstCheckAndAutoOff(t *testing.T) {
 	f := newFakeRelease(t, "1.4.0")
-	u, _ := f.updater(t, "1.3.0", func(o *Options) { o.FirstDelay = 50 * time.Millisecond })
-	u.SetAuto(false)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go u.Run(ctx)
-	time.Sleep(400 * time.Millisecond)
-	if f.hits.Load() != 0 {
-		t.Fatal("checked while automatic checks are off")
-	}
-	u.SetAuto(true)
-	deadline := time.Now().Add(5 * time.Second)
-	for u.Status().State != StateReady && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
-	if u.Status().State != StateReady {
-		t.Fatalf("%+v", u.Status())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		u, _ := f.updater(t, "1.3.0", func(o *Options) { o.Transport = inMemory(f.serve) })
+		u.SetAuto(false)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go u.Run(ctx)
+		time.Sleep(FirstCheckDelay + 2*time.Minute) // the first check is due, then once a minute
+		synctest.Wait()
+		if f.hits.Load() != 0 {
+			t.Fatal("checked while automatic checks are off")
+		}
+		u.SetAuto(true)
+		time.Sleep(time.Second) // switching on checks a second later
+		synctest.Wait()
+		if u.Status().State != StateReady {
+			t.Fatalf("%+v", u.Status())
+		}
+	})
 }
 
 // ---- apply / rollback ----

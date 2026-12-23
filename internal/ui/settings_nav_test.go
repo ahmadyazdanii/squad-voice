@@ -4,6 +4,7 @@ import (
 	"image"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gioui.org/io/input"
@@ -333,19 +334,18 @@ func TestSettingsPageScrollsToTarget(t *testing.T) {
 }
 
 func TestMicTestStopsLeavingMicrophone(t *testing.T) {
-	fb := quiet0()
-	fb.snap.MicTest = true
-	a := newShotApp(fb)
-	a.settings.open = true
-	a.setPage(pageMic)
-	a.setPage(pageHome)
-	deadline := time.Now().Add(2 * time.Second)
-	for !fb.did("mictest false") && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if !fb.did("mictest false") {
-		t.Fatal("the microphone test kept running after leaving the page")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		fb := quiet0()
+		fb.snap.MicTest = true
+		a := newShotApp(fb)
+		a.settings.open = true
+		a.setPage(pageMic)
+		a.setPage(pageHome)
+		synctest.Wait()
+		if !fb.did("mictest false") {
+			t.Fatal("the microphone test kept running after leaving the page")
+		}
+	})
 }
 
 func TestSettingsEscIgnoredWhileCapturing(t *testing.T) {

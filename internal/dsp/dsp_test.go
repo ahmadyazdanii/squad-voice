@@ -434,6 +434,7 @@ func TestGatePTT(t *testing.T) {
 
 func TestChain(t *testing.T) {
 	c := NewCaptureChain()
+	c.Gate = NewGateSeeded(1) // the default is seeded at random
 	r := rand.New(rand.NewSource(5))
 	var ph float64
 	sent := 0

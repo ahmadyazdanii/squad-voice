@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -17,15 +16,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/huin/goupnp"
 	"github.com/huin/goupnp/dcps/internetgateway1"
 	"github.com/huin/goupnp/soap"
+
+	"squadvoice/internal/memnet"
+	"squadvoice/internal/udpsock"
 )
 
-// Everything here is a fake on loopback: no test in this package talks to a
-// real router or gateway.
+// Everything here is a fake in memory: no test that uses these talks to a real
+// router or gateway, or opens a socket, so they run inside synctest bubbles.
 
 type fakeMapping struct {
 	internalPort uint16
@@ -36,8 +37,6 @@ type fakeMapping struct {
 
 // fakeIGD is a UPnP gateway: real SOAP over an httptest server.
 type fakeIGD struct {
-	t   *testing.T
-	srv *httptest.Server
 	url *url.URL
 
 	mu       sync.Mutex
@@ -53,11 +52,24 @@ type fakeIGD struct {
 }
 
 func newFakeIGD(t *testing.T) *fakeIGD {
-	f := &fakeIGD{t: t, maps: map[uint16]fakeMapping{}, extIP: "203.0.113.7"}
-	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
-	t.Cleanup(f.srv.Close)
-	f.url, _ = url.Parse(f.srv.URL + "/ctl")
+	f := &fakeIGD{maps: map[uint16]fakeMapping{}, extIP: "203.0.113.7"}
+	f.url, _ = url.Parse("http://192.168.1.1:5000/ctl")
 	return f
+}
+
+// RoundTrip hands a SOAP request to the fake without a connection.
+func (f *fakeIGD) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	in := r.Clone(r.Context())
+	in.Header = http.Header{} // a server reads the names in canonical form
+	for k, v := range r.Header {
+		in.Header[http.CanonicalHeaderKey(k)] = v
+	}
+	w := httptest.NewRecorder()
+	f.serve(w, in)
+	return w.Result(), nil
 }
 
 var argRe = regexp.MustCompile(`<(New\w+)>([^<]*)</New\w+>`)
@@ -144,6 +156,7 @@ func (f *fakeIGD) client(local string) IGDClient {
 		Location:   f.url,
 		Service:    &goupnp.Service{ServiceType: svcType},
 	}
+	sc.SOAPClient.HTTPClient = http.Client{Transport: f}
 	return IGDClient{IGD: &internetgateway1.WANIPConnection1{ServiceClient: sc},
 		Local: netip.MustParseAddr(local), Key: f.url.String() + "|" + svcType}
 }
@@ -167,10 +180,11 @@ func (f *fakeIGD) count() (adds []uint32, deletes int) {
 	return append([]uint32(nil), f.adds...), f.deletes
 }
 
-// fakeGW is a PCP / NAT-PMP gateway on a loopback UDP port.
+// fakeGW is a PCP / NAT-PMP gateway on an in-memory loopback UDP port.
 type fakeGW struct {
 	t    *testing.T
-	conn *net.UDPConn
+	host *memnet.Host
+	conn udpsock.PacketConn
 	ap   netip.AddrPort
 
 	mu       sync.Mutex
@@ -188,20 +202,25 @@ type fakeGW struct {
 }
 
 func newFakeGW(t *testing.T, mode string) *fakeGW {
-	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := &fakeGW{t: t, conn: c, mode: mode, maps: map[uint16]uint16{}, pcp: map[[12]byte]uint16{},
-		extIP: netip.MustParseAddr("203.0.113.7")}
-	g.ap = c.LocalAddr().(*net.UDPAddr).AddrPort()
-	t.Cleanup(func() { c.Close() })
+	g := &fakeGW{t: t, host: memnet.New(1).Host(netip.MustParseAddr("10.0.0.1")), mode: mode,
+		maps: map[uint16]uint16{}, pcp: map[[12]byte]uint16{}, extIP: netip.MustParseAddr("203.0.113.7")}
+	g.conn = g.listen()
+	g.ap = g.conn.LocalAddrPort()
+	t.Cleanup(func() { g.conn.Close() })
 	go g.loop()
 	return g
 }
 
+func (g *fakeGW) listen() udpsock.PacketConn {
+	c, err := g.host.Listen("udp4", netip.MustParseAddrPort("127.0.0.1:0"))
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return c
+}
+
 func (g *fakeGW) gateway() Gateway {
-	return Gateway{Addr: g.ap.Addr(), Port: g.ap.Port(), Local: netip.MustParseAddr("127.0.0.1")}
+	return Gateway{Addr: g.ap.Addr(), Port: g.ap.Port(), Local: netip.MustParseAddr("127.0.0.1"), Network: g.host}
 }
 
 func (g *fakeGW) packetCount() int {
@@ -242,7 +261,7 @@ func (g *fakeGW) loop() {
 		g.mu.Unlock()
 		if noise {
 			// From another port: must be ignored.
-			spoof, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			spoof := g.listen()
 			bad := append([]byte(nil), resp...)
 			if len(bad) >= 44 {
 				binary.BigEndian.PutUint16(bad[42:], 6666)
@@ -376,26 +395,12 @@ func (g *fakeGW) setMode(m string) {
 	g.mu.Unlock()
 }
 
-// fastTiming shrinks every wait; the lease is the shortest PCP can express.
-func fastTiming() Timing {
-	return Timing{
-		Lease:           time.Second,
-		RenewAfter:      func(time.Duration) time.Duration { return 40 * time.Millisecond },
-		Retries:         []time.Duration{20 * time.Millisecond, 20 * time.Millisecond, 30 * time.Millisecond},
-		UDPFirst:        40 * time.Millisecond,
-		UDPTries:        3,
-		DiscoverTimeout: 500 * time.Millisecond,
-		OpTimeout:       time.Second,
-		MinRenew:        time.Millisecond,
-	}
-}
-
-// testCfg is a MapConfig that can only reach the fakes it is given.
+// testCfg is a MapConfig with the product's timings that can only reach the
+// fakes it is given.
 func testCfg(t *testing.T, gw *fakeGW, igd *fakeIGD) MapConfig {
 	t.Helper()
 	cfg := MapConfig{
 		StorePath:  filepath.Join(t.TempDir(), "portmap.json"),
-		Timing:     fastTiming(),
 		Gateway:    func() (Gateway, error) { return Gateway{}, ErrNoDefaultGateway },
 		UPnPSearch: func(context.Context) []IGDClient { return nil },
 		LocalAddrs: func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("127.0.0.1")} },

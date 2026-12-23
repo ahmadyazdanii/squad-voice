@@ -4,6 +4,7 @@ import (
 	"image"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gioui.org/io/key"
@@ -18,118 +19,126 @@ func appFB(a *App) *fakeBackend { return a.be.(*fakeBackend) }
 // A first-time user is asked where to host; the choice and the port answer are
 // remembered; hosting starts after the answer, whatever it is.
 func TestHostFirstTimeAsksWhereAndAboutThePort(t *testing.T) {
-	a := relayApp(nil, nil)
-	f := &settingsFrames{t: t, a: a}
-	f.frame()
-	a.home.host.Click()
-	f.frame()
-	if a.rl.flow.page != flowChoose {
-		t.Fatal("Host did not open the choice the first time")
-	}
-	if appFB(a).did("host") {
-		t.Fatal("hosting started before the choice")
-	}
-	a.rl.flow.pc.Click()
-	f.frame()
-	if a.rl.flow.page != flowPortAsk {
-		t.Fatal("the port question was not asked")
-	}
-	if appFB(a).did("host") {
-		t.Fatal("hosting started before the port question was answered")
-	}
-	if got := a.cfg.Get().HostOn; got != config.HostOnPC {
-		t.Fatalf("the choice was not remembered: %q", got)
-	}
-	a.rl.flow.allow.Click()
-	f.frame()
-	waitUntil(t, "hosting to start", func() bool { return appFB(a).did("host") })
-	if !appFB(a).did("portmapping on") {
-		t.Fatal(appFB(a).logged())
-	}
-	if a.cfg.Get().PortMapping != config.PortMappingOn {
-		t.Fatal("the answer was not stored")
-	}
-	// The setting is stored before the room is started.
-	log := appFB(a).logged()
-	if log[0] != "portmapping on" || log[1] != "host" {
-		t.Fatalf("order: %v", log)
-	}
-}
-
-func TestPortQuestionNotNowMeansOffAndHostingStillStarts(t *testing.T) {
-	a := relayApp(nil, func(s *config.Settings) { s.HostOn = config.HostOnPC })
-	f := &settingsFrames{t: t, a: a}
-	f.frame()
-	a.home.host.Click() // remembered: starts at once, but asks the port question first
-	f.frame()
-	if a.rl.flow.page != flowPortAsk {
-		t.Fatal("not asked")
-	}
-	a.rl.flow.notNow.Click()
-	f.frame()
-	waitUntil(t, "hosting", func() bool { return appFB(a).did("host") })
-	if a.cfg.Get().PortMapping != config.PortMappingOff || !appFB(a).did("portmapping off") {
-		t.Fatalf("not now must be off: %q %v", a.cfg.Get().PortMapping, appFB(a).logged())
-	}
-	// Asked once: the next time nothing is asked.
-	b := relayApp(nil, func(s *config.Settings) { s.HostOn = config.HostOnPC; s.PortMapping = config.PortMappingOff })
-	fb := &settingsFrames{t: t, a: b}
-	fb.frame()
-	b.home.host.Click()
-	fb.frame()
-	waitUntil(t, "hosting", func() bool { return appFB(b).did("host") })
-	if b.rl.flow.page != flowNone || appFB(b).did("portmapping off") {
-		t.Fatal("asked again")
-	}
-}
-
-func TestPortQuestionBackAndEscapeDoNotHostOrAnswer(t *testing.T) {
-	for _, how := range []string{"back", "esc"} {
-		a := relayApp(nil, func(s *config.Settings) { s.HostOn = config.HostOnPC })
+	synctest.Test(t, func(t *testing.T) {
+		a := relayApp(nil, nil)
 		f := &settingsFrames{t: t, a: a}
 		f.frame()
 		a.home.host.Click()
 		f.frame()
-		if how == "back" {
-			a.rl.flow.back.Click()
+		if a.rl.flow.page != flowChoose {
+			t.Fatal("Host did not open the choice the first time")
+		}
+		if appFB(a).did("host") {
+			t.Fatal("hosting started before the choice")
+		}
+		a.rl.flow.pc.Click()
+		f.frame()
+		if a.rl.flow.page != flowPortAsk {
+			t.Fatal("the port question was not asked")
+		}
+		if appFB(a).did("host") {
+			t.Fatal("hosting started before the port question was answered")
+		}
+		if got := a.cfg.Get().HostOn; got != config.HostOnPC {
+			t.Fatalf("the choice was not remembered: %q", got)
+		}
+		a.rl.flow.allow.Click()
+		f.frame()
+		settled(t, "hosting to start", func() bool { return appFB(a).did("host") })
+		if !appFB(a).did("portmapping on") {
+			t.Fatal(appFB(a).logged())
+		}
+		if a.cfg.Get().PortMapping != config.PortMappingOn {
+			t.Fatal("the answer was not stored")
+		}
+		// The setting is stored before the room is started.
+		log := appFB(a).logged()
+		if log[0] != "portmapping on" || log[1] != "host" {
+			t.Fatalf("order: %v", log)
+		}
+	})
+}
+
+func TestPortQuestionNotNowMeansOffAndHostingStillStarts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := relayApp(nil, func(s *config.Settings) { s.HostOn = config.HostOnPC })
+		f := &settingsFrames{t: t, a: a}
+		f.frame()
+		a.home.host.Click() // remembered: starts at once, but asks the port question first
+		f.frame()
+		if a.rl.flow.page != flowPortAsk {
+			t.Fatal("not asked")
+		}
+		a.rl.flow.notNow.Click()
+		f.frame()
+		settled(t, "hosting", func() bool { return appFB(a).did("host") })
+		if a.cfg.Get().PortMapping != config.PortMappingOff || !appFB(a).did("portmapping off") {
+			t.Fatalf("not now must be off: %q %v", a.cfg.Get().PortMapping, appFB(a).logged())
+		}
+		// Asked once: the next time nothing is asked.
+		b := relayApp(nil, func(s *config.Settings) { s.HostOn = config.HostOnPC; s.PortMapping = config.PortMappingOff })
+		fb := &settingsFrames{t: t, a: b}
+		fb.frame()
+		b.home.host.Click()
+		fb.frame()
+		settled(t, "hosting", func() bool { return appFB(b).did("host") })
+		if b.rl.flow.page != flowNone || appFB(b).did("portmapping off") {
+			t.Fatal("asked again")
+		}
+	})
+}
+
+func TestPortQuestionBackAndEscapeDoNotHostOrAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, how := range []string{"back", "esc"} {
+			a := relayApp(nil, func(s *config.Settings) { s.HostOn = config.HostOnPC })
+			f := &settingsFrames{t: t, a: a}
 			f.frame()
-		} else {
-			f.frame() // the page registers its Esc filter
-			f.press(key.NameEscape)
+			a.home.host.Click()
+			f.frame()
+			if how == "back" {
+				a.rl.flow.back.Click()
+				f.frame()
+			} else {
+				f.frame() // the page registers its Esc filter
+				f.press(key.NameEscape)
+			}
+			synctest.Wait()
+			if a.rl.flow.page != flowNone || appFB(a).did("host") || a.cfg.Get().PortMapping != "" {
+				t.Fatalf("%s: page %v, log %v, mapping %q", how, a.rl.flow.page, appFB(a).logged(), a.cfg.Get().PortMapping)
+			}
 		}
-		time.Sleep(20 * time.Millisecond)
-		if a.rl.flow.page != flowNone || appFB(a).did("host") || a.cfg.Get().PortMapping != "" {
-			t.Fatalf("%s: page %v, log %v, mapping %q", how, a.rl.flow.page, appFB(a).logged(), a.cfg.Get().PortMapping)
-		}
-	}
+	})
 }
 
 func TestRememberedChoiceStartsDirectlyAndChangeReopens(t *testing.T) {
-	relays := fakeRelays()
-	a := relayApp(relays, func(s *config.Settings) { s.HostOn = "r1" })
-	f := &settingsFrames{t: t, a: a}
-	f.frame()
-	a.home.host.Click()
-	f.frame()
-	waitUntil(t, "the relay to be hosted", func() bool { return appFB(a).did("hostrelay r1") })
-	if a.rl.flow.page != flowNone || appFB(a).did("host") {
-		t.Fatal("the remembered relay should start without a page, and not on this PC")
-	}
-	// Change.
-	a.rl.flow.change.Click()
-	f.frame()
-	if a.rl.flow.page != flowChoose {
-		t.Fatal("Change did not open the choice")
-	}
-	// Host here on the other relay: remembered.
-	waitUntil(t, "idle", func() bool { return !a.isBusy() })
-	f.frame()
-	a.rl.flow.here["r2"].Click()
-	f.frame()
-	waitUntil(t, "r2", func() bool { return appFB(a).did("hostrelay r2") })
-	if a.cfg.Get().HostOn != "r2" {
-		t.Fatalf("%q", a.cfg.Get().HostOn)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		relays := fakeRelays()
+		a := relayApp(relays, func(s *config.Settings) { s.HostOn = "r1" })
+		f := &settingsFrames{t: t, a: a}
+		f.frame()
+		a.home.host.Click()
+		f.frame()
+		settled(t, "the relay to be hosted", func() bool { return appFB(a).did("hostrelay r1") })
+		if a.rl.flow.page != flowNone || appFB(a).did("host") {
+			t.Fatal("the remembered relay should start without a page, and not on this PC")
+		}
+		// Change.
+		a.rl.flow.change.Click()
+		f.frame()
+		if a.rl.flow.page != flowChoose {
+			t.Fatal("Change did not open the choice")
+		}
+		// Host here on the other relay: remembered.
+		settled(t, "idle", func() bool { return !a.isBusy() })
+		f.frame()
+		a.rl.flow.here["r2"].Click()
+		f.frame()
+		settled(t, "r2", func() bool { return appFB(a).did("hostrelay r2") })
+		if a.cfg.Get().HostOn != "r2" {
+			t.Fatalf("%q", a.cfg.Get().HostOn)
+		}
+	})
 }
 
 func TestRememberedRelayThatIsGoneAsksAgain(t *testing.T) {
@@ -175,123 +184,131 @@ func TestHostChoiceBackEscapeAndAddRelay(t *testing.T) {
 
 // A failed host start leaves the page and shows the engine's words.
 func TestHostRelayFailureIsShown(t *testing.T) {
-	a := relayApp(fakeRelays(), nil)
-	appFB(a).hostErr = engine.ErrRelayVersion
-	f := &settingsFrames{t: t, a: a}
-	a.rl.flow.page = flowChoose
-	f.frame()
-	a.rl.flow.here["r1"].Click()
-	f.frame()
-	waitUntil(t, "error", func() bool { return a.getErr() == engine.ErrRelayVersion.Error() })
-	if a.rl.flow.page != flowChoose {
-		t.Fatal("the page closed on a failure")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a := relayApp(fakeRelays(), nil)
+		appFB(a).hostErr = engine.ErrRelayVersion
+		f := &settingsFrames{t: t, a: a}
+		a.rl.flow.page = flowChoose
+		f.frame()
+		a.rl.flow.here["r1"].Click()
+		f.frame()
+		settled(t, "error", func() bool { return a.getErr() == engine.ErrRelayVersion.Error() })
+		if a.rl.flow.page != flowChoose {
+			t.Fatal("the page closed on a failure")
+		}
+	})
 }
 
 func TestClaimRelaySuccessAndTheCodeIsNeverKept(t *testing.T) {
-	const secret = "CODE-9F2K-TESTONLY"
-	a := relayApp(nil, nil)
-	f := &settingsFrames{t: t, a: a}
-	a.openAddRelay()
-	f.frame()
-	ad := &a.rl.add
-	ad.addr.SetText("SQR1-EXAMPLE")
-	ad.code.SetText(secret)
-	ad.name.SetText("Home relay")
-	gate := make(chan struct{})
-	appFB(a).claimGate = gate
-	f.frame()
-	ad.claim.Click()
-	f.frame()
-	// At once the code is gone from the field; the claim is busy and cannot be started twice.
-	if ad.code.Text() != "" {
-		t.Fatal("the claim code is still in the field")
-	}
-	waitUntil(t, "claim call", func() bool { return len(appFB(a).claims()) == 1 })
-	if !a.isBusy() {
-		t.Fatal("no busy state while claiming")
-	}
-	ad.claim.Click()
-	ad.addr.SetText("SQR1-EXAMPLE")
-	ad.code.SetText("again")
-	f.frame()
-	ad.claim.Click()
-	f.frame()
-	time.Sleep(20 * time.Millisecond)
-	if n := len(appFB(a).claims()); n != 1 {
-		t.Fatalf("%d claims started at once", n)
-	}
-	ad.code.SetText("")
-	close(gate)
-	waitUntil(t, "done", func() bool { return !a.isBusy() })
-	f.frame()
-	f.frame()
-	if ad.open {
-		t.Fatal("the page stays open after a successful claim")
-	}
-	if c := appFB(a).claims()[0]; c.addr != "SQR1-EXAMPLE" || c.code != secret || c.label != "Home relay" {
-		t.Fatalf("the engine got %+v", c)
-	}
-	if got := a.currentToast(); got != "Relay added" {
-		t.Fatalf("toast %q", got)
-	}
-	// Nothing the UI keeps or shows holds the code or the address.
-	for _, s := range []string{a.getErr(), a.currentToast(), ad.addr.Text(), ad.code.Text(), ad.name.Text(), a.rl.leftNote} {
-		if strings.Contains(s, secret) || strings.Contains(s, "SQR1-") {
-			t.Fatalf("a secret leaked into %q", s)
+	synctest.Test(t, func(t *testing.T) {
+		const secret = "CODE-9F2K-TESTONLY"
+		a := relayApp(nil, nil)
+		f := &settingsFrames{t: t, a: a}
+		a.openAddRelay()
+		f.frame()
+		ad := &a.rl.add
+		ad.addr.SetText("SQR1-EXAMPLE")
+		ad.code.SetText(secret)
+		ad.name.SetText("Home relay")
+		gate := make(chan struct{})
+		appFB(a).claimGate = gate
+		f.frame()
+		ad.claim.Click()
+		f.frame()
+		// At once the code is gone from the field; the claim is busy and cannot be started twice.
+		if ad.code.Text() != "" {
+			t.Fatal("the claim code is still in the field")
 		}
-	}
-	if len(appFB(a).Relays()) != 1 {
-		t.Fatal("the relay was not saved")
-	}
+		settled(t, "claim call", func() bool { return len(appFB(a).claims()) == 1 })
+		if !a.isBusy() {
+			t.Fatal("no busy state while claiming")
+		}
+		ad.claim.Click()
+		ad.addr.SetText("SQR1-EXAMPLE")
+		ad.code.SetText("again")
+		f.frame()
+		ad.claim.Click()
+		f.frame()
+		synctest.Wait()
+		if n := len(appFB(a).claims()); n != 1 {
+			t.Fatalf("%d claims started at once", n)
+		}
+		ad.code.SetText("")
+		close(gate)
+		settled(t, "done", func() bool { return !a.isBusy() })
+		f.frame()
+		f.frame()
+		if ad.open {
+			t.Fatal("the page stays open after a successful claim")
+		}
+		if c := appFB(a).claims()[0]; c.addr != "SQR1-EXAMPLE" || c.code != secret || c.label != "Home relay" {
+			t.Fatalf("the engine got %+v", c)
+		}
+		if got := a.currentToast(); got != "Relay added" {
+			t.Fatalf("toast %q", got)
+		}
+		// Nothing the UI keeps or shows holds the code or the address.
+		for _, s := range []string{a.getErr(), a.currentToast(), ad.addr.Text(), ad.code.Text(), ad.name.Text(), a.rl.leftNote} {
+			if strings.Contains(s, secret) || strings.Contains(s, "SQR1-") {
+				t.Fatalf("a secret leaked into %q", s)
+			}
+		}
+		if len(appFB(a).Relays()) != 1 {
+			t.Fatal("the relay was not saved")
+		}
+	})
 }
 
 func TestClaimRelayErrorIsVerbatimAndTheCodeStillGone(t *testing.T) {
-	a := relayApp(nil, nil)
-	appFB(a).claimErr = engine.ErrRelayUnreachable
-	f := &settingsFrames{t: t, a: a}
-	a.openAddRelay()
-	f.frame()
-	ad := &a.rl.add
-	ad.addr.SetText("SQR1-EXAMPLE")
-	ad.code.SetText("SECRETCODE")
-	f.frame()
-	ad.claim.Click()
-	f.frame()
-	waitUntil(t, "the error", func() bool { return a.getErr() != "" })
-	if a.getErr() != engine.ErrRelayUnreachable.Error() {
-		t.Fatalf("%q", a.getErr())
-	}
-	f.frame()
-	if !ad.open || ad.code.Text() != "" || ad.addr.Text() != "SQR1-EXAMPLE" {
-		t.Fatalf("after a failure: open=%v code=%q addr=%q", ad.open, ad.code.Text(), ad.addr.Text())
-	}
-	if strings.Contains(a.getErr(), "SECRETCODE") || a.currentToast() != "" {
-		t.Fatal("the error or a toast carries the code")
-	}
-	// Claim is off without both fields.
-	ad.claim.Click()
-	f.frame()
-	if n := len(appFB(a).claims()); n != 1 {
-		t.Fatalf("a claim without a code was sent (%d)", n)
-	}
-	// Back clears the form and the error.
-	ad.back.Click()
-	f.frame()
-	if ad.open || ad.addr.Text() != "" || a.getErr() != "" {
-		t.Fatal("back did not clear the page")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a := relayApp(nil, nil)
+		appFB(a).claimErr = engine.ErrRelayUnreachable
+		f := &settingsFrames{t: t, a: a}
+		a.openAddRelay()
+		f.frame()
+		ad := &a.rl.add
+		ad.addr.SetText("SQR1-EXAMPLE")
+		ad.code.SetText("SECRETCODE")
+		f.frame()
+		ad.claim.Click()
+		f.frame()
+		settled(t, "the error", func() bool { return a.getErr() != "" })
+		if a.getErr() != engine.ErrRelayUnreachable.Error() {
+			t.Fatalf("%q", a.getErr())
+		}
+		f.frame()
+		if !ad.open || ad.code.Text() != "" || ad.addr.Text() != "SQR1-EXAMPLE" {
+			t.Fatalf("after a failure: open=%v code=%q addr=%q", ad.open, ad.code.Text(), ad.addr.Text())
+		}
+		if strings.Contains(a.getErr(), "SECRETCODE") || a.currentToast() != "" {
+			t.Fatal("the error or a toast carries the code")
+		}
+		// Claim is off without both fields.
+		ad.claim.Click()
+		f.frame()
+		if n := len(appFB(a).claims()); n != 1 {
+			t.Fatalf("a claim without a code was sent (%d)", n)
+		}
+		// Back clears the form and the error.
+		ad.back.Click()
+		f.frame()
+		if ad.open || ad.addr.Text() != "" || a.getErr() != "" {
+			t.Fatal("back did not clear the page")
+		}
+	})
 }
 
 func TestClaimNeedsBothFields(t *testing.T) {
-	a := relayApp(nil, nil)
-	a.openAddRelay()
-	a.rl.add.addr.SetText("SQR1-EXAMPLE")
-	a.claim()
-	time.Sleep(20 * time.Millisecond)
-	if len(appFB(a).claims()) != 0 {
-		t.Fatal("claimed without a code")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a := relayApp(nil, nil)
+		a.openAddRelay()
+		a.rl.add.addr.SetText("SQR1-EXAMPLE")
+		a.claim()
+		synctest.Wait()
+		if len(appFB(a).claims()) != 0 {
+			t.Fatal("claimed without a code")
+		}
+	})
 }
 
 // ---- settings: Hosting ------------------------------------------------------
@@ -304,79 +321,83 @@ func hostingFrames(t *testing.T, relays []engine.RelayView) (*App, *settingsFram
 }
 
 func TestSettingsRelayRenameRemoveMoveStop(t *testing.T) {
-	rel := fakeRelays()
-	rel[0].Hosting = true
-	a, f := hostingFrames(t, rel)
-	r1, r2 := a.relayRow("r1"), a.relayRow("r2")
+	synctest.Test(t, func(t *testing.T) {
+		rel := fakeRelays()
+		rel[0].Hosting = true
+		a, f := hostingFrames(t, rel)
+		r1, r2 := a.relayRow("r1"), a.relayRow("r2")
 
-	// Rename.
-	r2.rename.Click()
-	f.frame()
-	if r2.mode != relayRowRenaming || r2.edit.Text() != longRelayName {
-		t.Fatalf("mode %v text %q", r2.mode, r2.edit.Text())
-	}
-	r2.edit.SetText("  Weekend relay  ")
-	f.frame()
-	r2.save.Click()
-	f.frame()
-	waitUntil(t, "rename", func() bool { return appFB(a).Relays()[1].Label == "Weekend relay" })
-	// An empty name does not rename.
-	r2.rename.Click()
-	f.frame()
-	r2.edit.SetText("   ")
-	f.frame()
-	r2.save.Click()
-	f.frame()
-	time.Sleep(20 * time.Millisecond)
-	if appFB(a).Relays()[1].Label != "Weekend relay" {
-		t.Fatal("renamed to nothing")
-	}
+		// Rename.
+		r2.rename.Click()
+		f.frame()
+		if r2.mode != relayRowRenaming || r2.edit.Text() != longRelayName {
+			t.Fatalf("mode %v text %q", r2.mode, r2.edit.Text())
+		}
+		r2.edit.SetText("  Weekend relay  ")
+		f.frame()
+		r2.save.Click()
+		f.frame()
+		settled(t, "rename", func() bool { return appFB(a).Relays()[1].Label == "Weekend relay" })
+		// An empty name does not rename.
+		r2.rename.Click()
+		f.frame()
+		r2.edit.SetText("   ")
+		f.frame()
+		r2.save.Click()
+		f.frame()
+		synctest.Wait()
+		if appFB(a).Relays()[1].Label != "Weekend relay" {
+			t.Fatal("renamed to nothing")
+		}
 
-	// Remove: asks first, Keep it cancels, a relay in use cannot be removed.
-	r1.remove.Click()
-	f.frame()
-	if r1.mode != relayRowNormal {
-		t.Fatal("the relay we host on can be removed")
-	}
-	r2.remove.Click()
-	f.frame()
-	if r2.mode != relayRowConfirming {
-		t.Fatal("no question before removing")
-	}
-	r2.keep.Click()
-	f.frame()
-	if r2.mode != relayRowNormal || len(appFB(a).Relays()) != 2 {
-		t.Fatal("Keep it removed the relay")
-	}
-	r2.remove.Click()
-	f.frame()
-	r2.confirm.Click()
-	f.frame()
-	waitUntil(t, "remove", func() bool { return len(appFB(a).Relays()) == 1 })
+		// Remove: asks first, Keep it cancels, a relay in use cannot be removed.
+		r1.remove.Click()
+		f.frame()
+		if r1.mode != relayRowNormal {
+			t.Fatal("the relay we host on can be removed")
+		}
+		r2.remove.Click()
+		f.frame()
+		if r2.mode != relayRowConfirming {
+			t.Fatal("no question before removing")
+		}
+		r2.keep.Click()
+		f.frame()
+		if r2.mode != relayRowNormal || len(appFB(a).Relays()) != 2 {
+			t.Fatal("Keep it removed the relay")
+		}
+		r2.remove.Click()
+		f.frame()
+		r2.confirm.Click()
+		f.frame()
+		settled(t, "remove", func() bool { return len(appFB(a).Relays()) == 1 })
 
-	// Move and Stop.
-	f.frame()
-	r1.move.Click()
-	f.frame()
-	waitUntil(t, "announce", func() bool { return appFB(a).Relays()[0].Announcing })
-	f.frame()
-	r1.stop.Click()
-	f.frame()
-	waitUntil(t, "stop", func() bool { return !appFB(a).Relays()[0].Announcing })
+		// Move and Stop.
+		f.frame()
+		r1.move.Click()
+		f.frame()
+		settled(t, "announce", func() bool { return appFB(a).Relays()[0].Announcing })
+		f.frame()
+		r1.stop.Click()
+		f.frame()
+		settled(t, "stop", func() bool { return !appFB(a).Relays()[0].Announcing })
+	})
 }
 
 func TestSettingsHostingErrorIsShown(t *testing.T) {
-	rel := fakeRelays()
-	a, f := hostingFrames(t, rel)
-	// The relay vanished while the user clicked Move.
-	appFB(a).relays = nil
-	a.bg(func() error { return appFB(a).AnnounceRelayMove("r1") })
-	waitUntil(t, "error", func() bool { return a.getErr() == engine.ErrNoRelay.Error() })
-	f.frame()
-	a.closeSettings()
-	if a.getErr() != "" {
-		t.Fatal("the error stays after leaving settings")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		rel := fakeRelays()
+		a, f := hostingFrames(t, rel)
+		// The relay vanished while the user clicked Move.
+		appFB(a).relays = nil
+		a.bg(func() error { return appFB(a).AnnounceRelayMove("r1") })
+		settled(t, "error", func() bool { return a.getErr() == engine.ErrNoRelay.Error() })
+		f.frame()
+		a.closeSettings()
+		if a.getErr() != "" {
+			t.Fatal("the error stays after leaving settings")
+		}
+	})
 }
 
 // Sweeps clicks over a page until until() holds, like the other settings tests.
@@ -394,24 +415,26 @@ func sweepClicks(a *App, w, h int, until func() bool, between func()) {
 }
 
 func TestSettingsPortSwitches(t *testing.T) {
-	a, _ := hostingFrames(t, nil)
-	sweepClicks(a, 420, 1200, func() bool { return a.cfg.Get().PortMapping == config.PortMappingOn }, nil)
-	if a.cfg.Get().PortMapping != config.PortMappingOn {
-		t.Fatal("the router switch never changed the setting")
-	}
-	waitUntil(t, "the engine to be told", func() bool { return appFB(a).did("portmapping on") })
-	// The random port.
-	sweepClicks(a, 420, 1200, func() bool { return a.cfg.Get().RandomPort }, nil)
-	s := a.cfg.Get()
-	if !s.RandomPort || s.Port < config.RandomPortMin || s.Port > config.RandomPortMax {
-		t.Fatalf("random port: %+v", s.Port)
-	}
-	// Turn the router switch off again with another sweep: it is the first row.
-	sweepClicks(a, 420, 1200, func() bool { return a.cfg.Get().PortMapping == config.PortMappingOff }, nil)
-	if a.cfg.Get().PortMapping != config.PortMappingOff {
-		t.Fatal("could not switch it off")
-	}
-	waitUntil(t, "off reaches the engine", func() bool { return appFB(a).did("portmapping off") })
+	synctest.Test(t, func(t *testing.T) {
+		a, _ := hostingFrames(t, nil)
+		sweepClicks(a, 420, 1200, func() bool { return a.cfg.Get().PortMapping == config.PortMappingOn }, nil)
+		if a.cfg.Get().PortMapping != config.PortMappingOn {
+			t.Fatal("the router switch never changed the setting")
+		}
+		settled(t, "the engine to be told", func() bool { return appFB(a).did("portmapping on") })
+		// The random port.
+		sweepClicks(a, 420, 1200, func() bool { return a.cfg.Get().RandomPort }, nil)
+		s := a.cfg.Get()
+		if !s.RandomPort || s.Port < config.RandomPortMin || s.Port > config.RandomPortMax {
+			t.Fatalf("random port: %+v", s.Port)
+		}
+		// Turn the router switch off again with another sweep: it is the first row.
+		sweepClicks(a, 420, 1200, func() bool { return a.cfg.Get().PortMapping == config.PortMappingOff }, nil)
+		if a.cfg.Get().PortMapping != config.PortMappingOff {
+			t.Fatal("could not switch it off")
+		}
+		settled(t, "off reaches the engine", func() bool { return appFB(a).did("portmapping off") })
+	})
 }
 
 func TestSettingsPortEditorFollowsTheStoredPort(t *testing.T) {
@@ -449,30 +472,32 @@ func TestSettingsSearchFindsRelayAndPortRows(t *testing.T) {
 // ---- host panel and room ------------------------------------------------------
 
 func TestMemberSwitchReachesTheBackendAndKeepsItsValue(t *testing.T) {
-	sn := relayHostSnap(true, "")
-	sn.Host.Members = sn.Host.Members[:1]
-	sn.Host.Members[0].Key = [32]byte{3}
-	sn.Host.Members[0].CanJoinWithoutOwner = true
-	sn.Host.Invites = nil
-	a := newShotApp(&fakeBackend{snap: sn})
-	a.room.hostOpen = true
-	reset := func() { a.inviteUI.open, a.rl.add.open, a.settings.open, a.room.hostOpen = false, false, false, true }
-	// Stop at the click itself: the call to the backend comes later, from another
-	// goroutine, and one more click would switch it back.
-	sweepClicks(a, 420, 1300, func() bool {
-		cj := a.rl.canJoin[[32]byte{3}]
-		return cj != nil && !cj.changed.IsZero()
-	}, reset)
-	waitUntil(t, "the backend to be told", func() bool { return appFB(a).did("canjoin 3 false") })
-	if !appFB(a).did("canjoin 3 false") {
-		t.Fatalf("the switch never reached the backend: %v err=%q", appFB(a).logged(), a.getErr())
-	}
-	// The snapshot still says true for a moment: the switch keeps what the user chose.
-	f := &frames{w: 420, h: 1300}
-	f.frame(a)
-	if a.rl.canJoin[[32]byte{3}].b.Value {
-		t.Fatal("the switch jumped back before the engine answered")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		sn := relayHostSnap(true, "")
+		sn.Host.Members = sn.Host.Members[:1]
+		sn.Host.Members[0].Key = [32]byte{3}
+		sn.Host.Members[0].CanJoinWithoutOwner = true
+		sn.Host.Invites = nil
+		a := newShotApp(&fakeBackend{snap: sn})
+		a.room.hostOpen = true
+		reset := func() { a.inviteUI.open, a.rl.add.open, a.settings.open, a.room.hostOpen = false, false, false, true }
+		// Stop at the click itself: the call to the backend comes later, from another
+		// goroutine, and one more click would switch it back.
+		sweepClicks(a, 420, 1300, func() bool {
+			cj := a.rl.canJoin[[32]byte{3}]
+			return cj != nil && !cj.changed.IsZero()
+		}, reset)
+		settled(t, "the backend to be told", func() bool { return appFB(a).did("canjoin 3 false") })
+		if !appFB(a).did("canjoin 3 false") {
+			t.Fatalf("the switch never reached the backend: %v err=%q", appFB(a).logged(), a.getErr())
+		}
+		// The snapshot still says true for a moment: the switch keeps what the user chose.
+		f := &frames{w: 420, h: 1300}
+		f.frame(a)
+		if a.rl.canJoin[[32]byte{3}].b.Value {
+			t.Fatal("the switch jumped back before the engine answered")
+		}
+	})
 }
 
 // However the calls are scheduled, the engine ends with the last choice.

@@ -4,6 +4,7 @@ import (
 	"image"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gioui.org/layout"
@@ -65,24 +66,22 @@ func frameOf(a *App, w, h int) {
 }
 
 func TestUpdateRoomNoticeButtons(t *testing.T) {
-	a := roomApp(calmRoom())
-	f := withUpdate(a, readyStatus())
-	frameOf(a, 420, 640)
-	a.updUI.roomNow.Click()
-	frameOf(a, 420, 640)
-	// InstallNow runs in a goroutine.
-	deadline := time.Now().Add(2 * time.Second)
-	for !f.did("install") && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !f.did("install") {
-		t.Fatal("Update now did not install")
-	}
-	a.updUI.roomLater.Click()
-	frameOf(a, 420, 640)
-	if !f.did("later") || !f.AfterLeave() {
-		t.Fatal("After I leave not recorded")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a := roomApp(calmRoom())
+		f := withUpdate(a, readyStatus())
+		frameOf(a, 420, 640)
+		a.updUI.roomNow.Click()
+		frameOf(a, 420, 640)
+		synctest.Wait() // InstallNow runs in a goroutine
+		if !f.did("install") {
+			t.Fatal("Update now did not install")
+		}
+		a.updUI.roomLater.Click()
+		frameOf(a, 420, 640)
+		if !f.did("later") || !f.AfterLeave() {
+			t.Fatal("After I leave not recorded")
+		}
+	})
 }
 
 func TestUpdateNoticeOnlyWhenReady(t *testing.T) {
@@ -108,69 +107,61 @@ func TestUpdateNoticeOnlyWhenReady(t *testing.T) {
 }
 
 func TestUpdateHomeBannerRestart(t *testing.T) {
-	a := newShotApp(&fakeBackend{})
-	f := withUpdate(a, readyStatus())
-	frameOf(a, 420, 640)
-	a.updUI.homeRestart.Click()
-	frameOf(a, 420, 640)
-	deadline := time.Now().Add(2 * time.Second)
-	for !f.did("install") && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !f.did("install") {
-		t.Fatal("Restart to update did nothing")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a := newShotApp(&fakeBackend{})
+		f := withUpdate(a, readyStatus())
+		frameOf(a, 420, 640)
+		a.updUI.homeRestart.Click()
+		frameOf(a, 420, 640)
+		synctest.Wait()
+		if !f.did("install") {
+			t.Fatal("Restart to update did nothing")
+		}
+	})
 }
 
 func TestUpdateManualOpensPage(t *testing.T) {
-	a := newShotApp(&fakeBackend{})
-	st := update.Status{State: update.StateManual, Version: "1.4.0", ReleaseURL: update.ReleasePageURL("v1.4.0")}
-	f := withUpdate(a, st)
-	frameOf(a, 420, 640)
-	a.updUI.homeOpen.Click()
-	frameOf(a, 420, 640)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newShotApp(&fakeBackend{})
+		st := update.Status{State: update.StateManual, Version: "1.4.0", ReleaseURL: update.ReleasePageURL("v1.4.0")}
+		f := withUpdate(a, st)
+		frameOf(a, 420, 640)
+		a.updUI.homeOpen.Click()
+		frameOf(a, 420, 640)
+		synctest.Wait()
 		f.mu.Lock()
-		o := f.opened
-		f.mu.Unlock()
-		if o != "" {
-			if o != st.ReleaseURL {
-				t.Fatal(o)
-			}
-			return
+		defer f.mu.Unlock()
+		if f.opened != st.ReleaseURL {
+			t.Fatalf("page opened: %q, want %q", f.opened, st.ReleaseURL)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("page not opened")
+	})
 }
 
 func TestUpdateSettingsCard(t *testing.T) {
-	a := settingsApp(pageGeneral, func(s *engine.Snapshot) {}, nil)
-	f := withUpdate(a, update.Status{State: update.StateIdle, Auto: true, LastResult: "You have the latest version.", LastCheck: time.Now()})
-	frameOf(a, 420, 700)
-	a.updUI.cardCheck.Click()
-	a.settings.updAuto.Update(layout.Context{}) // no-op: just make sure the widget exists
-	frameOf(a, 420, 700)
-	deadline := time.Now().Add(2 * time.Second)
-	for !f.did("check") && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !f.did("check") {
-		t.Fatal("Check now did nothing")
-	}
-	// Disabled build: the button does nothing and the reason is shown.
-	st := update.Status{State: update.StateDisabled, DisabledReason: "This build has no update key, so updates are turned off."}
-	if got := updateStatusText(st); got != st.DisabledReason {
-		t.Fatal(got)
-	}
-	for _, s := range []update.Status{st, readyStatus(), {State: update.StateChecking}, {State: update.StateDownloading, Version: "1.4.0"},
-		{State: update.StateError, LastResult: "Could not check for updates: x"}, {State: update.StateManual, Version: "1.4.0"}} {
-		f.mu.Lock()
-		f.st = s
-		f.mu.Unlock()
-		frameOf(a, 340, 700)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a := settingsApp(pageGeneral, func(s *engine.Snapshot) {}, nil)
+		f := withUpdate(a, update.Status{State: update.StateIdle, Auto: true, LastResult: "You have the latest version.", LastCheck: time.Now()})
+		frameOf(a, 420, 700)
+		a.updUI.cardCheck.Click()
+		a.settings.updAuto.Update(layout.Context{}) // no-op: just make sure the widget exists
+		frameOf(a, 420, 700)
+		synctest.Wait()
+		if !f.did("check") {
+			t.Fatal("Check now did nothing")
+		}
+		// Disabled build: the button does nothing and the reason is shown.
+		st := update.Status{State: update.StateDisabled, DisabledReason: "This build has no update key, so updates are turned off."}
+		if got := updateStatusText(st); got != st.DisabledReason {
+			t.Fatal(got)
+		}
+		for _, s := range []update.Status{st, readyStatus(), {State: update.StateChecking}, {State: update.StateDownloading, Version: "1.4.0"},
+			{State: update.StateError, LastResult: "Could not check for updates: x"}, {State: update.StateManual, Version: "1.4.0"}} {
+			f.mu.Lock()
+			f.st = s
+			f.mu.Unlock()
+			frameOf(a, 340, 700)
+		}
+	})
 }
 
 func TestResumingAndHostUpdatingText(t *testing.T) {

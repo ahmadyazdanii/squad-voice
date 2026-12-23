@@ -96,7 +96,8 @@ func runChain(mic, ref []float32, echo bool, offAt int) chainRun {
 	pair.SetLive(true)
 	ch := dsp.NewCaptureChain()
 	ch.Noise, ch.AutoGain = dsp.NoiseOff, false
-	ref10 := func(i int) { // the loopback delivers the 20 ms ending at the end of frame i
+	ch.Gate = dsp.NewGateSeeded(1) // the default is seeded at random
+	ref10 := func(i int) {         // the loopback delivers the 20 ms ending at the end of frame i
 		pair.Write(ref[i*audio.FrameSamples : i*audio.FrameSamples+480])
 		pair.Write(ref[i*audio.FrameSamples+480 : (i+1)*audio.FrameSamples])
 	}
@@ -111,6 +112,7 @@ func runChain(mic, ref []float32, echo bool, offAt int) chainRun {
 	// A second chain without any echo handling, for comparison.
 	plain := dsp.NewCaptureChain()
 	plain.Noise, plain.AutoGain = dsp.NoiseOff, false
+	plain.Gate = dsp.NewGateSeeded(1)
 	res.hpOnly = make([]float32, len(mic))
 	frame := make([]float32, audio.FrameSamples)
 	for i := 0; i < n; i++ {

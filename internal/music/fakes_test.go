@@ -3,7 +3,6 @@ package music
 import (
 	"math"
 	"sync"
-	"time"
 
 	"squadvoice/internal/codec"
 	"squadvoice/internal/media"
@@ -139,14 +138,4 @@ func (m *fakeMedia) set(t media.Track, err error) {
 	m.mu.Lock()
 	m.track, m.err = t, err
 	m.mu.Unlock()
-}
-
-func waitFor(f func() bool) bool {
-	for i := 0; i < 400; i++ {
-		if f() {
-			return true
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return false
 }

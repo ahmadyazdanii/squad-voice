@@ -3,6 +3,7 @@ package aec
 import (
 	"math"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -38,16 +39,21 @@ func TestAsyncDelayCancels(t *testing.T) {
 // Without any waiting the worker runs concurrently; the echo must still go.
 func TestAsyncDelayFreeRunning(t *testing.T) {
 	ref, echo, mic := farScene(14, 3, 120, 0.3)
-	c := New(Config{AsyncDelay: true})
-	defer c.Close()
-	out := make([]float32, len(mic))
-	for s := 0; s+FrameSize <= len(mic); s += FrameSize {
-		c.Process(mic[s:s+FrameSize], ref[s:s+FrameSize], out[s:s+FrameSize])
-		time.Sleep(200 * time.Microsecond) // the real thing runs at 50 frames/s
-	}
-	if e := erle(echo, out, c.Latency(), 4, 14); e < 25 {
-		t.Errorf("ERLE %.1f dB < 25 dB", e)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := New(Config{AsyncDelay: true})
+		defer c.Close()
+		out := make([]float32, len(mic))
+		for s := 0; s+FrameSize <= len(mic); s += FrameSize {
+			c.Process(mic[s:s+FrameSize], ref[s:s+FrameSize], out[s:s+FrameSize])
+			// The real thing runs at 50 frames/s. The bubble's clock moves on
+			// only when the worker is idle, so it never falls behind here,
+			// however slow the machine is.
+			time.Sleep(20 * time.Millisecond)
+		}
+		if e := erle(echo, out, c.Latency(), 4, 14); e < 25 {
+			t.Errorf("ERLE %.1f dB < 25 dB", e)
+		}
+	})
 }
 
 func TestAsyncMatchesSyncDelayEstimate(t *testing.T) {

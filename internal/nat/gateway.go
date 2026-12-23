@@ -20,6 +20,26 @@ type Gateway struct {
 	Addr  netip.Addr
 	Port  uint16 // 0: PCPPort
 	Local netip.Addr
+	// Network opens the socket that talks to the gateway (nil: a plain socket
+	// of the operating system). Tests pass an in-memory network.
+	Network udpsock.Network
+}
+
+// listen opens the socket of one exchange on an ephemeral port.
+func (g Gateway) listen() (udpsock.PacketConn, error) {
+	if g.Network != nil {
+		return g.Network.Listen("udp4", netip.AddrPortFrom(g.Local, 0))
+	}
+	// Not udpsock.Listen: that changes the socket (buffer sizes, CONNRESET).
+	laddr := &net.UDPAddr{}
+	if g.Local.IsValid() {
+		laddr.IP = g.Local.AsSlice()
+	}
+	conn, err := net.ListenUDP("udp4", laddr)
+	if err != nil {
+		return nil, err
+	}
+	return udpsock.Real{UDPConn: conn}, nil
 }
 
 func (g Gateway) endpoint() netip.AddrPort {
@@ -44,11 +64,7 @@ func exchange(ctx context.Context, g Gateway, tm Timing, req []byte, accept func
 	if !g.Addr.IsValid() {
 		return nil, ErrNoDefaultGateway
 	}
-	laddr := &net.UDPAddr{}
-	if g.Local.IsValid() {
-		laddr.IP = g.Local.AsSlice()
-	}
-	conn, err := net.ListenUDP("udp4", laddr)
+	conn, err := g.listen()
 	if err != nil {
 		return nil, err
 	}

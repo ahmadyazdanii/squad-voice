@@ -5,26 +5,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"squadvoice/internal/proto"
 	"squadvoice/internal/screen"
 	"squadvoice/internal/vcodec"
 )
-
-// fakeClock runs with real time and can be pushed forward: tests jump over
-// seconds of capture time while the pacer still drains in real time.
-type fakeClock struct {
-	start time.Time
-	off   atomic.Int64
-}
-
-func newClock() *fakeClock { return &fakeClock{start: time.Now()} }
-
-func (c *fakeClock) Now() time.Time {
-	return c.start.Add(time.Since(c.start) + time.Duration(c.off.Load()))
-}
-func (c *fakeClock) Advance(d time.Duration) { c.off.Add(int64(d)) }
 
 // fakeLink records what the sharer and viewer send.
 type fakeLink struct {
@@ -233,16 +220,21 @@ func (s *fakeSource) frame(w, h int, repeat bool) {
 	s.handler().OnFrame(&Frame{W: w, H: h, Repeat: repeat, NV12: make([]byte, w*h*3/2), Captured: time.Now()})
 }
 
-func waitUntil(t *testing.T, what string, f func() bool) {
+// after lets d of the bubble's time pass and waits until every goroutine is
+// blocked again. The tests run the sharer and the viewer with the product's
+// intervals, on the bubble's clock.
+func after(d time.Duration) {
+	time.Sleep(d)
+	synctest.Wait()
+}
+
+// settled waits until what the last action set off is done and checks f.
+func settled(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if f() {
-			return
-		}
-		time.Sleep(2 * time.Millisecond)
+	synctest.Wait()
+	if !f() {
+		t.Fatalf("did not happen: %s", what)
 	}
-	t.Fatalf("timeout waiting for %s", what)
 }
 
 func (l *fakeLink) SendShareAudioPayload(p []byte) error {
