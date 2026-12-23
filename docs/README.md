@@ -19,3 +19,4 @@ SquadVoice is a voice chat application for friends who play games, with screen s
 | [11-e2e-and-relay.md](11-e2e-and-relay.md) | Design: end-to-end encryption and the private relay server |
 | [12-relay.md](12-relay.md) | The private relay server `squadvoice-relay`: one-command install with `install-relay.sh`, manual binary or Docker, claim, commands, stored state, limits, logs |
 | [13-testing.md](13-testing.md) | Testing rules: test tiers, the network seam, `memnet` in-memory network, deterministic bubble tests, CI and migration plan |
+| [14-rooms.md](14-rooms.md) | Design: several isolated rooms on one private relay (not implemented yet) |
