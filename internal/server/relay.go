@@ -4,7 +4,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -106,6 +105,26 @@ type RelayConfig struct {
 	Version string
 	// LogIPs adds the source address to the connection log lines.
 	LogIPs bool
+
+	// The rest is for a relay that serves several rooms from one socket: what the
+	// rooms have in common. All are optional; a room alone on its socket needs none.
+
+	// SessionIDs hands out session IDs, so that an ID names one room.
+	SessionIDs SessionIDs
+	// Work is asked before the handshake work of an Init the room's own limits let
+	// through: the bound on the work of all rooms together (WorkBound).
+	Work func(proven bool, now time.Time) bool
+	// Egress is the send cap of all rooms together; EgressBps is then not used.
+	Egress *Egress
+}
+
+// SessionIDs keeps the session IDs of several rooms apart. Its methods are called
+// with the room's state locked, so they must not block.
+type SessionIDs interface {
+	// Claim takes an ID for this room, or reports false when another room has it.
+	Claim(id uint32) bool
+	// Release gives an ID back.
+	Release(id uint32)
 }
 
 type passEntry struct {
@@ -220,9 +239,6 @@ func newRelayState(s *Server, cfg *RelayConfig) (*relayState, error) {
 		rel.cfg.MaxInvites = DefaultMaxInvites
 	}
 	s.maxUsers = rel.cfg.MaxMembers
-	if cfg.EgressBps > 0 {
-		s.egress = newEgressCap(cfg.EgressBps)
-	}
 	if cfg.Owner == nil {
 		if cfg.Registry != nil || cfg.Rules != nil || len(cfg.Invites) > 0 || len(cfg.Passes.Active) > 0 {
 			return nil, fmt.Errorf("%w: state without an owner", ErrBadRelayState)
@@ -353,54 +369,6 @@ func (r *relayState) claimCheckLocked(proof [32]byte, now time.Time) (psk, tag [
 		return psk, tag, false
 	}
 	return c.PSK, c.ProofHash, true
-}
-
-// ---------------------------------------------------------------- egress cap
-
-const (
-	egressControl = iota // always sent (counted)
-	egressVoice          // dropped when the cap is used up
-	egressBulk           // video and music: dropped first
-)
-
-// egressCap is a token bucket for the total bytes a relay sends.
-type egressCap struct {
-	mu     sync.Mutex
-	rate   float64 // bytes per second
-	burst  float64
-	tokens float64
-	last   time.Time
-}
-
-func newEgressCap(bps int64) *egressCap {
-	r := float64(bps)
-	burst := max(r/2, 16<<10)
-	return &egressCap{rate: r, burst: burst, tokens: burst}
-}
-
-func (c *egressCap) allow(n int, class int) bool { return c.allowAt(time.Now(), n, class) }
-
-// allowAt is allow at the time now.
-func (c *egressCap) allowAt(now time.Time, n int, class int) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.last.IsZero() {
-		c.tokens = min(c.burst, c.tokens+now.Sub(c.last).Seconds()*c.rate)
-	}
-	c.last = now
-	need := float64(n)
-	switch class {
-	case egressControl:
-		c.tokens = max(c.tokens-need, -c.burst)
-		return true
-	case egressBulk:
-		need += c.burst / 4 // keep a reserve for voice
-	}
-	if c.tokens < need {
-		return false
-	}
-	c.tokens -= float64(n)
-	return true
 }
 
 // ------------------------------------------------------------- accessors

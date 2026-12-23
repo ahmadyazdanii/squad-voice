@@ -130,6 +130,49 @@ func (l *handshakeLimiter) prune(now time.Time) {
 	l.mu.Unlock()
 }
 
+// Bounds on the handshake work of all rooms of a relay together. Each room has
+// the buckets above; these are twice what one room's buckets let through, so that
+// a flood on one room leaves at least as much for the others. A room's reserve is
+// spent first and belongs to it alone, so no flood elsewhere keeps people out.
+const (
+	relayProvenRate    = 2 * globalRate
+	relayProvenBurst   = 2 * globalBurst
+	relayUnprovenRate  = 2 * unprovenRate
+	relayUnprovenBurst = 2 * unprovenBurst
+
+	reserveProvenRate    = 20.0
+	reserveProvenBurst   = 20.0
+	reserveUnprovenRate  = 2.0
+	reserveUnprovenBurst = 5.0
+)
+
+// WorkBound bounds the handshake work of the rooms of one relay: at most the
+// shared rates plus one reserve per room.
+type WorkBound struct {
+	mu               sync.Mutex
+	proven, unproven bucket
+}
+
+// NewWorkBound returns a bound with full buckets.
+func NewWorkBound() *WorkBound {
+	return &WorkBound{proven: bucket{tokens: relayProvenBurst}, unproven: bucket{tokens: relayUnprovenBurst}}
+}
+
+// Room returns the RelayConfig.Work of one room.
+func (w *WorkBound) Room() func(proven bool, now time.Time) bool {
+	ownProven, ownUnproven := bucket{tokens: reserveProvenBurst}, bucket{tokens: reserveUnprovenBurst}
+	return func(proven bool, now time.Time) bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if proven {
+			return ownProven.take(now, reserveProvenRate, reserveProvenBurst) ||
+				w.proven.take(now, relayProvenRate, relayProvenBurst)
+		}
+		return ownUnproven.take(now, reserveUnprovenRate, reserveUnprovenBurst) ||
+			w.unproven.take(now, relayUnprovenRate, relayUnprovenBurst)
+	}
+}
+
 // voiceLimiter is a per-session token bucket for voice packets.
 type voiceLimiter struct {
 	mu     sync.Mutex

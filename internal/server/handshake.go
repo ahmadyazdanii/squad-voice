@@ -162,15 +162,10 @@ func (s *Server) processInit(job *initJob) {
 		return
 	}
 
-	var sid uint32
-	for {
-		sid = randUint32()
-		if _, taken := s.sessions[sid]; sid != 0 && !taken {
-			break
-		}
-	}
+	sid := s.newSessionIDLocked()
 	uid, ok := s.allocUIDLocked(key, existing)
 	if !ok {
+		s.releaseSessionID(sid)
 		release()
 		s.mu.Unlock()
 		return
@@ -181,6 +176,7 @@ func (s *Server) processInit(job *initJob) {
 	// Only this goroutine creates sessions, so sid and uid stay free meanwhile.
 	resp, ps, err := r.Respond(psk, sid, uid)
 	if err != nil {
+		s.releaseSessionID(sid)
 		s.mu.Lock()
 		release()
 		s.mu.Unlock()
@@ -198,6 +194,7 @@ func (s *Server) processInit(job *initJob) {
 
 	s.mu.Lock()
 	if _, banned := s.banned[key]; banned {
+		s.releaseSessionID(sid)
 		release()
 		s.mu.Unlock()
 		return
@@ -217,6 +214,27 @@ func (s *Server) processInit(job *initJob) {
 	}
 
 	s.writeTo(job, resp)
+}
+
+// newSessionIDLocked picks a random session ID that no session has, neither here
+// nor, for a relay with several rooms, in another room.
+func (s *Server) newSessionIDLocked() uint32 {
+	for {
+		sid := randUint32()
+		if _, taken := s.sessions[sid]; sid == 0 || taken {
+			continue
+		}
+		if s.rel != nil && s.rel.cfg.SessionIDs != nil && !s.rel.cfg.SessionIDs.Claim(sid) {
+			continue
+		}
+		return sid
+	}
+}
+
+func (s *Server) releaseSessionID(sid uint32) {
+	if s.rel != nil && s.rel.cfg.SessionIDs != nil {
+		s.rel.cfg.SessionIDs.Release(sid)
+	}
 }
 
 // inRunLocked reports whether key was already admitted in this run (host key
