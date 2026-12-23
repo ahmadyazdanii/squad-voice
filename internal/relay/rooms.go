@@ -132,7 +132,7 @@ func (rs *roomSet) create(id [8]byte, capacity int) (key [32]byte, err error) {
 	}
 	r, err := rs.open(&RoomState{name: name, Key: kp, ID: id, MaxMembers: capacity}, owner)
 	if err != nil {
-		if uerr := rs.st.unlinkRoom(name); uerr == nil {
+		if gone, _ := rs.st.unlinkRoom(name); gone {
 			_ = rs.st.eraseRoom(name)
 		}
 		return key, err
@@ -168,13 +168,14 @@ func (rs *roomSet) delete(id [8]byte) error {
 		}
 		rs.retired = retired
 	}
-	if err := rs.st.unlinkRoom(r.name); err != nil {
+	gone, err := rs.st.unlinkRoom(r.name)
+	if !gone {
 		return err
 	}
 	r.close(rs.mux)
 	rs.list = slices.Delete(rs.list, i, i+1)
 	rs.log.Info("room deleted", "rooms", len(rs.list)+1)
-	return rs.st.eraseRoom(r.name)
+	return errors.Join(err, rs.st.eraseRoom(r.name))
 }
 
 func (rs *roomSet) info() []RoomInfo {

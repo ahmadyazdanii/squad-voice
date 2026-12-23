@@ -138,6 +138,7 @@ No phase before 6 lets a user create a second room, so a partly built version ne
 | The relay-wide handshake bound is twice one room's limits, and each room keeps a small reserve of its own (20 proven and 2 unproven Inits per second) | With a shared bucket alone, floods on several rooms could leave nothing for the others |
 | `room.json` holds a hash of the owner's keys | A 2.1.x `reset-owner` and claim on the same directory knows nothing of `rooms/`; the new owner must not inherit the rooms. The relay refuses to start until they are removed (`reset-owner`) |
 | `retired.json` in the data directory lists deleted room IDs (at most 10000; after that no room can be created). `reset-owner` keeps it | I6: an ID is never reused, also after a restart |
+| A saved room whose ID is in `retired.json` is erased at start and never runs | Its deletion was interrupted after the ID was retired |
 | A deleted room's files, key included, are removed, not overwritten | Overwriting a file does not reliably erase it on the storage under a server |
 | `--max-rooms` is 1 to 32 and counts the first room. Lowering it removes no room. `--max-members` caps every room | |
 | `status.json` has a room count only when there is more than one room. Log lines do not say which room they are about | I7 |

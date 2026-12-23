@@ -700,3 +700,71 @@ func FuzzRoomDirectory(f *testing.F) {
 		}
 	})
 }
+
+// failing is a System whose directory syncs fail while on is set.
+type failing struct {
+	relay.System
+	on *atomic.Bool
+}
+
+func (f failing) SyncDir(dir string) error {
+	if f.on.Load() && filepath.Base(dir) == relay.RoomsDir {
+		return errors.New("test: disk error")
+	}
+	return f.System.SyncDir(dir)
+}
+
+// A disk error in the middle of a deletion: the room is gone at once all the
+// same, and is not there after a restart.
+func TestRoomsDeleteWithADiskError(t *testing.T) { // serial: it replaces DefaultSystem
+	var on atomic.Bool
+	old := relay.DefaultSystem
+	relay.DefaultSystem = failing{old, &on}
+	defer func() { relay.DefaultSystem = old }()
+	bubble(t, func(t *testing.T) {
+		dir, _ := roomsDir(t)
+		r := newRelay(t, relaytest.Options{Dir: dir})
+		before := len(r.Run.ListRooms())
+		on.Store(true)
+		if err := r.Run.DeleteRoom(roomID(2)); err == nil {
+			t.Fatal("the disk error was not reported")
+		}
+		on.Store(false)
+		if n := len(r.Run.ListRooms()); n != before-1 {
+			t.Fatalf("%d rooms run after the deletion, want %d", n, before-1)
+		}
+		r.Stop()
+		r = newRelay(t, relaytest.Options{Dir: dir})
+		if n := len(r.Run.ListRooms()); n != before-1 {
+			t.Fatalf("%d rooms after a restart, want %d", n, before-1)
+		}
+		if n := len(roomDirs(t, dir)); n != before-2 {
+			t.Fatalf("%d room directories are left, want %d", n, before-2)
+		}
+		r.Stop()
+	})
+}
+
+// A deletion that stopped after it retired the ID is finished by the next start:
+// a room with a retired ID never runs again.
+func TestRoomsRetiredRoomDoesNotComeBack(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		dir, _ := roomsDir(t)
+		id := roomID(2)
+		b, _ := json.Marshal(map[string]any{"version": 1, "rooms": []string{hex.EncodeToString(id[:])}})
+		if err := os.WriteFile(filepath.Join(dir, relay.RetiredFile), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		n := len(roomDirs(t, dir))
+		r := newRelay(t, relaytest.Options{Dir: dir})
+		for _, ri := range r.Run.ListRooms() {
+			if ri.ID == id {
+				t.Fatal("a deleted room runs again")
+			}
+		}
+		if got := len(roomDirs(t, dir)); got != n-1 {
+			t.Fatalf("%d room directories are left, want %d", got, n-1)
+		}
+		r.Stop()
+	})
+}

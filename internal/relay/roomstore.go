@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"squadvoice/internal/e2e"
@@ -137,15 +138,17 @@ func (s *Store) createRoom(owner *server.OwnerRecord, key proto.Keypair, id [8]b
 }
 
 // unlinkRoom is the moment a room stops existing: its directory gets the name of
-// one that is to be erased. eraseRoom (or the next start) does the rest.
-func (s *Store) unlinkRoom(name string) error {
+// one that is to be erased. eraseRoom (or the next start) does the rest. gone
+// says that the room no longer exists; with an error, that a power failure could
+// still bring its directory back.
+func (s *Store) unlinkRoom(name string) (gone bool, err error) {
 	if s.ro {
-		return errors.New("relay: the data directory was opened read-only")
+		return false, errors.New("relay: the data directory was opened read-only")
 	}
 	if err := replaceFile(s.roomDir(name), s.roomDir(name+deletedSuffix)); err != nil {
-		return err
+		return false, err
 	}
-	return s.sys.SyncDir(s.path(RoomsDir))
+	return true, s.sys.SyncDir(s.path(RoomsDir))
 }
 
 func (s *Store) eraseRoom(name string) error {
@@ -178,7 +181,7 @@ func (s *Store) removeAllRooms() error {
 			name := e.Name()
 			// Renamed first: a room must not be left half erased under its own name.
 			if isRoomName(name) && e.IsDir() {
-				if err := s.unlinkRoom(name); err != nil {
+				if _, err := s.unlinkRoom(name); err != nil {
 					return err
 				}
 				name += deletedSuffix
@@ -280,7 +283,7 @@ func (s *Store) loadRooms(st *State, repair bool) error {
 	if err != nil {
 		return err
 	}
-	var names, leftovers []string
+	var names, leftovers, retired []string
 	for _, e := range entries {
 		name := e.Name()
 		stem, isNew := strings.CutSuffix(name, newSuffix)
@@ -316,10 +319,21 @@ func (s *Store) loadRooms(st *State, repair bool) error {
 			return fmt.Errorf("%w: room directory %s/%s has the key or ID of another room", ErrCorrupt, RoomsDir, name)
 		}
 		keys[room.Key.Public], ids[room.ID] = true, true
+		if slices.Contains(st.Retired, room.ID) {
+			// Its deletion was interrupted right after the ID was retired.
+			retired = append(retired, name)
+			continue
+		}
 		room.name = name
 		st.Rooms = append(st.Rooms, room)
 	}
 	if repair {
+		for _, name := range retired {
+			if _, err := s.unlinkRoom(name); err != nil {
+				return err
+			}
+			leftovers = append(leftovers, name+deletedSuffix)
+		}
 		for _, name := range leftovers {
 			if err := os.RemoveAll(s.roomDir(name)); err != nil {
 				return err
