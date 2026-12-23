@@ -108,7 +108,7 @@ type slowRelay struct {
 	revokes int    // RevokeInvite messages the relay received
 }
 
-func newSlowRelay(t *testing.T) *slowRelay {
+func newSlowRelay(t *testing.T, with ...func(*RelayConfig)) *slowRelay {
 	t.Helper()
 	r := &slowRelay{t: t, nw: netOf(t).(*memnet.Network), st: &slowStore{writes: map[string]int{}},
 		ident: kp(t), room: e2e.RoomID{1, 2, 3, 4, 5, 6, 7, 8}, ctx: context.Background()}
@@ -120,7 +120,7 @@ func newSlowRelay(t *testing.T) *slowRelay {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.srv, err = Start(Config{
+	cfg := Config{
 		Identity: r.ident, Listen4: "10.0.0.1:7788", DisableIPv6: true, Network: r.nw, Candidates: []netip.AddrPort{},
 		Tap: func(toServer bool, _ uint8, p []byte) {
 			r.mu.Lock()
@@ -136,7 +136,11 @@ func newSlowRelay(t *testing.T) *slowRelay {
 		},
 		Relay: &RelayConfig{Store: r.st, Crypto: anyDocs{},
 			Claim: &ClaimRecord{PSK: psk, ProofHash: relaywire.ProofHash(proof), Created: time.Now(), Expires: time.Now().Add(10 * time.Minute)}},
-	})
+	}
+	for _, f := range with {
+		f(cfg.Relay)
+	}
+	r.srv, err = Start(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,6 +23,11 @@ func (s *Server) confirm(sc *sess) bool {
 	}
 	sc.confirmed.Store(true)
 	key := sc.key
+	if sc.mode == proto.ModeManage {
+		ok := s.confirmManageLocked(sc)
+		s.mu.Unlock()
+		return ok
+	}
 	if sc.mode == proto.ModeClaim {
 		// A claim session is not part of the room: it may only send the claim.
 		if s.rel == nil || sc.reject != 0 {
@@ -135,6 +140,9 @@ func (s *Server) removeLocked(sc *sess) {
 	delete(s.sessions, sc.id)
 	s.releaseSessionID(sc.id)
 	delete(s.byInit, sc.init)
+	if s.rel != nil && s.rel.manage == sc {
+		s.rel.manage = nil
+	}
 	if s.byKey[sc.key] == sc {
 		delete(s.byKey, sc.key)
 	}

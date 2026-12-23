@@ -349,7 +349,7 @@ func startRooms(o RunOptions, st *Store, state *State, l4, l6 string, no6 bool) 
 	if err != nil {
 		return nil, err
 	}
-	rs := &roomSet{mux: m, st: st, log: o.Logger, firstKey: state.Key.Public,
+	rs := &roomSet{mu: make(roomLock, 1), mux: m, st: st, log: o.Logger, firstKey: state.Key.Public,
 		maxRooms: o.MaxRooms, maxMembers: o.MaxMembers, retired: state.Retired}
 	work := server.NewWorkBound()
 	var egress *server.Egress
@@ -375,6 +375,7 @@ func startRooms(o RunOptions, st *Store, state *State, l4, l6 string, no6 bool) 
 	first, seat, err := rs.start(state.Key, st, server.RelayConfig{
 		Owner: state.Owner, Claim: state.Claim, Registry: state.Registry, Rules: state.Rules,
 		Invites: state.Invites, Passes: state.Passes, MaxMembers: o.MaxMembers,
+		Manage: rs, // the first room's alone: rooms are managed with its key
 	})
 	if err != nil {
 		m.close()

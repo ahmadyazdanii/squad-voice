@@ -116,6 +116,9 @@ type RelayConfig struct {
 	Work func(proven bool, now time.Time) bool
 	// Egress is the send cap of all rooms together; EgressBps is then not used.
 	Egress *Egress
+	// Manage, set on the first room only, lets the owner manage rooms over a
+	// manage session. Without it such a session is not answered.
+	Manage RoomManager
 }
 
 // SessionIDs keeps the session IDs of several rooms apart. Its methods are called
@@ -150,11 +153,18 @@ type relayState struct {
 	// channel so that a waiting reset is the next to get it.
 	writes chan struct{}
 
+	// manageQ holds the requests of the manage session for manageWorker.
+	manageQ chan ctlMsg
+
 	dirty     atomic.Bool // the owner's view changed: send the state soon
 	invDirty  atomic.Bool
 	passDirty atomic.Bool
 
 	// s.mu:
+	manage *sess // the confirmed manage session (nil: none)
+	// manageStamps are the newest Init timestamps of manage sessions per owner
+	// key. They outlive a reset, so an owner who claims again cannot be replayed.
+	manageStamps map[[32]byte]uint64
 	owner        *OwnerRecord
 	claim        *ClaimRecord
 	docs         OwnerDocs
@@ -228,7 +238,8 @@ func newRelayState(s *Server, cfg *RelayConfig) (*relayState, error) {
 	rel := &relayState{cfg: *cfg, store: cfg.Store, started: time.Now(),
 		regFlags: map[[32]byte]uint16{}, passes: map[[32]byte]*passEntry{}, ended: map[[8]byte]struct{}{},
 		provisional: map[[32]byte]struct{}{},
-		ctlQ:        make(chan ctlMsg, ctlQueueLen), flushQ: make(chan struct{}, 1), writes: make(chan struct{}, 1)}
+		manageQ:     make(chan ctlMsg, manageQueueLen), manageStamps: map[[32]byte]uint64{},
+		ctlQ: make(chan ctlMsg, ctlQueueLen), flushQ: make(chan struct{}, 1), writes: make(chan struct{}, 1)}
 	if rel.cfg.MaxMembers == 0 {
 		rel.cfg.MaxMembers = MaxUsers
 	}

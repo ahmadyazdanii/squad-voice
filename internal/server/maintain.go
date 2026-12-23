@@ -121,8 +121,9 @@ func (s *Server) expire(now time.Time) {
 			if sc.state.Load() == stAdmitted && !s.isHostKey(sc.key) {
 				s.departed[sc.key] = now
 			}
+			// The room does not change when a manage session ends.
+			changed = changed || sc.state.Load() != stManage
 			s.removeLocked(sc)
-			changed = true
 		case (sc.state.Load() == stWaiting || sc.state.Load() == stClaim) && nowNs-sc.waitSince > int64(s.tm.WaitingTimeout):
 			timedOut = append(timedOut, sc)
 		}

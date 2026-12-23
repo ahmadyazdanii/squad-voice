@@ -2,13 +2,21 @@ package relay
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
-	"sync"
 
 	"squadvoice/internal/proto"
 	"squadvoice/internal/server"
 )
+
+// roomLock is a mutex that is a channel: it is held across disk writes, and a
+// goroutine that waits for a channel, unlike one that waits for a sync.Mutex, is
+// seen as blocked by a test on virtual time.
+type roomLock chan struct{}
+
+func (l roomLock) Lock()   { l <- struct{}{} }
+func (l roomLock) Unlock() { <-l }
 
 // The rooms of a running relay. The first room is the relay key's: it is claimed,
 // it is where the owner is, and it lasts as long as the relay does. The others
@@ -23,6 +31,9 @@ var (
 	ErrRoomID        = errors.New("relay: that room ID cannot be used")
 	ErrRoomCapacity  = errors.New("relay: a room holds 2 to 16 people")
 	errRelayStopping = errors.New("relay: stopping")
+	// errDeleted is a delete of a room that was deleted before: still "no such
+	// room", but one the owner's repeated request is answered OK for.
+	errDeleted = fmt.Errorf("%w: it was deleted", ErrNoRoom)
 )
 
 // RoomInfo is what a relay tells its owner about a room. It holds no name: the
@@ -63,9 +74,12 @@ type roomSet struct {
 	maxMembers int // the operator's cap on every room
 
 	// mu guards what follows. No datagram ever waits for it.
-	mu      sync.Mutex
-	list    []*room // the rooms besides the first
-	retired [][8]byte
+	mu   roomLock
+	list []*room // the rooms besides the first
+	// generation counts the changes of list, so that the pages of a room list
+	// that was asked for in parts can be told apart.
+	generation uint32
+	retired    [][8]byte
 	// resetting stays set while a reset of the owner has not gone through: no new
 	// room may appear under an owner who is being forgotten.
 	resetting, stopped bool
@@ -93,15 +107,16 @@ func (rs *roomSet) open(st *RoomState, owner server.OwnerRecord) (*room, error) 
 
 // create makes a room with the given ID and returns its public key. Asking for a
 // room that exists answers with its key and changes nothing. capacity 0 means the
-// largest.
-func (rs *roomSet) create(id [8]byte, capacity int) (key [32]byte, err error) {
+// largest. by, unless nil, is the key of the owner who asks: it must still be the
+// owner when the room is made.
+func (rs *roomSet) create(by *[32]byte, id [8]byte, capacity int) (key [32]byte, err error) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.stopped {
 		return key, errRelayStopping
 	}
 	owner, ok := rs.first.RelayOwner()
-	if !ok || rs.resetting {
+	if !ok || rs.resetting || (by != nil && *by != owner.X25519) {
 		return key, ErrNoOwner
 	}
 	if id == ([8]byte{}) || id == owner.Room || slices.Contains(rs.retired, id) {
@@ -138,24 +153,32 @@ func (rs *roomSet) create(id [8]byte, capacity int) (key [32]byte, err error) {
 		return key, err
 	}
 	rs.list = append(rs.list, r)
+	rs.generation++
 	rs.mux.add(r.seat)
 	rs.log.Info("room created", "rooms", len(rs.list)+1)
 	return r.key, nil
 }
 
 // delete removes a room for good: its members are sent away, it answers nothing
-// more, its key is erased, and its ID is never used again.
-func (rs *roomSet) delete(id [8]byte) error {
+// more, its key is erased, and its ID is never used again. by is as for create.
+func (rs *roomSet) delete(by *[32]byte, id [8]byte) error {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.stopped {
 		return errRelayStopping
 	}
-	if o, ok := rs.first.RelayOwner(); ok && o.Room == id {
+	o, ok := rs.first.RelayOwner()
+	if by != nil && (!ok || rs.resetting || *by != o.X25519) {
+		return ErrNoOwner
+	}
+	if ok && o.Room == id {
 		return ErrFirstRoom
 	}
 	i := slices.IndexFunc(rs.list, func(r *room) bool { return r.id == id })
 	if i < 0 {
+		if slices.Contains(rs.retired, id) {
+			return errDeleted
+		}
 		return ErrNoRoom
 	}
 	r := rs.list[i]
@@ -174,16 +197,19 @@ func (rs *roomSet) delete(id [8]byte) error {
 	}
 	r.close(rs.mux)
 	rs.list = slices.Delete(rs.list, i, i+1)
+	rs.generation++
 	rs.log.Info("room deleted", "rooms", len(rs.list)+1)
 	return errors.Join(err, rs.st.eraseRoom(r.name))
 }
 
-func (rs *roomSet) info() []RoomInfo {
+// info lists the rooms and the generation of that list; none without an owner, or
+// when by (as for create) is not the owner.
+func (rs *roomSet) info(by *[32]byte) ([]RoomInfo, uint32) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	owner, ok := rs.first.RelayOwner()
-	if !ok {
-		return nil
+	if !ok || (by != nil && *by != owner.X25519) {
+		return nil, 0
 	}
 	of := func(id [8]byte, key [32]byte, srv *server.Server) RoomInfo {
 		in := srv.RelayInfo()
@@ -195,7 +221,7 @@ func (rs *roomSet) info() []RoomInfo {
 	for _, r := range rs.list {
 		out = append(out, of(r.id, r.key, r.srv))
 	}
-	return out
+	return out, rs.generation
 }
 
 // totals is the counts of all rooms together.
@@ -219,6 +245,7 @@ func (rs *roomSet) closeAllLocked() {
 		r.close(rs.mux)
 	}
 	rs.list = nil
+	rs.generation++
 }
 
 // reset closes every room besides the first and then runs apply, which forgets
@@ -255,16 +282,19 @@ func (rs *roomSet) stop(abort bool) {
 // CreateRoom makes a room of this relay's owner and returns its public key; see
 // docs/14. capacity 0 means the largest.
 func (r *Running) CreateRoom(id [8]byte, capacity int) ([32]byte, error) {
-	return r.rooms.create(id, capacity)
+	return r.rooms.create(nil, id, capacity)
 }
 
 // DeleteRoom removes a room for good. An error after the room is gone means that
 // its files are not erased yet; the next start erases them.
-func (r *Running) DeleteRoom(id [8]byte) error { return r.rooms.delete(id) }
+func (r *Running) DeleteRoom(id [8]byte) error { return r.rooms.delete(nil, id) }
 
 // ListRooms returns the rooms, the first one first; none while the relay has no
 // owner.
-func (r *Running) ListRooms() []RoomInfo { return r.rooms.info() }
+func (r *Running) ListRooms() []RoomInfo {
+	list, _ := r.rooms.info(nil)
+	return list
+}
 
 // RoomServer is the forwarder of the room with this public key (nil: no such
 // room), for the program that runs the relay and for tests.

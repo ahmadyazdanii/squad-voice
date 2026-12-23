@@ -69,6 +69,10 @@ func (s *Server) processInit(job *initJob) {
 		return
 	}
 	key, pl := r.ClientStatic, r.Payload
+	if pl.Mode == proto.ModeManage {
+		s.processManageInit(job, r, ik)
+		return
+	}
 
 	s.mu.Lock()
 	if _, banned := s.banned[key]; banned {
@@ -202,8 +206,8 @@ func (s *Server) processInit(job *initJob) {
 	s.sessions[sid] = sc
 	s.byInit[ik] = sc
 	for _, o := range s.sessions {
-		if o != sc && o.key == key && !o.confirmed.Load() {
-			s.removeLocked(o) // at most one unconfirmed session per key
+		if o != sc && o.key == key && !o.confirmed.Load() && o.mode != proto.ModeManage {
+			s.removeLocked(o) // at most one unconfirmed session per key (and one to manage)
 		}
 	}
 	s.stampLocked(key, pl.TimestampMs, now)
