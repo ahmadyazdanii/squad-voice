@@ -474,7 +474,7 @@ func (a *App) newRoomRow(gtx C, b *relayBlockUI, busy, can, options bool) D {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx C) D { return a.field(gtx, &b.name, "Name of the new room") }),
 			layout.Rigid(sp(4).Layout),
-			layout.Rigid(func(gtx C) D { return a.sub(gtx, "The name stays on your PC.") }),
+			layout.Rigid(func(gtx C) D { return a.sub(gtx, "The people in the room see this name. The relay does not.") }),
 			layout.Rigid(sp(8).Layout),
 			layout.Rigid(func(gtx C) D {
 				return layout.Flex{}.Layout(gtx,
