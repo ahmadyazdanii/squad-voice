@@ -7,6 +7,7 @@ import (
 	"image/jpeg"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gioui.org/layout"
@@ -249,52 +250,47 @@ func headerButtonPoint(w, fromRight int) image.Point {
 func headerMusicPoint(w int) image.Point { return headerButtonPoint(w, 2) }
 
 func TestMusicHeaderActionOpensPickerAndListsApps(t *testing.T) {
-	a, fb := musicApp(musicSnap(false, nil))
-	f := &frames{w: 420, h: 640}
-	f.frame(a)
-	f.click(a, headerMusicPoint(f.w))
-	if a.share.sheet != sheetMusic {
-		t.Fatalf("sheet %v, want the music picker", a.share.sheet)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	synctest.Test(t, func(t *testing.T) {
+		a, fb := musicApp(musicSnap(false, nil))
+		f := &frames{w: 420, h: 640}
+		f.frame(a)
+		f.click(a, headerMusicPoint(f.w))
+		if a.share.sheet != sheetMusic {
+			t.Fatalf("sheet %v, want the music picker", a.share.sheet)
+		}
+		synctest.Wait() // the list is made in the background
 		a.mu.Lock()
 		n, sel := len(a.music.apps), a.music.sel
 		a.mu.Unlock()
-		if n == 4 {
-			if sel != 4242 {
-				t.Fatalf("selected %d: the app that plays now should be preselected", sel)
+		if n != 4 || sel != 4242 {
+			t.Fatalf("%d apps, selected %d: the app that plays now should be preselected", n, sel)
+		}
+		f.frame(a)
+		// Start: the engine is asked for the selected app.
+		for y := f.h - 70; y < f.h-20; y += 4 {
+			f.click(a, image.Pt(f.w/2, y))
+			fb.music.mu.Lock()
+			n := len(fb.music.started)
+			fb.music.mu.Unlock()
+			if n > 0 {
+				break
 			}
-			break
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	f.frame(a)
-	// Start: the engine is asked for the selected app.
-	for y := f.h - 70; y < f.h-20; y += 4 {
-		f.click(a, image.Pt(f.w/2, y))
-		fb.music.mu.Lock()
-		n := len(fb.music.started)
-		fb.music.mu.Unlock()
-		if n > 0 {
-			break
+		settled(t, "start called", func() bool { fb.music.mu.Lock(); defer fb.music.mu.Unlock(); return len(fb.music.started) == 1 })
+		if fb.music.started[0] != 4242 {
+			t.Fatalf("started %v", fb.music.started)
 		}
-	}
-	waitUntil(t, "start called", func() bool { fb.music.mu.Lock(); defer fb.music.mu.Unlock(); return len(fb.music.started) == 1 })
-	if fb.music.started[0] != 4242 {
-		t.Fatalf("started %v", fb.music.started)
-	}
+	})
 }
 
-func waitUntil(t *testing.T, what string, f func() bool) {
+// settled waits until what the last action started in the background is done
+// (every goroutine of the bubble is blocked) and then checks f.
+func settled(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	for i := 0; i < 300; i++ {
-		if f() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	synctest.Wait()
+	if !f() {
+		t.Fatalf("did not happen: %s", what)
 	}
-	t.Fatalf("timeout waiting for %s", what)
 }
 
 func TestMusicHeaderActionExplainsWhyNot(t *testing.T) {
@@ -347,28 +343,30 @@ func TestMusicPickerClosesWhenMusicStartsOrRoomEnds(t *testing.T) {
 }
 
 func TestMusicPickerStartErrorAndQuality(t *testing.T) {
-	a := openedPicker(musicSnap(false, nil), 4242, "")
-	fb := a.be.(*fakeBackend)
-	fb.music.startFn = func(uint32) error {
-		return errString("That app is not playing sound any more. Start it, then refresh the list.")
-	}
-	a.startMusic(4242)
-	waitUntil(t, "error shown", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.music.startErr != "" && !a.music.starting })
-	f := &frames{w: 420, h: 700}
-	f.frame(a)
-	// Quality buttons set the quality through the backend: Normal is the middle one.
-	for y := 480; y < 640; y += 5 {
-		f.click(a, image.Pt(f.w-60, y))
-	}
-	found := false
-	for _, c := range fb.music.called() {
-		if c == "quality high" {
-			found = true
+	synctest.Test(t, func(t *testing.T) {
+		a := openedPicker(musicSnap(false, nil), 4242, "")
+		fb := a.be.(*fakeBackend)
+		fb.music.startFn = func(uint32) error {
+			return errString("That app is not playing sound any more. Start it, then refresh the list.")
 		}
-	}
-	if !found {
-		t.Fatalf("calls %v", fb.music.called())
-	}
+		a.startMusic(4242)
+		settled(t, "error shown", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.music.startErr != "" && !a.music.starting })
+		f := &frames{w: 420, h: 700}
+		f.frame(a)
+		// Quality buttons set the quality through the backend: Normal is the middle one.
+		for y := 480; y < 640; y += 5 {
+			f.click(a, image.Pt(f.w-60, y))
+		}
+		found := false
+		for _, c := range fb.music.called() {
+			if c == "quality high" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("calls %v", fb.music.called())
+		}
+	})
 }
 
 type errString string

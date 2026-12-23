@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gioui.org/layout"
@@ -518,66 +519,63 @@ func TestStatText(t *testing.T) {
 // The share hotkey: a grown counter opens the picker in the next frame, and
 // raises the window or asks for one when none exists.
 func TestSharePickerRequest(t *testing.T) {
-	fb := &fakeBackend{snap: shareRoom(false), sources: fakeSources()}
-	a := newShotApp(fb)
-	asked := make(chan struct{}, 4)
-	a.onOpenReq = func() { asked <- struct{}{} }
+	synctest.Test(t, func(t *testing.T) {
+		fb := &fakeBackend{snap: shareRoom(false), sources: fakeSources()}
+		a := newShotApp(fb)
+		asked := make(chan struct{}, 4)
+		a.onOpenReq = func() { asked <- struct{}{} }
 
-	a.shareHub(fb.snap) // baseline
-	if a.share.want.Load() {
-		t.Fatal("baseline requested the picker")
-	}
-	fb.snap.SharePickerRequests = 1
-	a.shareHub(fb.snap)
-	if !a.share.want.Load() {
-		t.Fatal("request not noted")
-	}
-	select {
-	case <-asked:
-	case <-time.After(time.Second):
-		t.Fatal("no window requested while none is open")
-	}
-	gtx := gtxFor(420, 640)
-	a.shareInput(gtx, fb.snap)
-	if a.share.sheet != sheetPicker {
-		t.Fatalf("sheet = %v, want the picker", a.share.sheet)
-	}
-	deadline := time.Now().Add(time.Second)
-	for {
+		a.shareHub(fb.snap) // baseline
+		if a.share.want.Load() {
+			t.Fatal("baseline requested the picker")
+		}
+		fb.snap.SharePickerRequests = 1
+		a.shareHub(fb.snap)
+		if !a.share.want.Load() {
+			t.Fatal("request not noted")
+		}
+		synctest.Wait()
+		select {
+		case <-asked:
+		default:
+			t.Fatal("no window requested while none is open")
+		}
+		gtx := gtxFor(420, 640)
+		a.shareInput(gtx, fb.snap)
+		if a.share.sheet != sheetPicker {
+			t.Fatalf("sheet = %v, want the picker", a.share.sheet)
+		}
+		synctest.Wait() // the sources are listed in the background
 		a.mu.Lock()
 		n, loading := len(a.share.sources), a.share.loading
 		a.mu.Unlock()
-		if n == len(fakeSources()) && !loading {
-			break
-		}
-		if time.Now().After(deadline) {
+		if n != len(fakeSources()) || loading {
 			t.Fatal("sources were not listed")
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
 
-	// While sharing a request does not open the picker; a share that starts
-	// while the picker is open closes it.
-	a.share.sheet = sheetPicker
-	sharing := sharingSnap(false, false)
-	a.shareInput(gtx, sharing)
-	if a.share.sheet != sheetNone {
-		t.Fatal("picker stayed open although a share is running")
-	}
-	// Not allowed: a hint instead of the picker.
-	deny := shareRoom(false)
-	deny.ShareCaps = engine.ShareCapsView{Supported: true, MayShare: false, Reason: "The host turned screen sharing off."}
-	a.share.want.Store(true)
-	a.shareInput(gtx, deny)
-	if a.share.sheet != sheetNone || a.currentToast() != deny.ShareCaps.Reason {
-		t.Fatalf("sheet %v, toast %q", a.share.sheet, a.currentToast())
-	}
-	// Out of a room everything resets.
-	a.share.sheet = sheetStatus
-	a.shareInput(gtx, engine.Snapshot{})
-	if a.share.sheet != sheetNone {
-		t.Fatal("sheet open outside a room")
-	}
+		// While sharing a request does not open the picker; a share that starts
+		// while the picker is open closes it.
+		a.share.sheet = sheetPicker
+		sharing := sharingSnap(false, false)
+		a.shareInput(gtx, sharing)
+		if a.share.sheet != sheetNone {
+			t.Fatal("picker stayed open although a share is running")
+		}
+		// Not allowed: a hint instead of the picker.
+		deny := shareRoom(false)
+		deny.ShareCaps = engine.ShareCapsView{Supported: true, MayShare: false, Reason: "The host turned screen sharing off."}
+		a.share.want.Store(true)
+		a.shareInput(gtx, deny)
+		if a.share.sheet != sheetNone || a.currentToast() != deny.ShareCaps.Reason {
+			t.Fatalf("sheet %v, toast %q", a.share.sheet, a.currentToast())
+		}
+		// Out of a room everything resets.
+		a.share.sheet = sheetStatus
+		a.shareInput(gtx, engine.Snapshot{})
+		if a.share.sheet != sheetNone {
+			t.Fatal("sheet open outside a room")
+		}
+	})
 }
 
 func TestShareButton(t *testing.T) {
@@ -605,67 +603,62 @@ func TestShareButton(t *testing.T) {
 // A viewer reports its size once per change, asks for a frame per redraw and
 // uploads a new image only when the generation changed.
 func TestViewerLayout(t *testing.T) {
-	fb := &fakeBackend{snap: roomSnap(), frame: testPicture(640, 360),
-		vstats: share.ViewerStats{State: share.ViewerLive, W: 640, H: 360, FPS: 30, Kbps: 900}, vgen: 1}
-	a := newShotApp(fb)
-	v := newViewerWin(a, 2, "Sara")
-	gtx := gtxFor(960, 600)
-	gtx.Ops = new(op.Ops)
-	v.layout(gtx)
-	gtx.Ops.Reset()
-	v.layout(gtx)
-	if fb.vsize[2] != image.Pt(960, 600) {
-		t.Fatalf("size reported: %v", fb.vsize[2])
-	}
-	if fb.vcalls != 2 {
-		t.Fatalf("VideoFrame called %d times for 2 redraws", fb.vcalls)
-	}
-	if !v.hasPic || v.pic != image.Pt(640, 360) || v.gen != 1 {
-		t.Fatalf("picture state: has=%v pic=%v gen=%d", v.hasPic, v.pic, v.gen)
-	}
-	first := v.img
-	fb.vgen = 1
-	gtx.Ops.Reset()
-	v.layout(gtx)
-	if v.img != first {
-		t.Fatal("picture uploaded again without a new generation")
-	}
-	fb.frame, fb.vgen = testPicture(320, 180), 2
-	gtx.Ops.Reset()
-	v.layout(gtx)
-	if v.img == first || v.pic != image.Pt(320, 180) {
-		t.Fatalf("new generation not taken: pic=%v", v.pic)
-	}
-	// A state-only change keeps the last picture.
-	fb.frame, fb.vgen = nil, 0
-	fb.vstats.State = share.ViewerEnded
-	gtx.Ops.Reset()
-	v.layout(gtx)
-	if !v.hasPic || v.pic != image.Pt(320, 180) {
-		t.Fatal("last picture lost when the share ended")
-	}
-	// The window resize is reported.
-	gtx2 := gtxFor(500, 300)
-	gtx2.Ops = gtx.Ops
-	gtx.Ops.Reset()
-	v.layout(gtx2)
-	if fb.vsize[2] != image.Pt(500, 300) {
-		t.Fatalf("resize reported: %v", fb.vsize[2])
-	}
-	// Ended: the engine is told to drop the viewer.
-	deadline := time.Now().Add(time.Second)
-	for {
-		fb.mu.Lock()
-		w, ok := fb.watched[2]
-		fb.mu.Unlock()
-		if ok && !w {
-			break
+	synctest.Test(t, func(t *testing.T) {
+		fb := &fakeBackend{snap: roomSnap(), frame: testPicture(640, 360),
+			vstats: share.ViewerStats{State: share.ViewerLive, W: 640, H: 360, FPS: 30, Kbps: 900}, vgen: 1}
+		a := newShotApp(fb)
+		v := newViewerWin(a, 2, "Sara")
+		gtx := gtxFor(960, 600)
+		gtx.Ops = new(op.Ops)
+		v.layout(gtx)
+		gtx.Ops.Reset()
+		v.layout(gtx)
+		if fb.vsize[2] != image.Pt(960, 600) {
+			t.Fatalf("size reported: %v", fb.vsize[2])
 		}
-		if time.Now().After(deadline) {
+		if fb.vcalls != 2 {
+			t.Fatalf("VideoFrame called %d times for 2 redraws", fb.vcalls)
+		}
+		if !v.hasPic || v.pic != image.Pt(640, 360) || v.gen != 1 {
+			t.Fatalf("picture state: has=%v pic=%v gen=%d", v.hasPic, v.pic, v.gen)
+		}
+		first := v.img
+		fb.vgen = 1
+		gtx.Ops.Reset()
+		v.layout(gtx)
+		if v.img != first {
+			t.Fatal("picture uploaded again without a new generation")
+		}
+		fb.frame, fb.vgen = testPicture(320, 180), 2
+		gtx.Ops.Reset()
+		v.layout(gtx)
+		if v.img == first || v.pic != image.Pt(320, 180) {
+			t.Fatalf("new generation not taken: pic=%v", v.pic)
+		}
+		// A state-only change keeps the last picture.
+		fb.frame, fb.vgen = nil, 0
+		fb.vstats.State = share.ViewerEnded
+		gtx.Ops.Reset()
+		v.layout(gtx)
+		if !v.hasPic || v.pic != image.Pt(320, 180) {
+			t.Fatal("last picture lost when the share ended")
+		}
+		// The window resize is reported.
+		gtx2 := gtxFor(500, 300)
+		gtx2.Ops = gtx.Ops
+		gtx.Ops.Reset()
+		v.layout(gtx2)
+		if fb.vsize[2] != image.Pt(500, 300) {
+			t.Fatalf("resize reported: %v", fb.vsize[2])
+		}
+		// Ended: the engine is told to drop the viewer.
+		synctest.Wait()
+		fb.mu.Lock()
+		defer fb.mu.Unlock()
+		if w, ok := fb.watched[2]; !ok || w {
 			t.Fatal("Watch(false) not called when the share ended")
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	})
 }
 
 // The hub keeps viewers while reconnecting and drops them outside a room.
@@ -686,57 +679,55 @@ func TestHubViewersOutsideRoom(t *testing.T) {
 // The previews are made in the background, fall back to the icon, and are
 // dropped when the picker closes.
 func TestPickerThumbnails(t *testing.T) {
-	fb := &fakeBackend{snap: shareRoom(false), sources: fakeSources(),
-		thumbs: map[string]*image.RGBA{"mon:1": synthThumb(1, 320, 180), "win:1": synthThumb(2, 320, 180)},
-		icons:  map[string]*image.RGBA{"win:4": synthIcon(color.RGBA{A: 255})}}
-	a := newShotApp(fb)
-	a.openPicker()
-	waitFor := func(what string, ok func() bool) {
-		t.Helper()
-		for end := time.Now().Add(2 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(end) {
-				t.Fatal("timeout: " + what)
-			}
+	synctest.Test(t, func(t *testing.T) {
+		fb := &fakeBackend{snap: shareRoom(false), sources: fakeSources(),
+			thumbs: map[string]*image.RGBA{"mon:1": synthThumb(1, 320, 180), "win:1": synthThumb(2, 320, 180)},
+			icons:  map[string]*image.RGBA{"win:4": synthIcon(color.RGBA{A: 255})}}
+		a := newShotApp(fb)
+		a.openPicker()
+		get := func(id string) *thumb {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			return a.share.thumbs[id]
 		}
-	}
-	get := func(id string) *thumb {
+		synctest.Wait() // the previews are made in the background
 		a.mu.Lock()
-		defer a.mu.Unlock()
-		return a.share.thumbs[id]
-	}
-	waitFor("all previews", func() bool {
+		n := len(a.share.thumbs)
+		a.mu.Unlock()
+		if n != len(fakeSources()) {
+			t.Fatalf("%d previews, want %d", n, len(fakeSources()))
+		}
+		if th := get("mon:1"); th == nil || th.img == nil || th.img.Bounds().Dx() > 320 {
+			t.Errorf("screen preview: %+v", th)
+		}
+		if th := get("win:4"); th == nil || th.img != nil || th.icon == nil {
+			t.Errorf("window without a picture should have its icon: %+v", th)
+		}
+		if th := get("win:6"); th == nil || th.img != nil || th.icon != nil {
+			t.Errorf("window with neither: %+v", th)
+		}
+		// Refresh rebuilds them.
 		a.mu.Lock()
-		defer a.mu.Unlock()
-		return len(a.share.thumbs) == len(fakeSources())
+		gen := a.share.thumbGen
+		a.mu.Unlock()
+		a.refreshSources()
+		synctest.Wait()
+		a.mu.Lock()
+		rebuilt := a.share.thumbGen > gen && len(a.share.thumbs) == len(fakeSources())
+		a.mu.Unlock()
+		if !rebuilt {
+			t.Fatal("the previews were not rebuilt")
+		}
+		// Closing the picker drops them.
+		a.share.sheet = sheetNone
+		a.pruneThumbs()
+		a.mu.Lock()
+		n = len(a.share.thumbs)
+		a.mu.Unlock()
+		if n != 0 || a.share.thumbs != nil {
+			t.Fatalf("%d previews kept after closing", n)
+		}
 	})
-	if th := get("mon:1"); th == nil || th.img == nil || th.img.Bounds().Dx() > 320 {
-		t.Errorf("screen preview: %+v", th)
-	}
-	if th := get("win:4"); th == nil || th.img != nil || th.icon == nil {
-		t.Errorf("window without a picture should have its icon: %+v", th)
-	}
-	if th := get("win:6"); th == nil || th.img != nil || th.icon != nil {
-		t.Errorf("window with neither: %+v", th)
-	}
-	// Refresh rebuilds them.
-	a.mu.Lock()
-	gen := a.share.thumbGen
-	a.mu.Unlock()
-	a.refreshSources()
-	waitFor("rebuilt", func() bool {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		return a.share.thumbGen > gen && len(a.share.thumbs) == len(fakeSources())
-	})
-	// Closing the picker drops them.
-	a.share.sheet = sheetNone
-	a.pruneThumbs()
-	a.mu.Lock()
-	n := len(a.share.thumbs)
-	a.mu.Unlock()
-	if n != 0 || a.share.thumbs != nil {
-		t.Fatalf("%d previews kept after closing", n)
-	}
 }
 
 func TestMorph(t *testing.T) {
