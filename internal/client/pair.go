@@ -1,10 +1,10 @@
 package client
 
 import (
-	"encoding/binary"
 	"time"
 
 	"squadvoice/internal/e2e"
+	"squadvoice/internal/pairframe"
 	"squadvoice/internal/proto"
 )
 
@@ -13,38 +13,13 @@ import (
 // lost, duplicated and reordered. This file frames the bytes, splits a sealed
 // message into datagrams, and puts them together again.
 //
-// opaque layout (what proto.MsgPairC2S carries):
-//
-//	kindHS1   | noise message 1
-//	kindHS2   | noise message 2
-//	kindData  | msgNo(2 BE) | index(1) | count(1) | chunk       one fragment of a sealed message
-//	kindHello                                                     "start a new handshake with me"
+// The layout of the opaque bytes is in internal/pairframe.
 const (
-	kindHS1   byte = 1
-	kindHS2   byte = 2
-	kindData  byte = 3
-	kindHello byte = 4
-
-	// fragChunk is the most sealed bytes in one fragment; it keeps every
-	// datagram well inside proto.MaxPairOpaque.
-	fragChunk = 1000
-	// maxFrags bounds the fragments of one message (e2e.MaxPairPlain plus the
-	// counter and tag, in fragChunk pieces).
-	maxFrags = (e2e.MaxPairPlain+24+fragChunk-1)/fragChunk + 1
-	// maxPartial is how many incomplete messages one channel keeps.
-	maxPartial = 4
-	// partialTTL is how long an incomplete message is kept.
-	partialTTL = 5 * time.Second
+	kindHS1   = pairframe.HS1
+	kindHS2   = pairframe.HS2
+	kindData  = pairframe.Data
+	kindHello = pairframe.Hello
 )
-
-// partial is a message being put together.
-type partial struct {
-	msgNo uint16
-	count int
-	got   int
-	parts [maxFrags][]byte
-	at    time.Time
-}
 
 // pairLink is one end of one pairwise channel with its fragment state.
 type pairLink struct {
@@ -64,7 +39,7 @@ type pairLink struct {
 	// boot marks the host's end of a bootstrap channel (see onHS1Locked).
 	boot bool
 	// Receiving.
-	parts []*partial
+	in pairframe.Joiner
 }
 
 func newPairLink(ch *e2e.PairChannel, kind e2e.PairKind, initiator bool) *pairLink {
@@ -77,82 +52,20 @@ func (p *pairLink) fragments(plain []byte) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	count := (len(ct) + fragChunk - 1) / fragChunk
-	if count == 0 || count > maxFrags || count > 255 {
-		return nil, e2e.ErrTooLarge
+	out, err := pairframe.Split(ct, p.nextMsg+1)
+	if err != nil {
+		return nil, err
 	}
 	p.nextMsg++
-	out := make([][]byte, 0, count)
-	for i := 0; i < count; i++ {
-		lo, hi := i*fragChunk, min((i+1)*fragChunk, len(ct))
-		f := make([]byte, 0, 5+hi-lo)
-		f = append(f, kindData)
-		f = binary.BigEndian.AppendUint16(f, p.nextMsg)
-		f = append(f, byte(i), byte(count))
-		out = append(out, append(f, ct[lo:hi]...))
-	}
 	return out, nil
 }
 
 // feed takes one kindData payload (after its kind byte) and returns the sealed
 // message once all its fragments have arrived.
-func (p *pairLink) feed(b []byte, now time.Time) (ct []byte, ok bool) {
-	if len(b) < 4 || len(b) > 4+fragChunk {
-		return nil, false
-	}
-	msgNo, idx, count := binary.BigEndian.Uint16(b), int(b[2]), int(b[3])
-	if count == 0 || count > maxFrags || idx >= count || len(b) == 4 {
-		return nil, false
-	}
-	if count == 1 {
-		return b[4:], true
-	}
-	// Drop what is too old, then find or start this message.
-	live := p.parts[:0]
-	for _, pt := range p.parts {
-		if now.Sub(pt.at) < partialTTL {
-			live = append(live, pt)
-		}
-	}
-	p.parts = live
-	var pt *partial
-	for _, c := range p.parts {
-		if c.msgNo == msgNo {
-			pt = c
-		}
-	}
-	if pt == nil {
-		if len(p.parts) >= maxPartial {
-			p.parts = p.parts[1:]
-		}
-		pt = &partial{msgNo: msgNo, count: count, at: now}
-		p.parts = append(p.parts, pt)
-	}
-	if pt.count != count || pt.parts[idx] != nil {
-		return nil, false
-	}
-	pt.parts[idx] = append([]byte(nil), b[4:]...)
-	pt.got++
-	if pt.got < count {
-		return nil, false
-	}
-	var ct2 []byte
-	for i := 0; i < count; i++ {
-		ct2 = append(ct2, pt.parts[i]...)
-	}
-	for i, c := range p.parts {
-		if c == pt {
-			p.parts = append(p.parts[:i], p.parts[i+1:]...)
-			break
-		}
-	}
-	return ct2, true
-}
+func (p *pairLink) feed(b []byte, now time.Time) (ct []byte, ok bool) { return p.in.Feed(b, now) }
 
 // framePair prefixes a kind byte to a handshake message.
-func framePair(kind byte, body []byte) []byte {
-	return append([]byte{kind}, body...)
-}
+func framePair(kind byte, body []byte) []byte { return pairframe.Frame(kind, body) }
 
 // checkOpaque is the size check every incoming opaque message passes first.
 func checkOpaque(op []byte) bool { return len(op) >= 1 && len(op) <= proto.MaxPairOpaque }
