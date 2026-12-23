@@ -4,6 +4,7 @@ import (
 	"image"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"gioui.org/io/key"
 
@@ -387,6 +388,10 @@ func TestHostPanelInvitesLockAndDevices(t *testing.T) {
 }
 
 func TestJoinRequestCardButtons(t *testing.T) {
+	synctest.Test(t, joinRequestCardButtons)
+}
+
+func joinRequestCardButtons(t *testing.T) {
 	sn := busyRoom(true)
 	sn.Host.Pending = []server.PendingInfo{{ID: 7, Name: "Dara", SafetyCode: "K3QD-8M2V", Fingerprint: "A1B2-C3D4-E5F6"}}
 	for _, c := range []struct {
@@ -406,6 +411,7 @@ func TestJoinRequestCardButtons(t *testing.T) {
 		for y := 100; y < 330 && !ok; y += 3 {
 			a.resetForSweep(-1)
 			f.click(a, image.Pt(c.x, y))
+			synctest.Wait() // the answer goes off the UI goroutine
 			ok = fb.did(c.want)
 		}
 		if !ok {
@@ -420,6 +426,10 @@ func TestJoinRequestCardButtons(t *testing.T) {
 }
 
 func TestOnlyTheFirstRequestHasACard(t *testing.T) {
+	synctest.Test(t, onlyTheFirstRequestHasACard)
+}
+
+func onlyTheFirstRequestHasACard(t *testing.T) {
 	sn := busyRoom(true)
 	sn.Host.Pending = hostView().Pending
 	a := roomApp(sn)
@@ -429,6 +439,7 @@ func TestOnlyTheFirstRequestHasACard(t *testing.T) {
 	for y := 100; y < 330; y += 3 {
 		a.resetForSweep(-1)
 		f.click(a, image.Pt(340, y))
+		synctest.Wait()
 	}
 	if !fb.did("deny 7") || fb.did("deny 8") {
 		t.Fatalf("the queue: %v", fb.logged())

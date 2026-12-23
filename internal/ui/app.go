@@ -19,6 +19,7 @@ import (
 	"squadvoice/internal/audio"
 	"squadvoice/internal/client"
 	"squadvoice/internal/config"
+	"squadvoice/internal/e2e"
 	"squadvoice/internal/engine"
 	"squadvoice/internal/media"
 	"squadvoice/internal/server"
@@ -48,8 +49,6 @@ type Backend interface {
 	InviteCode(id [8]byte) (string, bool)
 	RevokeInvite(id [8]byte)
 	SetLocked(bool)
-	Allow(id uint32, remember bool) error
-	Deny(id uint32) error
 	Kick(userID uint8) error
 	SetServerMuted(userID uint8, muted bool) error
 	RemoveMember(key [32]byte) error
@@ -108,6 +107,21 @@ type Backend interface {
 	// SetPortMapping records the answer about asking the router to open a port
 	// (config.PortMappingOn or config.PortMappingOff).
 	SetPortMapping(v string)
+
+	// The rooms of the relays and who waits in them (see engine/rooms.go and
+	// engine/approvals.go). RelayRooms reads the disk; Approve, CreateRoom,
+	// DeleteRoom, RefreshRooms and CreateInviteFor wait for the relay.
+	RelayRooms(id string) ([]engine.RoomView, error)
+	Requests() []engine.JoinRequest
+	Approve(ref engine.RequestRef, remember bool) error
+	DenyRequest(ref engine.RequestRef) error
+	CreateRoom(id, name string) (e2e.RoomID, error)
+	DeleteRoom(id string, room e2e.RoomID) error
+	RenameRoom(id string, room e2e.RoomID, name string) error
+	RefreshRooms(id string) error
+	CreateInviteFor(id string, room e2e.RoomID, expiry time.Duration, uses int) (string, [8]byte, error)
+	HostRoomOnRelay(id string, room e2e.RoomID) error
+	RelaysDamaged() bool
 }
 
 // Options configure the UI.
@@ -185,6 +199,9 @@ type App struct {
 	capt     captureTracker // capture state of our windows (capture.go)
 	inviteUI inviteState
 	rl       relayUI
+	invite   inviteSent // guarded by mu
+	data     roomData
+	reqUI    reqState
 	pasteTag struct{ _ int }
 }
 
@@ -204,6 +221,7 @@ func New(o Options) *App {
 		a.title = "SquadVoice"
 	}
 	a.initState()
+	a.refreshData() // no window yet
 	return a
 }
 
@@ -218,7 +236,7 @@ func (a *App) initState() {
 	a.home.join.Mask = '•'
 	a.home.rows = map[string]*roomRow{}
 	a.room.users = map[uint8]*userRow{}
-	a.room.reqs = map[uint32]*reqRow{}
+	a.reqUI.rows = map[engine.RequestRef]*reqRow{}
 	a.room.invs = map[[8]byte]*invRow{}
 	a.room.members = map[[32]byte]*widget.Clickable{}
 	a.room.list.Axis = layout.Vertical
@@ -299,6 +317,7 @@ func (a *App) Layout(gtx C) D {
 	a.be.SetMeterDetail(meterOn)
 	a.shareInput(gtx, snap)
 	a.musicInput(snap)
+	a.takeInvite(gtx)
 	sheetUser, haveSheet := a.userSheetInput(snap)
 	inRoom := snap.Phase == engine.PhaseConnected || snap.Phase == engine.PhaseReconnecting
 	if snap.Phase != engine.PhaseIdle {
@@ -330,6 +349,8 @@ func (a *App) Layout(gtx C) D {
 				return a.layoutSettings(gtx, snap, s)
 			case snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowChoose:
 				return a.layoutHostChoice(gtx, snap, s)
+			case snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowRoom:
+				return a.layoutRoomPage(gtx, snap, s)
 			case snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowPortAsk:
 				return a.layoutPortAsk(gtx, snap, s)
 			case snap.Phase == engine.PhaseIdle:
@@ -340,7 +361,13 @@ func (a *App) Layout(gtx C) D {
 				return a.layoutRoom(gtx, snap, s)
 			}
 		}
-		if overlay && snap.Hosting && a.inviteUI.open && !a.settings.open {
+		// The invite dialog belongs to the hosted room, or to the room page it was
+		// opened on.
+		invite := overlay && snap.Hosting && !a.inviteUI.onPage
+		if a.inviteUI.onPage {
+			invite = snap.Phase == engine.PhaseIdle && a.rl.flow.page == flowRoom
+		}
+		if a.inviteUI.open && invite && !a.settings.open && !a.rl.add.open {
 			base(gtx.Disabled())
 			return a.layoutInviteDialog(gtx)
 		}
@@ -352,7 +379,7 @@ func (a *App) Layout(gtx C) D {
 			base(gtx.Disabled())
 			return a.layoutUserSheet(gtx, snap, sheetUser)
 		}
-		a.inviteUI.open = a.inviteUI.open && overlay && !a.settings.open
+		a.inviteUI.open = a.inviteUI.open && (overlay || a.inviteUI.onPage && invite) && !a.settings.open
 		return base(gtx)
 	})
 	return dims

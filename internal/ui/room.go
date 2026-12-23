@@ -26,7 +26,6 @@ type roomState struct {
 	wait    waitingState
 	users   map[uint8]*userRow
 	sheet   userSheetUI // the sheet of one person (usersheet.go)
-	reqs    map[uint32]*reqRow
 	invs    map[[8]byte]*invRow
 	members map[[32]byte]*widget.Clickable
 	list    layout.List
@@ -96,9 +95,7 @@ func (a *App) layoutRoom(gtx C, snap engine.Snapshot, s config.Settings) D {
 			}
 			var items []W
 			items = append(items, a.roomNotices(snap)...)
-			if snap.Host != nil {
-				items = append(items, a.requestCards(gtx, snap)...)
-			}
+			items = append(items, a.requestCards(gtx, snap)...)
 			items = append(items, a.rosterRows(gtx, snap)...)
 			return a.scrollWith(gtx, &r.list, items)
 		}),

@@ -8,6 +8,7 @@ import (
 	"gioui.org/widget"
 
 	"squadvoice/internal/config"
+	"squadvoice/internal/e2e"
 	"squadvoice/internal/engine"
 	"squadvoice/internal/server"
 )
@@ -18,6 +19,85 @@ type inviteState struct {
 	uses                        int
 	exp                         [3]widget.Clickable
 	minus, plus, create, cancel widget.Clickable
+	// The room the dialog was opened for. target is empty for the room on this
+	// PC; remote says that making the invite waits for the relay.
+	target inviteTarget
+	remote bool
+	onPage bool // opened on the page of a room
+}
+
+// inviteTarget is one room of a relay and what it is called.
+type inviteTarget struct {
+	relay string
+	room  e2e.RoomID
+	name  string
+}
+
+// inviteSent is an invite the relay made, on its way to the clipboard. The code
+// is never drawn or logged.
+type inviteSent struct{ code, name string }
+
+func (a *App) openInvite(target inviteTarget, remote, onPage bool) {
+	st := &a.inviteUI
+	st.open, st.target, st.remote, st.onPage = true, target, remote, onPage
+}
+
+// makeInvite creates the invite of the dialog's room.
+func (a *App) makeInvite(gtx C) {
+	st := &a.inviteUI
+	d, uses, t := expiryChoices[st.expiry].d, st.uses, st.target
+	if !st.remote {
+		code, err := a.be.CreateInvite(d, uses)
+		a.inviteMade(err)
+		if err == nil {
+			a.writeClipboard(gtx, code)
+			a.showToast("Invite copied to clipboard")
+		}
+		return
+	}
+	go func() {
+		var code string
+		var err error
+		if t.relay == "" {
+			code, err = a.be.CreateInvite(d, uses)
+		} else {
+			code, _, err = a.be.CreateInviteFor(t.relay, t.room, d, uses)
+		}
+		if err != nil && t.name != "" {
+			err = fmt.Errorf("%s: %w", t.name, err)
+		}
+		a.inviteMade(err)
+		if err == nil {
+			a.mu.Lock()
+			a.invite = inviteSent{code, t.name}
+			a.mu.Unlock()
+		}
+		a.invalidate()
+	}()
+}
+
+func (a *App) inviteMade(err error) {
+	if err != nil {
+		a.setErr(err.Error())
+		a.showToast(err.Error())
+	}
+}
+
+// takeInvite puts an invite the relay made on the clipboard.
+func (a *App) takeInvite(gtx C) {
+	a.mu.Lock()
+	sent := a.invite
+	a.invite = inviteSent{}
+	a.mu.Unlock()
+	if sent.code == "" {
+		return
+	}
+	a.writeClipboard(gtx, sent.code)
+	txt := "Invite copied to clipboard"
+	if sent.name != "" {
+		txt = "Invite to " + sent.name + " copied to clipboard"
+	}
+	a.showToast(txt)
 }
 
 var expiryChoices = []struct {
@@ -238,23 +318,20 @@ func (a *App) layoutInviteDialog(gtx C) D {
 	if st.cancel.Clicked(gtx) {
 		st.open = false
 	}
-	if st.create.Clicked(gtx) {
-		code, err := a.be.CreateInvite(expiryChoices[st.expiry].d, st.uses)
-		if err != nil {
-			a.setErr(err.Error())
-			a.showToast(err.Error())
-		} else {
-			a.writeClipboard(gtx, code)
-			a.showToast("Invite copied to clipboard")
-		}
+	if st.create.Clicked(gtx) && st.open {
+		a.makeInvite(gtx)
 		st.open = false
+	}
+	title := "Create invite"
+	if st.target.name != "" {
+		title = "Invite to " + st.target.name
 	}
 	fill(gtx, colScrim)
 	return layout.Center.Layout(gtx, func(gtx C) D {
 		return layout.Inset{Left: 20, Right: 20}.Layout(gtx, func(gtx C) D {
 			return outlined(gtx, colPanel, colLine, 16, 18, func(gtx C) D {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return a.label(gtx, "Create invite", 18, colText, bold) }),
+					layout.Rigid(func(gtx C) D { return a.label(gtx, title, 18, colText, bold) }),
 					layout.Rigid(sp(14).Layout),
 					layout.Rigid(func(gtx C) D { return a.sub(gtx, "Expires after") }),
 					layout.Rigid(sp(6).Layout),

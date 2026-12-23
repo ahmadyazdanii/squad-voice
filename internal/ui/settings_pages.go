@@ -295,11 +295,18 @@ func (a *App) hostingPage(snap engine.Snapshot, s config.Settings) []pageItem {
 	// settings" opens this page for them); the places to host are below.
 	tail := []pageItem{a.portGroup(snap, s), network, a.relaysGroup(relays), a.moveGroup(relays)}
 
+	if msg := a.relaysDamagedText(); msg != "" {
+		tail = append([]pageItem{plain(func(gtx C) D {
+			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icWarning, colWarn, msg) })
+		})}, tail...)
+	}
 	h := snap.Host
 	if h == nil {
-		return append(tail, a.group("Room rules", setRow{keys: nil, w: func(gtx C) D {
-			return a.sub(gtx, "Room rules appear here while you host a room.")
-		}}))
+		none := "Room rules appear here while you host a room."
+		if a.severalRooms() {
+			none = "Each room has its own rules. Enter a room to change them here."
+		}
+		return append(tail, a.group("Room rules", setRow{keys: nil, w: func(gtx C) D { return a.sub(gtx, none) }}))
 	}
 	var pb, mb [len(sharePolicies)]*widget.Clickable
 	var pl [len(sharePolicies)]string
@@ -322,11 +329,22 @@ func (a *App) hostingPage(snap engine.Snapshot, s config.Settings) []pageItem {
 			lsel = i
 		}
 	}
-	return append([]pageItem{a.group("Room rules",
+	return append([]pageItem{a.groupNote("Room rules", a.rulesNote(), nil,
 		setRow{keys: []string{"host.share"}, w: a.segRow("Who can share screen", "", pb[:], pl[:], psel)},
 		setRow{keys: []string{"host.music"}, w: a.segRow("Who can play music", "You can stop anyone's music from the music strip.", mb[:], pl[:], msel)},
 		setRow{keys: []string{"host.limit"}, w: a.segRow("Video upload limit (Mbit/s)", "The most your PC uploads for screen sharing. Auto follows your connection.", lb, ll, lsel)},
 	)}, tail...)
+}
+
+// rulesNote says which room the rules belong to, when there is more than one.
+func (a *App) rulesNote() string {
+	if !a.severalRooms() {
+		return ""
+	}
+	if v, ok := a.hereRoom(); ok {
+		return "These are the rules of " + a.nameOf(v) + "."
+	}
+	return "These are the rules of your first room. Your other rooms have their own."
 }
 
 // dataPage is Data usage: the table of the session.

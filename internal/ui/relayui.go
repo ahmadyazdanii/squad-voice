@@ -14,6 +14,7 @@ import (
 	"gioui.org/widget"
 
 	"squadvoice/internal/config"
+	"squadvoice/internal/e2e"
 	"squadvoice/internal/engine"
 )
 
@@ -31,6 +32,7 @@ const (
 	flowNone flowPage = iota
 	flowChoose
 	flowPortAsk
+	flowRoom // the page of one room (rooms.go)
 )
 
 type hostFlow struct {
@@ -42,8 +44,16 @@ type hostFlow struct {
 	change  widget.Clickable
 	allow   widget.Clickable
 	notNow  widget.Clickable
-	here    map[string]*widget.Clickable
+	here    map[string]*relayBlockUI
+	rooms   map[roomKey]*roomRowUI
+	room    *roomPage
 	list    layout.List
+	// busyText says what is under way; it is read while the app is busy.
+	busyText string
+	// created and deleted are set (with a.mu held) by a finished call; the next
+	// frame of the pages acts on them.
+	created *roomKey
+	deleted string
 }
 
 type addRelayUI struct {
@@ -116,7 +126,8 @@ type relayUI struct {
 
 func (a *App) initRelayUI() {
 	r := &a.rl
-	r.flow.here = map[string]*widget.Clickable{}
+	r.flow.here = map[string]*relayBlockUI{}
+	r.flow.rooms = map[roomKey]*roomRowUI{}
 	r.flow.list.Axis = layout.Vertical
 	r.add.list.Axis = layout.Vertical
 	r.add.addr.SingleLine, r.add.addr.Submit, r.add.addr.Mask, r.add.addr.MaxLen = true, true, '•', 4096
@@ -167,13 +178,15 @@ func hostChoice(s config.Settings, relays []engine.RelayView) (where, label stri
 	return "", ""
 }
 
-// startHost starts the room where the user chose, and remembers the choice.
-// The first time on this PC it asks about the router port first.
-func (a *App) startHost(where string) {
+// startHost starts the room where the user chose, and remembers the choice:
+// for a relay also the room (see roomSetting). The first time on this PC it asks
+// about the router port first.
+func (a *App) startHost(where, remember string, room e2e.RoomID) {
 	if a.isBusy() {
 		return
 	}
-	a.cfg.Update(func(s *config.Settings) { s.HostOn = where })
+	a.cfg.Update(func(s *config.Settings) { s.HostOn, s.HostRoom = where, remember })
+	a.rl.flow.busyText = "Starting the room…"
 	if where == config.HostOnPC {
 		if a.cfg.Get().PortMapping == "" {
 			a.rl.flow.page, a.rl.flow.pending = flowPortAsk, where
@@ -182,7 +195,28 @@ func (a *App) startHost(where string) {
 		a.run(a.be.Host, nil)
 		return
 	}
-	a.run(func() error { return a.be.HostOnRelay(where) }, nil)
+	a.run(func() error {
+		if remember == "" {
+			return a.be.HostOnRelay(where)
+		}
+		return a.be.HostRoomOnRelay(where, room)
+	}, nil)
+}
+
+// openChoice opens "Where should the room live?" and asks the relays for their
+// rooms.
+func (a *App) openChoice() {
+	a.rl.flow.page = flowChoose
+	a.mu.Lock()
+	a.rl.flow.created, a.rl.flow.deleted = nil, "" // of an earlier visit
+	a.mu.Unlock()
+	go func() {
+		for _, r := range a.be.Relays() {
+			_ = a.be.RefreshRooms(r.ID) // a relay that cannot say keeps what is shown
+		}
+		a.refreshData()
+		a.invalidate()
+	}()
 }
 
 // answerPort stores the answer to the port question and goes on hosting.
@@ -199,6 +233,7 @@ func (a *App) answerPort(on bool) {
 	// The setting is stored before the room starts, so that the new server
 	// starts with the answer. Hosting never waits for the router.
 	a.cfg.Update(func(s *config.Settings) { s.PortMapping = v })
+	a.rl.flow.busyText = "Starting the room…"
 	a.run(func() error {
 		a.be.SetPortMapping(v)
 		return a.be.Host()
@@ -298,27 +333,42 @@ func (a *App) layoutHostChoice(gtx C, snap engine.Snapshot, s config.Settings) D
 		f.page = flowNone
 		return a.layoutHome(gtx, snap, s)
 	}
+	a.mu.Lock()
+	created, deleted := f.created, f.deleted
+	f.created, f.deleted = nil, ""
+	a.mu.Unlock()
+	if deleted != "" {
+		f.page, f.room = flowChoose, nil
+		a.showToast(deleted + " deleted")
+	}
+	if created != nil {
+		a.openRoomPage(created.relay, created.room)
+		return a.layoutRoomPage(gtx, snap, s)
+	}
 	relays := a.be.Relays()
 	last, _ := hostChoice(s, relays)
-	busy := a.isBusy()
+	if last != "" && last != config.HostOnPC {
+		if _, ok := a.lastRoom(s, last); !ok {
+			last = ""
+		}
+	}
 	if f.pc.Clicked(gtx) {
-		a.startHost(config.HostOnPC)
+		a.startHost(config.HostOnPC, "", e2e.RoomID{})
 	}
 	if f.add.Clicked(gtx) {
 		a.openAddRelay()
 	}
-	for _, r := range relays {
-		if b := f.here[r.ID]; b != nil && b.Clicked(gtx) {
-			a.startHost(r.ID)
-		}
-	}
+	a.relayInput(gtx, relays)
+	busy := a.isBusy()
 
 	items := a.errBanner()
-	if busy {
+	items = append(items, a.busyBanner(busy)...)
+	if msg := a.relaysDamagedText(); msg != "" {
 		items = append(items, func(gtx C) D {
-			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icInfo, colAccent, "Starting the room…") })
+			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icWarning, colWarn, msg) })
 		})
 	}
+	items = append(items, a.requestCards(gtx, snap)...)
 	items = append(items,
 		func(gtx C) D {
 			return a.choiceCard(gtx, last == config.HostOnPC, "On this PC",
@@ -343,12 +393,8 @@ func (a *App) layoutHostChoice(gtx C, snap engine.Snapshot, s config.Settings) D
 			}
 			for _, r := range relays {
 				r := r
-				b := f.here[r.ID]
-				if b == nil {
-					b = new(widget.Clickable)
-					f.here[r.ID] = b
-				}
-				body = append(body, func(gtx C) D { return a.relayChoiceRow(gtx, r, b, r.ID == last, busy) })
+				views := a.roomsOf(r.ID)
+				body = append(body, func(gtx C) D { return a.relayRooms(gtx, r, views, last, s, busy) })
 			}
 			if len(relays) == 0 {
 				body = append(body, func(gtx C) D { return a.sub(gtx, "You have no relay yet.") })
@@ -364,30 +410,6 @@ func (a *App) layoutHostChoice(gtx C, snap engine.Snapshot, s config.Settings) D
 		layout.Rigid(func(gtx C) D { return a.pageTop(gtx, &f.back, "Where should the room live?") }),
 		layout.Flexed(1, func(gtx C) D { return a.scrollWith(gtx, &f.list, items) }),
 	)
-}
-
-// relayChoiceRow is one saved relay in the host choice.
-func (a *App) relayChoiceRow(gtx C, r engine.RelayView, b *widget.Clickable, last, busy bool) D {
-	state := "Saved"
-	if r.Hosting {
-		state = "Hosting now"
-	}
-	kind := btnSecondary
-	if last {
-		kind = btnPrimary
-	}
-	return panel(gtx, colPanel2, 10, 10, func(gtx C) D {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, func(gtx C) D {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return a.label(gtx, ltr(r.Label), 14, colText, bold, oneLine) }),
-					layout.Rigid(func(gtx C) D { return a.sub(gtx, state) }),
-				)
-			}),
-			layout.Rigid(spx(8).Layout),
-			layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, b, -1, "Host here", kind, 38, !busy) }),
-		)
-	})
 }
 
 // layoutPortAsk is the first-time question about opening a port.

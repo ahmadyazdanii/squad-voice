@@ -116,7 +116,7 @@ func (a *App) roomHeader(gtx C, snap engine.Snapshot) D {
 func (a *App) hostControl(gtx C, snap engine.Snapshot) D {
 	r := &a.room
 	size := gtx.Dp(ctlSize)
-	pend := hostBadge(snap)
+	pend := a.badge(snap)
 	hover := r.crown.Hovered()
 	return r.crown.Layout(gtx, func(gtx C) D {
 		pointer.CursorPointer.Add(gtx.Ops)

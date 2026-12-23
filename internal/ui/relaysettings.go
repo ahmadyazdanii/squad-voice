@@ -40,7 +40,7 @@ func (a *App) relaysGroup(relays []engine.RelayView) pageItem {
 			)
 		})
 	}})
-	return a.groupNote("Private relays", "Removing a relay here only removes it from this app. It does not erase anything on the server; use reset-owner there for that.", nil, rows...)
+	return a.groupNote("Private relays", "Removing a relay here removes it from this app, with what the app keeps about its further rooms. It does not erase anything on the server; use reset-owner there for that.", nil, rows...)
 }
 
 // relayRowView is one relay: its name and state, Rename and Remove, or the
@@ -65,7 +65,7 @@ func (a *App) relayRowView(gtx C, r engine.RelayView) D {
 			layout.Rigid(func(gtx C) D { return a.label(gtx, "Remove "+ltr(r.Label)+"?", 14, colText, bold) }),
 			layout.Rigid(sp(4).Layout),
 			layout.Rigid(func(gtx C) D {
-				return a.sub(gtx, "The app forgets this relay. The server keeps its owner until you run reset-owner on it.")
+				return a.sub(gtx, a.forgetText(r.ID))
 			}),
 			layout.Rigid(sp(8).Layout),
 			layout.Rigid(func(gtx C) D {
@@ -91,6 +91,21 @@ func (a *App) relayRowView(gtx C, r engine.RelayView) D {
 		layout.Rigid(func(gtx C) D { return a.button(gtx, &ui.rename, "Rename", btnGhost, 34) }),
 		layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &ui.remove, -1, "Remove", btnGhost, 34, !r.Hosting) }),
 	)
+}
+
+// forgetText is what removing the relay loses.
+func (a *App) forgetText(id string) string {
+	var names []string
+	for _, v := range a.roomsOf(id) {
+		if !v.First && v.Sync != engine.RoomNotHere {
+			names = append(names, roomLabel(v))
+		}
+	}
+	txt := "The app forgets this relay. The server keeps its owner until you run reset-owner on it."
+	if len(names) > 0 {
+		txt += " The app also deletes what it keeps about these rooms, and cannot bring it back: " + strings.Join(names, ", ") + "."
+	}
+	return txt
 }
 
 // moveGroup moves the room hosted on this PC to a relay: the members learn the
