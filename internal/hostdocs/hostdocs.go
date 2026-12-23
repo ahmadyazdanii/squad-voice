@@ -120,17 +120,52 @@ const maxLive = 256
 // damaged file of passes counts as no passes at all, and then every pass that was
 // ever issued is dead: the minimum goes to the next number to be issued.
 func Open(dir string, room e2e.RoomID, id e2e.PublicIdentity, sign ed25519.PrivateKey, ver Versions) (*Docs, error) {
+	return open(dir, room, id, sign, ver, false)
+}
+
+// DamagedError names a stored file that OpenStrict cannot use.
+type DamagedError struct{ File string }
+
+func (e *DamagedError) Error() string { return "hostdocs: damaged file " + e.File }
+
+// OpenStrict is Open that refuses a file that is there and cannot be used
+// (damaged, or signed for another room or by another owner) with a DamagedError,
+// instead of starting over without it. A missing file is no error.
+func OpenStrict(dir string, room e2e.RoomID, id e2e.PublicIdentity, sign ed25519.PrivateKey, ver Versions) (*Docs, error) {
+	return open(dir, room, id, sign, ver, true)
+}
+
+func open(dir string, room e2e.RoomID, id e2e.PublicIdentity, sign ed25519.PrivateKey, ver Versions, strict bool) (*Docs, error) {
 	if len(sign) != ed25519.PrivateKeySize || !bytes.Equal(sign.Public().(ed25519.PublicKey), id.Ed25519) {
 		return nil, errors.New("hostdocs: signing key is not the identity's key")
 	}
 	d := &Docs{dir: dir, room: room, id: id, sign: sign, ver: ver,
 		regTr: e2e.NewRegistryTracker(room, id), rulesTr: e2e.NewRulesTracker(room, id)}
 	if dir != "" {
-		if b, err := os.ReadFile(filepath.Join(dir, RegistryFile)); err == nil {
-			_ = d.adoptRegistryLocked(b, false)
-		}
-		if b, err := os.ReadFile(filepath.Join(dir, RulesFile)); err == nil {
-			_ = d.adoptRulesLocked(b, false)
+		for _, f := range []struct {
+			name string
+			use  func([]byte) error
+		}{
+			{RegistryFile, func(b []byte) error { return d.adoptRegistryLocked(b, false) }},
+			{RulesFile, func(b []byte) error { return d.adoptRulesLocked(b, false) }},
+			{PassesFile, func(b []byte) error {
+				if !strict {
+					return nil // loadPassesLocked decides
+				}
+				_, _, err := d.parsePasses(b)
+				return err
+			}},
+		} {
+			b, err := os.ReadFile(filepath.Join(dir, f.name))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err == nil {
+				err = f.use(b)
+			}
+			if err != nil && strict {
+				return nil, &DamagedError{File: f.name}
+			}
 		}
 	}
 	d.loadPassesLocked()

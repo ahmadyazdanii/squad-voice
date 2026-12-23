@@ -13,6 +13,7 @@ import (
 	"squadvoice/internal/appaudio"
 	"squadvoice/internal/client"
 	"squadvoice/internal/config"
+	"squadvoice/internal/hostroom"
 	"squadvoice/internal/media"
 	"squadvoice/internal/music"
 	"squadvoice/internal/proto"
@@ -715,11 +716,9 @@ func (e *Engine) StopUserMusic(userID uint8) error {
 }
 
 // SetMusicPolicy sets who may play music ("everyone", "host", "nobody"); it is
-// saved in the settings and applied to the running room at once.
+// saved and applied like SetSharePolicy.
 func (e *Engine) SetMusicPolicy(p config.SharePolicy) {
-	e.cfg.Update(func(s *config.Settings) { s.MusicPolicy = p })
-	e.applyShareHost()
-	e.notify()
+	e.setPolicies(func(r *hostroom.Policies) { r.Music = p })
 }
 
 // musicView builds the MusicView of a snapshot.

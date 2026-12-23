@@ -50,18 +50,18 @@ func TestRememberedV1MemberMigratesWithoutApproval(t *testing.T) {
 		}
 		bob.waitPhase(PhaseConnected)
 		key := bob.e.identKey()
-		m, ok := host.e.mem.Get(key)
+		m, ok := host.e.firstMembers().Get(key)
 		if !ok || m.Name != "Bob" || len(m.Sign) != 32 {
 			t.Fatalf("remembered %+v %v", m, ok)
 		}
 		// make the entry a v1 entry: no signing key
-		if _, err := host.e.mem.Remove(key); err != nil {
+		if _, err := host.e.firstMembers().Remove(key); err != nil {
 			t.Fatal(err)
 		}
-		if err := host.e.mem.Add(key, "Bob", time.Now()); err != nil {
+		if err := host.e.firstMembers().Add(key, "Bob", time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if m, _ := host.e.mem.Get(key); len(m.Sign) != 0 {
+		if m, _ := host.e.firstMembers().Get(key); len(m.Sign) != 0 {
 			t.Fatal("setup: still has a signing key")
 		}
 		bob.e.Leave()
@@ -77,9 +77,9 @@ func TestRememberedV1MemberMigratesWithoutApproval(t *testing.T) {
 		if n := len(host.e.Snapshot().Host.Pending); n != 0 {
 			t.Fatalf("%d waiting after the migration", n)
 		}
-		waitFor(t, "signing key saved", func() bool { m, _ := host.e.mem.Get(key); return len(m.Sign) == 32 })
+		waitFor(t, "signing key saved", func() bool { m, _ := host.e.firstMembers().Get(key); return len(m.Sign) == 32 })
 		// the saved key is now pinned: another key for the same device is refused
-		m, _ = host.e.mem.Get(key)
+		m, _ = host.e.firstMembers().Get(key)
 		if !bytes.Equal(m.Sign, bob.e.ident.SignPublic()) {
 			t.Fatal("saved a different key")
 		}

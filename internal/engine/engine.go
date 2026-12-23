@@ -23,6 +23,7 @@ import (
 	"squadvoice/internal/dsp"
 	"squadvoice/internal/e2e"
 	"squadvoice/internal/hostdocs"
+	"squadvoice/internal/hostroom"
 	"squadvoice/internal/hotkey"
 	"squadvoice/internal/identity"
 	"squadvoice/internal/invite"
@@ -31,7 +32,6 @@ import (
 	"squadvoice/internal/music"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/relaystore"
-	"squadvoice/internal/roomstate"
 	"squadvoice/internal/server"
 	"squadvoice/internal/share"
 	"squadvoice/internal/udpsock"
@@ -55,7 +55,8 @@ func (wasapiFactory) NewRender(f func([]float32), s func(audio.State)) audio.Ren
 
 // Options configure an Engine.
 type Options struct {
-	// DataDir holds identity.bin, members.json and rooms.json.
+	// DataDir holds identity.bin, rooms.json and the state of the hosted rooms
+	// (package hostroom).
 	DataDir string
 	// Config is the settings store (required).
 	Config *config.Store
@@ -147,14 +148,11 @@ type Engine struct {
 	mu       sync.Mutex
 	ident    *identity.Device
 	identErr error
-	rstate   *roomstate.State
-	docs     atomic.Pointer[hostdocs.Docs] // the signed registry and rules of the room being hosted
-	dw       atomic.Pointer[docsWorker]    // keeps docs current while hosting
-	rhw      atomic.Pointer[relayHost]     // the same for a room on a relay
-	pinMu    sync.Mutex
-	pins     map[[32]byte][]byte // signing keys of the people allowed once, by device key
+	dw       atomic.Pointer[docsWorker] // keeps the documents current while hosting
+	rhw      atomic.Pointer[relayHost]  // the same for a room on a relay
 	rooms    *client.RoomStore
-	mem      *members.Store
+	homes    *hostroom.Rooms // the state of the rooms this user hosts
+	lh       *localHost      // the room hosted on this PC (with srv)
 	srv      *server.Server
 	rh       *relayHost // the relay the room is hosted on (instead of srv)
 	relays   *relaystore.Store
@@ -242,6 +240,10 @@ func New(opt Options) (*Engine, error) {
 	e := &Engine{opt: opt, cfg: opt.Config, log: opt.Logger, fac: opt.Audio,
 		changed: make(chan struct{}, 1), opMu: newOpLock()}
 	e.sh.op, e.mus.op = newOpLock(), newOpLock()
+	e.homes = hostroom.New(opt.DataDir, opt.Config)
+	if err := e.homes.Recover(); err != nil {
+		e.log.Warn("removing what was left of a room failed", "err", err)
+	}
 	if opt.DataDir != "" {
 		e.stamper = proto.NewStamper(proto.FileStamps{Path: filepath.Join(opt.DataDir, "init-stamp")}, nil)
 	}
@@ -475,46 +477,30 @@ func (e *Engine) host(resume *server.ResumeState, carry *hostCarry) error {
 	if err != nil {
 		return err
 	}
-	if e.mem == nil {
-		path := ""
-		if e.opt.DataDir != "" {
-			path = filepath.Join(e.opt.DataDir, "members.json")
-		}
-		m, err := members.Open(path)
-		if err != nil {
-			return errors.New("The remembered-members file is damaged. Move members.json away and try again.")
-		}
-		e.mem = m
-	}
-	if e.rstate == nil {
-		rs, err := roomstate.Open(e.opt.DataDir)
-		if err != nil {
-			return errors.New("The room file (room.json) is damaged. Move it away and try again.")
-		}
-		e.rstate = rs
+	// This PC hosts the first room only (docs/14, 14.1).
+	room, err := e.homes.First()
+	if err != nil {
+		return err
 	}
 	// A resumed room keeps its ID and goes on above the epochs it had used.
 	if carry != nil {
-		if err := e.rstate.Adopt(carry.Room, carry.Epoch); err != nil {
+		if err := room.State().Adopt(carry.Room, carry.Epoch); err != nil {
 			return err
 		}
 	}
-	docs, err := hostdocs.Open(e.opt.DataDir, e.rstate.Room(), e2e.PublicIdentity{X25519: ident.X25519.Public, Ed25519: ident.SignPublic()}, ident.Sign, e.rstate)
+	docs, err := room.OpenDocs(e2e.PublicIdentity{X25519: ident.X25519.Public, Ed25519: ident.SignPublic()}, ident.Sign)
 	if err != nil {
 		return err
 	}
 	if carry != nil {
 		_ = docs.Adopt(carry.Registry, carry.Rules)
 	}
-	e.docs.Store(docs)
-	e.pinMu.Lock()
-	e.pins = map[[32]byte][]byte{}
+	lh := &localHost{room: room, docs: docs, pins: map[[32]byte][]byte{}}
 	if carry != nil && resume != nil {
 		for _, p := range carry.Pins {
-			e.pins[p.X25519] = p.Ed25519
+			lh.pins[p.X25519] = p.Ed25519
 		}
 	}
-	e.pinMu.Unlock()
 	// The hosting user's member client has a fresh transport key for its session
 	// with its own server; its end-to-end identity is the device's.
 	hostKey, err := proto.GenerateKeypair()
@@ -522,15 +508,15 @@ func (e *Engine) host(resume *server.ResumeState, carry *hostCarry) error {
 		return err
 	}
 	m := new(udpsock.Meter)
-	st := e.cfg.Get()
+	st, pol := e.cfg.Get(), room.Policies()
 	sc := server.Config{
-		Identity: ident.X25519, HostSign: ident.SignPublic(), HostDevice: ident.X25519.Public, Room: e.rstate.Room(),
-		HostClientKey: hostKey.Public, Members: e.mem,
+		Identity: ident.X25519, HostSign: ident.SignPublic(), HostDevice: ident.X25519.Public, Room: room.ID(),
+		HostClientKey: hostKey.Public, Members: room.Members(),
 		Listen4:  fmt.Sprintf("0.0.0.0:%d", st.Port),
 		NAT:      server.NATConfig{ManualAddr: st.PublicAddr, PortMapping: permOf(st.PortMapping), Map: e.mapConfig()},
 		OnChange: e.onServerChange, Logger: e.log, Meter: m,
-		SharePolicy: policyOf(st.SharePolicy), ShareUploadLimitKbps: st.ShareUploadLimitKbps,
-		MusicPolicy: policyOf(st.MusicPolicy),
+		SharePolicy: policyOf(pol.Share), ShareUploadLimitKbps: pol.VideoLimitKbps,
+		MusicPolicy: policyOf(pol.Music),
 		Resume:      resume,
 	}
 	if e.opt.ServerHook != nil {
@@ -545,14 +531,14 @@ func (e *Engine) host(resume *server.ResumeState, carry *hostCarry) error {
 	if err != nil {
 		return fmt.Errorf("Could not start hosting on UDP port %d. Is another program using it? (%w)", st.Port, err)
 	}
-	mem, rs := e.mem, e.rstate
 	hostCfg := &client.HostConfig{
-		Room: rs.Room(), Epochs: rs, KeyOf: srv.UserKey,
-		Vet: func(id e2e.PublicIdentity, name string) bool { return e.vet(srv, mem, id) },
+		Room: room.ID(), Epochs: room.State(), KeyOf: srv.UserKey,
+		Vet: func(id e2e.PublicIdentity, name string) bool { return e.vet(srv, lh, id) },
 	}
 	hostCfg.RelayMove = e.currentMove
 	sess := e.newSession(hostKey, ident, nil, m, hostCfg, nil)
-	e.startDocs(docs, srv, mem)
+	e.startDocs(lh, srv)
+	e.lh = lh
 	addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), srv.Addr().Port())
 	e.beginLocked(sess, srv, ident.X25519.Public, m)
 	if err := sess.ConnectDirect(ident.X25519.Public, addr); err != nil {
@@ -707,7 +693,7 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 		return
 	}
 	sess, srv, rh := e.sess, e.srv, e.rh
-	e.sess, e.srv, e.rh = nil, nil, nil
+	e.sess, e.srv, e.lh, e.rh = nil, nil, nil, nil
 	e.resuming = ""
 	e.meter.Store(nil)
 	e.peerLoss.Store(0)
@@ -1322,8 +1308,8 @@ func (e *Engine) pendingViews(sess *client.Session, srv *server.Server) []server
 	return out
 }
 
-// Allow admits a waiting client. With remember it is also saved in members.json,
-// with the name it asked for and its signing key; otherwise it is admitted until
+// Allow admits a waiting client. With remember it is also saved in the room's
+// members, with the name it asked for and its signing key; otherwise it is admitted until
 // it leaves (or is gone longer than the reconnect window).
 func (e *Engine) Allow(id uint32, remember bool) error {
 	if rh, err := e.relayHostOf(); err == nil {
@@ -1331,7 +1317,7 @@ func (e *Engine) Allow(id uint32, remember bool) error {
 		return rh.allow(id, remember)
 	}
 	e.mu.Lock()
-	sess, srv, mem := e.sess, e.srv, e.mem
+	sess, srv, lh := e.sess, e.srv, e.lh
 	e.mu.Unlock()
 	if srv == nil || sess == nil {
 		return ErrNotHosting
@@ -1354,6 +1340,7 @@ func (e *Engine) Allow(id uint32, remember bool) error {
 				sign = j.Identity.Ed25519
 			}
 		}
+		mem := lh.room.Members()
 		was := mem.Has(pi.Key)
 		if err := mem.AddIdentity(pi.Key, pi.Name, sign, time.Now()); err != nil {
 			return err
@@ -1475,7 +1462,8 @@ func vetMember(mem *members.Store, id e2e.PublicIdentity) bool {
 // (a v1 member's key is learned now); a person allowed once is pinned to the
 // first signing key it showed, for as long as it stays admitted, also across an
 // update restart.
-func (e *Engine) vet(srv *server.Server, mem *members.Store, id e2e.PublicIdentity) bool {
+func (e *Engine) vet(srv *server.Server, lh *localHost, id e2e.PublicIdentity) bool {
+	mem := lh.room.Members()
 	m, had := mem.Get(id.X25519)
 	if !vetMember(mem, id) {
 		return false
@@ -1486,22 +1474,39 @@ func (e *Engine) vet(srv *server.Server, mem *members.Store, id e2e.PublicIdenti
 		}
 		return true
 	}
-	e.pinMu.Lock()
-	defer e.pinMu.Unlock()
-	if e.pins == nil {
-		e.pins = map[[32]byte][]byte{}
-	}
+	lh.pinMu.Lock()
+	defer lh.pinMu.Unlock()
 	if !srv.IsAdmittedOnce(id.X25519) {
-		delete(e.pins, id.X25519) // it left: the next approval starts afresh
+		delete(lh.pins, id.X25519) // it left: the next approval starts afresh
 		return true
 	}
-	if pin, ok := e.pins[id.X25519]; ok {
+	if pin, ok := lh.pins[id.X25519]; ok {
 		return bytes.Equal(pin, id.Ed25519)
 	}
-	if len(e.pins) < 4096 {
-		e.pins[id.X25519] = bytes.Clone(id.Ed25519)
+	if len(lh.pins) < 4096 {
+		lh.pins[id.X25519] = bytes.Clone(id.Ed25519)
 	}
 	return true
+}
+
+// localHost is the hosting side of the room on this PC.
+type localHost struct {
+	room *hostroom.Room
+	docs *hostdocs.Docs // the signed registry and rules
+
+	pinMu sync.Mutex
+	pins  map[[32]byte][]byte // signing keys of the people allowed once, by device key
+}
+
+// hostedRoomLocked is the room being hosted (nil: none). e.mu must be held.
+func (e *Engine) hostedRoomLocked() *hostroom.Room {
+	switch {
+	case e.lh != nil:
+		return e.lh.room
+	case e.rh != nil:
+		return e.rh.room
+	}
+	return nil
 }
 
 // docsWorker keeps the signed registry and rules current while a room is
@@ -1512,7 +1517,8 @@ type docsWorker struct {
 	kick, stop, done chan struct{}
 }
 
-func (e *Engine) startDocs(d *hostdocs.Docs, srv *server.Server, mem *members.Store) {
+func (e *Engine) startDocs(lh *localHost, srv *server.Server) {
+	d, mem := lh.docs, lh.room.Members()
 	w := &docsWorker{kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 	e.dw.Store(w)
 	go func() {
@@ -1581,24 +1587,16 @@ type hostPin struct {
 
 // exportCarry captures hostCarry for a resume file. admitted are the device
 // keys the forwarder holds admitted (the same list as in its resume state).
-func (e *Engine) exportCarry(admitted [][32]byte) *hostCarry {
-	e.mu.Lock()
-	rs := e.rstate
-	e.mu.Unlock()
-	if rs == nil {
-		return nil
-	}
-	c := &hostCarry{Room: rs.Room(), Epoch: rs.Last()}
-	if d := e.docs.Load(); d != nil {
-		c.Registry, _ = d.Registry()
-		c.Rules, _ = d.Rules()
-	}
-	e.pinMu.Lock()
+func exportCarry(lh *localHost, admitted [][32]byte) *hostCarry {
+	c := &hostCarry{Room: lh.room.ID(), Epoch: lh.room.State().Last()}
+	c.Registry, _ = lh.docs.Registry()
+	c.Rules, _ = lh.docs.Rules()
+	lh.pinMu.Lock()
+	defer lh.pinMu.Unlock()
 	for _, k := range admitted {
-		if ed, ok := e.pins[k]; ok {
+		if ed, ok := lh.pins[k]; ok {
 			c.Pins = append(c.Pins, hostPin{X25519: k, Ed25519: bytes.Clone(ed)})
 		}
 	}
-	e.pinMu.Unlock()
 	return c
 }

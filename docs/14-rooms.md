@@ -1,6 +1,6 @@
 # 14. Several rooms on one relay (design)
 
-Status: the relay side and the manage session (phases 2 and 3 of 14.8) are implemented; the app does not use them, so no user can create a room yet. Target: 2.2.0. A released relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9.
+Status: the relay side, the manage session and the app's per-room state (phases 2 to 4 of 14.8) are implemented; the app has no screen for further rooms, so no user can create a room yet. Target: 2.2.0. A released relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9 to 14.11.
 
 ## 14.1 Requirements
 
@@ -158,3 +158,25 @@ The formats are in 2.13.5.
 | The timestamps of manage Inits are a table of their own, kept in memory like the other | One device dials ordinary and manage sessions; neither may look like a replay of the other |
 
 As with every Init, after a restart of the relay someone who recorded one of the owner's manage Inits can send it again and be sent a Response, which they cannot read or use (the timestamps are not saved).
+
+## 14.11 The app's room state (phase 4)
+
+`internal/hostroom` holds one `Room` object per hosted room: its members, room ID and counters, signed documents, guest passes and policies, bound to one directory. The engine takes all of them from the room it hosts. The lock stays where it was: in the room's signed rules and in the running host or relay session.
+
+| Storage | Contents |
+|---|---|
+| Data directory and settings | The first room, in the files and settings of 2.1.3. No migration |
+| `rooms/<room ID in hex>/` | A further room: `members.json`, `room.json`, `policies.json`, and once hosted `registry.sig`, `rules.sig`, `guestpasses.json` |
+| `relays.json` | Per relay, the list `rooms`: room ID, public key and name of each further room |
+
+| Difference or decision | Reason |
+|---|---|
+| A further room's directory is named by its room ID, not at random | The app finds it from the relay's list, and checks that `room.json` holds that ID |
+| In a further room a damaged, foreign or unreadable file is an error of that room, the signed documents included. A missing signed document or pass list is not (a room that was never hosted has none) | A further room never starts over empty. The first room keeps the behaviour of 2.1.3, where an unusable signed document is replaced |
+| The owner's volume and mute settings of a further room are kept under that room's key. The first room and the room on this PC share those kept under the device key, as before | Muting a person in one room must not mute them in another |
+| With nothing hosted, the members and policies shown and changed are the first room's | As before. Further rooms get their own screens in phase 6 |
+| Forgetting a relay deletes the local directories of its further rooms. The first room's files stay | The room keys go with the entry, and claiming the relay again needs `reset-owner`, which removes the rooms on the relay |
+| A new claim of a saved relay keeps its list of further rooms | Nothing is deleted on a guess. After a `reset-owner` those rooms are dead; phase 5 compares the list with the relay's (ListRooms) |
+| After an update restart the app returns to the room the resume file names. A name that is neither the relay's first room nor one in its list restores nothing and changes no file | The resume file of 2.1.3 names the first room |
+
+**Going back to 2.1.3.** The first room works. 2.1.3 ignores `rooms/` and the `rooms` list in `relays.json`, but drops that list the next time it writes the file (claim, rename, forget or move of any relay). The directories and the rooms on the relay remain; the app loses the public keys and the names. The keys can be read from the relay again (ListRooms); the names cannot.

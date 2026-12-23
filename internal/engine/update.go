@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"squadvoice/internal/client"
+	"squadvoice/internal/e2e"
 	"squadvoice/internal/resume"
 	"squadvoice/internal/server"
 )
@@ -61,7 +62,7 @@ func (e *Engine) writeResume(token string) (RestartKind, error) {
 		return RestartNone, errors.New("engine: no data directory")
 	}
 	e.mu.Lock()
-	sess, srv, rh, hostKey := e.sess, e.srv, e.rh, e.hostKey
+	sess, srv, lh, rh, hostKey := e.sess, e.srv, e.lh, e.rh, e.hostKey
 	e.mu.Unlock()
 	if sess == nil {
 		return RestartNone, nil
@@ -77,7 +78,7 @@ func (e *Engine) writeResume(token string) (RestartKind, error) {
 		return RestartNone, err
 	}
 	if rh != nil {
-		p := hostPayload{Self: self, Carry: e.exportRelayCarry(rh), RelayID: rh.rel.ID()}
+		p := hostPayload{Self: self, Carry: exportRelayCarry(rh), RelayID: rh.rel.ID()}
 		if err := resume.Save(e.opt.DataDir, resume.KindHost, token, resume.HostTTL, p); err != nil {
 			return RestartNone, err
 		}
@@ -85,7 +86,7 @@ func (e *Engine) writeResume(token string) (RestartKind, error) {
 	}
 	if srv != nil {
 		rs := srv.ExportResume()
-		p := hostPayload{ResumeState: rs, Self: self, Carry: e.exportCarry(rs.Admitted)}
+		p := hostPayload{ResumeState: rs, Self: self, Carry: exportCarry(lh, rs.Admitted)}
 		if err := resume.Save(e.opt.DataDir, resume.KindHost, token, resume.HostTTL, p); err != nil {
 			return RestartNone, err
 		}
@@ -150,7 +151,12 @@ func (e *Engine) ResumeAfterUpdate(token string) (RestartKind, error) {
 		e.setResuming("Updating… restoring the room")
 		var herr error
 		if p.RelayID != "" {
-			herr = e.hostRelay(p.RelayID, p.Carry)
+			// The carry names the room that was hosted; hostRelay comes back into it.
+			var room e2e.RoomID
+			if p.Carry != nil {
+				room = p.Carry.Room
+			}
+			herr = e.hostRelay(p.RelayID, room, p.Carry)
 		} else {
 			herr = e.host(&p.ResumeState, p.Carry)
 		}

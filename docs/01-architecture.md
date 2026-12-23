@@ -27,6 +27,7 @@ Kick, server-mute, room lock, and member management are direct in-process method
 | `internal/e2e` | End-to-end crypto core: signed member list, registry and rules, pairwise Noise channels, sender and share keys, sealing, keyring, safety code |
 | `internal/roomstate` | The host's room ID and the counters of epochs and document versions (`room.json`) |
 | `internal/hostdocs` | The host's signed registry of remembered members and room rules |
+| `internal/hostroom` | The state of each hosted room, kept apart: members, room ID, documents and policies (14.6) |
 | `internal/members` | Remembered members (`members.json`) and approval state |
 | `internal/server` | Blind forwarder: waiting room, admission, limits, routing by clear headers, caches and repairs of sealed packets |
 | `internal/client` | Client session: connect, reconnect, ping, roster, status, rooms |
