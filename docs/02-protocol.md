@@ -786,6 +786,7 @@ The opaque part, in the client:
 - Between two members a Noise **KK** channel; the member with the lower X25519 key initiates. Both keys come from the signed list.
 - Suite `Noise_{IK,KK}_25519_AESGCM_SHA256`, prologue `squadvoice/2 pair` + room ID, empty handshake payloads. After the handshake the two transport keys seal each message with AES-256-GCM and an explicit 64-bit counter (replay window), so lost, duplicated and reordered datagrams are fine. Handshake message 1 is 96 bytes (IK) or 48 bytes (KK), message 2 is 48 bytes. The host answers at most 5 handshake starts per second (burst 8) from one peer, because each costs a public-key operation.
 - A restarted peer sends "hello" or a new handshake; the old channel is replaced once a message opens on the new one.
+- A host that gets a message over a channel it does not have answers with "hello" (rate limited), so that the member opens a new channel. This is how members open a new channel after the owner returned at once with the same user ID (see 14.13).
 
 ### 2.12.3 Pairwise messages
 

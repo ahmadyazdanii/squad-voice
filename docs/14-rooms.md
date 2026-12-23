@@ -1,6 +1,6 @@
 # 14. Several rooms on one relay (design)
 
-Status: the relay side, the manage session and the app's per-room state (phases 2 to 4 of 14.8) are implemented, and so are the relay, protocol and client library parts of approving from outside (phase 5), and the app's engine for owning several rooms; the app has no screen for further rooms yet and the engine's switches are off, so no user can create a room. Target: 2.2.0. A released relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9 to 14.13.
+Status: all six phases of 14.8 are implemented. The app has the screens for several rooms (14.15), and the app turns on the engine's switches (14.13), so an owner can create rooms. Target: 2.2.0, not released yet. No test on a real relay and no security audit is recorded in this chapter. A relay released before 2.2 holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9 to 14.15. The user's description is in [05-user-guide.md](05-user-guide.md#515-several-rooms-on-one-relay).
 
 ## 14.1 Requirements
 
@@ -200,9 +200,9 @@ The formats and rules are in 2.13.5. The client library is `relayctl.Approver`; 
 
 ## 14.13 The engine (phase 5)
 
-The engine has no screens. It offers: `RelayRooms`, `Requests`, `Approve`, `DenyRequest`, `CreateRoom`, `DeleteRoom`, `RenameRoom`, `RefreshRooms`, `CreateInviteFor`, `RevokeInviteFor`, `HostRoomOnRelay` and `RelaysDamaged`. Changes are told the same way as other engine changes.
+The engine itself has no screens; the screens use it (14.15). The app turns the switches on: `cmd/squadvoice/main.go` sets `RoomCreation`, which also watches the rooms the owner is not in. It offers: `RelayRooms`, `Requests`, `Approve`, `DenyRequest`, `CreateRoom`, `DeleteRoom`, `RenameRoom`, `RefreshRooms`, `CreateInviteFor`, `RevokeInviteFor`, `HostRoomOnRelay` and `RelaysDamaged`. Changes are told the same way as other engine changes.
 
-- **Switches, both off by default.** `OutsideApproval` watches the rooms the owner is not in. `RoomCreation` allows new rooms and implies the first. Without the screens a watched room would let guests wait for an owner who cannot see them, so the screens must turn it on.
+- **Switches, both off by default in the engine.** `OutsideApproval` watches the rooms the owner is not in. `RoomCreation` allows new rooms and implies the first. Without the screens a watched room would let guests wait for an owner who cannot see them, so the screens turn it on (the app sets `RoomCreation`, see above).
 - While on, every room of every saved relay has an Approver, except the one hosted on this PC. Entering a room stops its Approver without a word, so that who waits stays. Leaving a room with people waiting starts the Approver before the owner's session ends.
 - A room that does not answer is tried again after 1, 2, 4 seconds and so on, at last once a minute.
 - `Requests` includes the room the owner is in (`Here`), so that there is one list (14.6). Deciding about such a request goes the old way.
@@ -255,3 +255,14 @@ Limits:
 - An approval from outside does not hand over the name: the person still waits when the documents go to them, and afterwards the manage session cannot reach them. They learn it from another member, or from the owner in the room.
 - A person who was removed keeps the names they were given. As with keys, a member that has not yet seen the newer registry may still send them a newer one while the owner is away.
 - If the owner's saved relays are lost, the name is too. Members keep showing the last one until the owner names the room again.
+
+## 14.15 The screens (phase 6)
+
+The screens are in `internal/ui` (`rooms.go`, `relayui.go`, `requests.go`, `host.go`, `hostpanel.go`, `settings_pages.go`). The user's description is in [05-user-guide.md](05-user-guide.md#515-several-rooms-on-one-relay). They follow 14.6, with these differences:
+
+| Difference | Reason |
+|---|---|
+| Members and rules are managed by entering the room. The page of a room has no member list and no rules; the host panel and **Settings → Hosting** show them for the room the owner is in | Each room has its own state (14.6), and the room the owner is in is the one that can change its members |
+| Invites made outside a room can be listed and revoked only inside that room. The page of a room makes invites for that room | An invite is listed by the room that made it, and only while the owner is in it |
+| A card takes no click for the first 0.7 s after it appears (`cardGuard` in `requests.go`) | The second click of a double click, or a click meant for a button the card pushed away, must not admit somebody |
+| A request is announced from the tray also while the window is minimized, not only when it is closed | A minimized window shows no card, so the balloon is the only sign |

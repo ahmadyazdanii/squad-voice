@@ -310,3 +310,14 @@ What stays accepted (the known limits, with their sections):
 - **Flooding a link** is not prevented (7.6).
 - **Metadata** is visible to the forwarder and to a relay operator (7.6, 11.3).
 - **A member cut off from the owner** can stay on an old list (2.15.7, 7.6).
+
+## 7.14 Several rooms on one relay (design in 14)
+
+A relay can hold several rooms (14, phase 6). Each room has its own key, members, invites and rules, and the rules that keep them apart are I1 to I7 in [14-rooms.md](14-rooms.md#143-what-rooms-share-and-how-it-is-kept-from-leaking). In short: a message for one room gets no answer from another room, an invite or approval of one room is refused in another, and a flood or a full bandwidth in one room does not disconnect people in another. The rooms share the socket, the server and the bandwidth, and 14.3 says how each of them is kept from leaking. The limits (14.3, "What isolation cannot hide"):
+
+- All rooms of a relay have the same IP address and port.
+- The owner's identity key is the same in all rooms, so a person invited to two rooms can see that one owner runs both.
+- Someone who is in two rooms can be recognised by others who are in both.
+- The relay's operator sees all rooms, as pseudonymous keys.
+
+Someone who has a room's key but is not a member of that room may still get a cookie reply or an "update required" answer, because the room's key is still served (14.9). This section describes the design. The review in 7.13 covers phases 1 to 5 only.

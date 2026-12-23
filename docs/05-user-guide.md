@@ -441,3 +441,85 @@ What happens to your call:
 The update is checked against a signature that is built into the app before it is installed, and the new program is tested before it replaces the old one. If anything goes wrong, nothing is changed and the app says why. The previous program stays next to the new one as `SquadVoice.exe.old` for a minute, then it is deleted. If the new version does not start at all, rename `SquadVoice.exe.old` back to `SquadVoice.exe`.
 
 If SquadVoice lives in a folder you cannot write to (for example Program Files), it cannot replace itself. It then shows **Open page**, which opens the release page so you can download the new version yourself.
+
+## 5.15 Several rooms on one relay
+
+A relay can hold several rooms, for example one for your family and one for your team. Each room has its own members, invites, remembered devices and rules. The rooms are fully separate: a person who was not invited to a room cannot see that it exists, cannot enter it, and gets nothing from it. Being a member of one room gives nothing in another. The design is in [14-rooms.md](14-rooms.md).
+
+What you need:
+
+- The relay and your app must both be version 2.2 (this feature is not released yet).
+- Guests can use version 2.1.x. They can join any room with an ordinary invite, but they do not see room names. A guest on 2.1.x who is waiting while you enter that room again may not be listed there until they join again.
+
+### Make a room
+
+1. Click **Host a room** and choose your relay. On a relay with one room, its row has **Host here** and **Room options**. **Room options** opens that room's page.
+2. Click **New room**, type a name in **Name of the new room**, and click **Create**. The people in the room see this name. The relay never sees it. **Cancel** closes the field.
+3. Once a relay has more than one room, its row shows **Relay** and its name, and each room has its own row with **Enter** (or **Finish** or **Delete**). The arrow at the right of a row opens that room's page.
+
+The first room of a relay is the room that was there when you claimed it. It cannot be deleted (see **Delete** below).
+
+### Enter and switch
+
+- **Enter** starts the room. You can be in one room at a time. To go to another room, leave the room you are in first (**Leave**), then enter the other one.
+- The room you enter is remembered. **Host a room** starts it at once. On the home screen, the line under the button names it: **On the relay <relay name>**, or **<room name> on the relay <relay name>** when the relay has several rooms. **Change** opens the choice again.
+
+### Invite to a room
+
+On a room's page, click **Create invite** under **Invite friends**. The dialog is titled **Invite to <room name>**, so you can see which room the invite is for. The invite is copied to the clipboard and never shown, because it contains the relay's address. Send it privately. Each person still needs your approval. While the relay is not connected, the button is off and the page says **You can invite when the relay is connected.**
+
+The invites in the host panel belong to the room you are in. Invites made for a room you are not in can be listed and revoked only when you enter that room.
+
+### Answering requests from any room
+
+Requests from all your rooms, including rooms you are not in, appear in one list at the top of the room list. Each card names the room it is for: **<name> wants to join <room name>**. Check the safety code with the person as usual, then choose:
+
+- **Allow**: the device is remembered in that room (see 5.2, step 5).
+- **Allow once**: the person can join until they leave, as in 5.2.
+- **Deny**: the person is refused.
+
+Only the first card has buttons, and the others wait behind it (**+N more waiting**). For the first 0.7 seconds after a card appears, its buttons take no click, so a double click cannot answer it by accident. After you choose **Allow** or **Allow once**, the card says **Letting them in. This can take up to 45 seconds.** After **Deny**, it says **Refusing…**.
+
+A request is also announced in a tray balloon, **<name> wants to join <room name>**, when the SquadVoice window is minimized or closed. Requests are only announced while SquadVoice is running.
+
+### Rename a room
+
+On the room's page, under **Name**, click **Rename**, type the new name, and click **Save**. **Cancel** keeps the old one. Two rooms on one relay cannot have the same name. The app then says: **You already have a room with that name on this relay. Choose another name.** The members see the new name at once if you are in the room. If you rename a room you are not in, the members see the new name the next time you are in that room.
+
+### Delete a room
+
+On the room's page, under **Delete**, click **Delete room**. SquadVoice asks **Delete <room name>?** and says how many people lose access. The people who were let in once lose access too. **Delete** removes the room, and **Keep it** cancels. This cannot be undone. A room that the relay no longer has is removed from this PC with the same button.
+
+The first room of a relay cannot be deleted. Lock it, or remove members inside it.
+
+### Members and rules
+
+Members, invites and rules of a room are managed inside that room. Enter the room, then use the host panel (**Remembered devices**, the lock) and **Settings → Hosting** for the room rules. When you are not in any room and have several rooms, **Settings → Hosting** says: **Each room has its own rules. Enter a room to change them here.**
+
+### What the room states say
+
+Each room row and the room's page show one sentence about the room:
+
+| Sentence | What it means | What to do |
+| --- | --- | --- |
+| The relay has this room, but this PC does not. You can only delete it. | This PC does not have the room saved. | Delete it. |
+| The relay no longer has this room. Delete it to remove it from this PC. | The relay does not know the room. | Delete it. |
+| This room is not finished. Press Finish. | Making the room stopped before it was done. | Press **Finish**. |
+| The room's files on this PC cannot be used. Enter it to see which file. | The files of the first room are damaged. | Enter it to see which file is wrong. |
+| The room's files on this PC cannot be used. Delete it and make a new room. | The files of another room are damaged. | Delete it and make a new room. |
+| The relay needs an update to manage rooms, or it no longer knows this PC as its owner. Update the relay. | The relay is too old for rooms, or this PC is no longer its owner. | Update the relay (see 12.10). |
+| The relay does not answer. Check your connection and the server. | The relay cannot be reached now. | Check your connection and the relay. |
+| A failed approval is not undone on the relay yet. Stay online and it is retried. | An approval that failed is still being taken back on the relay. | Stay online. SquadVoice retries. |
+| Connecting… | The app is connecting to the room. | Wait. |
+| You are in it | This is the room you are in. | Nothing. |
+| *n* waiting to join | People are waiting in this room. | Answer their cards at the top of the room list. |
+| Ready | Nothing needs doing. | Enter the room. |
+
+On a relay with one room, its row says **Saved** or **Hosting now**. On a relay with several rooms, the room you entered last says **Last used.** before its sentence.
+
+### Limits and what cannot be hidden
+
+- A relay holds up to 8 rooms by default, the first room included. Its operator can set a number from 1 to 32 (see 12.6). Each room holds up to 16 people.
+- All rooms of a relay have the same server address and port. Someone invited to two of your rooms can tell that both are on the same server.
+- Someone invited to two of your rooms can also tell that one owner runs both, because the owner's key is the same in all rooms.
+- Whoever runs the relay sees all of its rooms, as keys, but not what is said in them. See [14-rooms.md](14-rooms.md#what-isolation-cannot-hide).
