@@ -1,6 +1,6 @@
 # 14. Several rooms on one relay (design)
 
-Status: all six phases of 14.8 are implemented. The app has the screens for several rooms (14.15), and the app turns on the engine's switches (14.13), so an owner can create rooms. Target: 2.2.0, not released yet. No test on a real relay and no security audit is recorded in this chapter. A relay released before 2.2 holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9 to 14.15. The user's description is in [05-user-guide.md](05-user-guide.md#515-several-rooms-on-one-relay).
+Status: all six phases of 14.8 are implemented. The app has the screens for several rooms (14.15), and the app turns on the engine's switches (14.13), so an owner can create rooms. Released in 2.2.0. The app's engine was run against the relay's container image, updated from 2.1.3 on the same data; there was no independent security audit. A relay released before 2.2 holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9 to 14.15. The user's description is in [05-user-guide.md](05-user-guide.md#515-several-rooms-on-one-relay).
 
 ## 14.1 Requirements
 

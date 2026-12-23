@@ -97,7 +97,7 @@ A secondary feature. Share one window or monitor with the room.
 - The room stays open for remembered friends while you are away.
 - Your home IP address stays private: guests see only the relay.
 - Install it with one command; see [Run your own relay](#run-your-own-relay).
-- Several rooms on one relay (planned for 2.2.0, not released yet). Each room has its own members, invites and rules, and people invited to one room cannot see or enter another. See [docs/05-user-guide.md](docs/05-user-guide.md#515-several-rooms-on-one-relay).
+- Several rooms on one relay (2.2). Each room has its own members, invites and rules, and people invited to one room cannot see or enter another. See [docs/05-user-guide.md](docs/05-user-guide.md#515-several-rooms-on-one-relay).
 
 ### 🛡️ Host controls
 
