@@ -214,6 +214,14 @@ func (s *Server) RelayApplyReset(claim *ClaimRecord) error {
 // reads the directory again. Nothing on disk is changed: what is there is
 // exactly what the operator has to look at.
 func (s *Server) RelayFailClosed() {
+	if s.relayForgetOwner(nil, false) == nil {
+		s.log.Warn("the room is closed until the relay is restarted")
+	}
+}
+
+// RelayClose sends everyone in a room away and leaves it unable to let anyone in
+// again, for a room that is being deleted. Nothing on disk is changed.
+func (s *Server) RelayClose() {
 	_ = s.relayForgetOwner(nil, false)
 }
 
@@ -269,8 +277,6 @@ func (s *Server) relayForgetOwner(claim *ClaimRecord, clearStore bool) error {
 	s.dropAll(all, proto.ByeHostClosed)
 	if clearStore {
 		s.log.Info("owner forgotten: waiting for a new claim")
-	} else {
-		s.log.Warn("the room is closed until the relay is restarted")
 	}
 	s.notify()
 	return nil

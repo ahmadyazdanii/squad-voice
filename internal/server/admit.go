@@ -133,6 +133,7 @@ func (s *Server) removeLocked(sc *sess) {
 		return
 	}
 	delete(s.sessions, sc.id)
+	s.releaseSessionID(sc.id)
 	delete(s.byInit, sc.init)
 	if s.byKey[sc.key] == sc {
 		delete(s.byKey, sc.key)

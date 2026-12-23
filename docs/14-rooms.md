@@ -1,6 +1,6 @@
 # 14. Several rooms on one relay (design)
 
-Status: design, not implemented. Target: 2.2.0. Today a relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules.
+Status: the relay side (phase 2 of 14.8) is implemented; no user can create a room yet. Target: 2.2.0. A released relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9.
 
 ## 14.1 Requirements
 
@@ -127,3 +127,19 @@ Each is its own pull request with tests and a security review.
 6. Screens, user guide, a test build, then release 2.2.0 on the owner's approval.
 
 No phase before 6 lets a user create a second room, so a partly built version never offers rooms that are not isolated.
+
+## 14.9 Where the relay differs from this design (phase 2)
+
+**A limit of I1.** I1 holds for everyone who does not have room B's public key: the relay sends them nothing. Someone who has B's key and is not a member of B (a person removed from B, or one whose invite ran out) gets no answer to an Init either, with two exceptions that a relay with one room already has: a busy room answers with a cookie reply, and an Init of another protocol version gets "update required". Both are sent before the sender's identity can be read, so membership cannot be checked first. They tell such a person that B's key is still served, not who is in it. Removing this needs a new key for the room, which means new invites for everyone.
+
+| Difference | Reason |
+|---|---|
+| Each room has its own receive queue (1024 datagrams per socket); the mux never calls into a room | A room that waits for its lock or disk would otherwise hold the socket for all rooms |
+| The relay-wide handshake bound is twice one room's limits, and each room keeps a small reserve of its own (20 proven and 2 unproven Inits per second) | With a shared bucket alone, floods on several rooms could leave nothing for the others |
+| `room.json` holds a hash of the owner's keys | A 2.1.x `reset-owner` and claim on the same directory knows nothing of `rooms/`; the new owner must not inherit the rooms. The relay refuses to start until they are removed (`reset-owner`) |
+| `retired.json` in the data directory lists deleted room IDs (at most 10000; after that no room can be created). `reset-owner` keeps it | I6: an ID is never reused, also after a restart |
+| A saved room whose ID is in `retired.json` is erased at start and never runs | Its deletion was interrupted after the ID was retired |
+| A deleted room's files, key included, are removed, not overwritten | Overwriting a file does not reliably erase it on the storage under a server |
+| `--max-rooms` is 1 to 32 and counts the first room. Lowering it removes no room. `--max-members` caps every room | |
+| `status.json` has a room count only when there is more than one room. Log lines do not say which room they are about | I7 |
+| A datagram that no room takes is dropped by the mux and counted by no room | It belongs to none |

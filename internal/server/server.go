@@ -153,7 +153,7 @@ type Server struct {
 	hostKeyP atomic.Pointer[[32]byte] // the hosting user's key (relay mode: the owner's), see hostKeyV
 	maxUsers int
 	rel      *relayState // non-nil in relay mode
-	egress   *egressCap  // optional total bandwidth cap (relay mode)
+	egress   *egressRoom // optional total bandwidth cap (relay mode)
 
 	conns   []udpsock.PacketConn
 	addr4   netip.AddrPort
@@ -295,6 +295,13 @@ func Start(cfg Config) (*Server, error) {
 			return nil, err
 		}
 		s.rel = rel
+		// Joined only now that nothing can fail the room's start: a room that
+		// never ran must not stay in the list of those that share the cap.
+		if shared := cfg.Relay.Egress; shared != nil {
+			s.egress = shared.c.join()
+		} else if cfg.Relay.EgressBps > 0 {
+			s.egress = newEgressCap(cfg.Relay.EgressBps).join()
+		}
 	}
 	s.vp.limitBps.Store(int64(s.sh.limit) * 125)
 	empty := []*sess{}
@@ -422,6 +429,7 @@ func (s *Server) shutdownWith(bye bool, restartSeconds uint16) {
 			c.Close()
 		}
 		s.wg.Wait()
+		s.egress.leave()
 		if s.rel != nil {
 			s.rel.lockWrites()
 			s.relayFlush()

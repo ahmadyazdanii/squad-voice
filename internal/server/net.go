@@ -80,10 +80,10 @@ func (r *reader) init(d []byte, from netip.AddrPort) {
 	// it sends from is what mac2 shows. Everything below costs a few hashes at
 	// most, no curve work, and keeps no state per source address.
 	if s.cookies.CheckInitMAC2(from, d, now) {
-		if !s.lim.allow(from.Addr(), now) {
+		if !s.lim.allow(from.Addr(), now) || !s.workAllowed(true, now) {
 			return
 		}
-	} else if !s.lim.unprovenAllow(now) {
+	} else if !s.lim.unprovenAllow(now) || !s.workAllowed(false, now) {
 		// Too many Inits from senders that did not prove their address: say so
 		// with one small datagram (it carries the cookie to answer with), unless
 		// the host has sent enough of these already.
@@ -103,6 +103,12 @@ func (r *reader) init(d []byte, from netip.AddrPort) {
 	case s.hsQ <- job:
 	default: // queue full: shed load rather than delay voice
 	}
+}
+
+// workAllowed charges an Init to the bound on the handshake work of all rooms of
+// a relay, if there is one.
+func (s *Server) workAllowed(proven bool, now time.Time) bool {
+	return s.rel == nil || s.rel.cfg.Work == nil || s.rel.cfg.Work(proven, now)
 }
 
 func (r *reader) data(d []byte, from netip.AddrPort) {

@@ -17,7 +17,7 @@ const usage = `squadvoice-relay: a private relay for SquadVoice rooms
 
 Usage:
   squadvoice-relay init --public HOST[:PORT][,HOST...] [--port 7788] [--data DIR]
-  squadvoice-relay run [--data DIR] [--listen :7788] [--max-members 16] [--max-mbps N] [--log-ips]
+  squadvoice-relay run [--data DIR] [--listen :7788] [--max-members 16] [--max-mbps N] [--max-rooms 8] [--log-ips]
   squadvoice-relay address [--data DIR]
   squadvoice-relay reset-owner [--data DIR]
   squadvoice-relay status [--data DIR]
@@ -69,12 +69,13 @@ func Main(ctx context.Context, args []string, stdout, stderr io.Writer, version 
 		listen := fs.String("listen", "", "listen address (default :PORT saved by init)")
 		maxMembers := fs.Int("max-members", 0, "most members in the room (default and highest 16)")
 		maxMbps := fs.Float64("max-mbps", 0, "cap on the total send bandwidth in Mbit/s (default: none)")
+		maxRooms := fs.Int("max-rooms", DefaultMaxRooms, "most rooms the owner can have, the first included (1 to 32)")
 		logIPs := fs.Bool("log-ips", false, "put client addresses in the log")
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
 		log := slog.New(slog.NewTextHandler(stderr, nil))
-		err := Run(ctx, RunOptions{Dir: *dir, Listen: *listen, MaxMembers: *maxMembers, MaxMbps: *maxMbps, LogIPs: *logIPs,
+		err := Run(ctx, RunOptions{Dir: *dir, Listen: *listen, MaxMembers: *maxMembers, MaxMbps: *maxMbps, MaxRooms: *maxRooms, LogIPs: *logIPs,
 			Version: version, Logger: log})
 		if err != nil {
 			return fail(err)
@@ -187,8 +188,15 @@ func printStatus(w io.Writer, dir, version string) int {
 			fmt.Fprintln(w, "rules: none")
 		}
 	}
-	fmt.Fprintf(w, "invites: %d active\n", len(state.Invites))
-	fmt.Fprintf(w, "guest passes: %d active, %d ended\n", len(state.Passes.Active), len(state.Passes.Ended))
+	invites, active, ended := len(state.Invites), len(state.Passes.Active), len(state.Passes.Ended)
+	if n := len(state.Rooms); n > 0 {
+		fmt.Fprintf(w, "rooms: %d (the registry and rules above are the first room's)\n", n+1)
+		for _, r := range state.Rooms {
+			invites, active, ended = invites+len(r.Invites), active+len(r.Passes.Active), ended+len(r.Passes.Ended)
+		}
+	}
+	fmt.Fprintf(w, "invites: %d active\n", invites)
+	fmt.Fprintf(w, "guest passes: %d active, %d ended\n", active, ended)
 	if rs, ok := st.readStatus(now); ok {
 		fmt.Fprintf(w, "running: yes (pid %d, up %s, version %s)\n", rs.PID, now.Sub(time.Unix(rs.Started, 0)).Round(time.Second), rs.RelayVersion)
 		fmt.Fprintf(w, "room: %d members, %d waiting, owner connected: %v\n", rs.Members, rs.Waiting, rs.OwnerHere)

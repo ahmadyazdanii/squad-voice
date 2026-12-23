@@ -42,7 +42,7 @@ func newProbe(t *testing.T, g *rig, host netip.Addr) *probe {
 
 var strangerHost = netip.MustParseAddr("10.0.9.9")
 
-func (p *probe) send(b []byte) { p.sock.WriteToUDPAddrPort(b, p.g.r.Run.Addr) }
+func (p *probe) send(b []byte) { p.sock.WriteToUDPAddrPort(b, p.g.r.Addr.Candidates[0]) }
 
 // replies are the datagrams the relay sent to this probe since the last look.
 func (p *probe) replies() []memnet.Datagram {

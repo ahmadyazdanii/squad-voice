@@ -204,7 +204,7 @@ In the app click **Host a room**, then **Add a relay** (or **Settings → Hostin
 | Command | What it does |
 |---|---|
 | `init --public HOST[:PORT][,...] [--port 7788] [--data DIR]` | creates the relay key, prints the `SQR1` address and a claim code. Refuses a directory that is initialised |
-| `run [--data DIR] [--listen :7788] [--max-members 16] [--max-mbps N] [--log-ips]` | runs the relay until SIGINT or SIGTERM |
+| `run [--data DIR] [--listen :7788] [--max-members 16] [--max-rooms 8] [--max-mbps N] [--log-ips]` | runs the relay until SIGINT or SIGTERM. `--max-rooms` (1 to 32, the first room included) limits how many rooms the relay holds (14); rooms that already exist are still served when it is lowered. This version has no way to create a second room yet |
 | `address [--data DIR]` | prints the relay address again |
 | `reset-owner [--data DIR]` | forgets the owner and everything that belongs to the owner (registry, rules, invites, guest passes), closes the room of a running relay within a second or two, and prints a new claim code. It waits up to 5 s for a running relay to confirm that it has no owner. If the relay does not confirm, it prints a warning that the old owner may still be in control until the service is restarted, and exits with code 3 |
 | `status [--data DIR]` | initialised, owner set, claim pending, registry and rules versions, invites, guest passes, and (for a running relay) members, waiting, owner connected. Shows no key, code, secret or address. Read only |
@@ -228,10 +228,14 @@ A running relay that has an owner and cannot read its claim file closes its room
 | `invites.json` | active invites, **secrets included** (they only open the waiting room, never content) |
 | `passes.json` | active guest passes (signed) and the IDs of ended ones |
 | `status.json` | counts written by a running relay for `status` |
+| `rooms/<32 random hex>/` | one directory per room after the first (14.4), mode 0700: `room.key` (that room's private key), `room.json` (room ID, capacity, a hash of the owner's keys) and its own `registry.sig`, `rules.sig`, `invites.json`, `passes.json` |
+| `retired.json` | the IDs of deleted rooms, so that none is used again |
+
+The files above `rooms/` belong to the first room, as before. A damaged or unexpected entry under `rooms/` also makes the relay refuse to start.
 
 Never content and never names (the registry holds the names the owner chose to sign: it is the owner's document). **A damaged or inconsistent file makes the relay refuse to start with a clear error**; it never replaces state with an empty one, because an empty state is an unclaimed relay that the next holder of the claim code could take. Fix or restore the file, or run `reset-owner` on purpose.
 
-**Backup:** copy the whole directory while the relay is stopped (or at least `relay.key`, `owner.json`, `registry.sig`, `rules.sig`, `invites.json`, `passes.json`, `config.json`). Without `relay.key` a restored relay has a new address and every invite and saved room must be replaced.
+**Backup:** copy the whole directory while the relay is stopped (or at least `relay.key`, `owner.json`, `registry.sig`, `rules.sig`, `invites.json`, `passes.json`, `config.json`, and `rooms/` and `retired.json` where they exist). Without `relay.key` a restored relay has a new address and every invite and saved room must be replaced.
 
 ## 12.8 Limits
 

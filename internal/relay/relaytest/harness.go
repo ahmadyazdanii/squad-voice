@@ -34,6 +34,9 @@ type Options struct {
 	Dir        string
 	MaxMembers int
 	MaxMbps    float64
+	MaxRooms   int
+	// WrapStore wraps the store of each room (relay.RunOptions.WrapStore).
+	WrapStore func(first bool, s server.RelayStore) server.RelayStore
 	// Tap sees what the forwarder sees (server.Config.Tap).
 	Tap func(toServer bool, uid uint8, payload []byte)
 	// ReconnectWindow is the guest window (default 1.5 s).
@@ -90,6 +93,16 @@ type Relay struct {
 
 	hostMu sync.Mutex
 	hosts  map[*Device]*memnet.Host
+	of     *Relay // set in the view of a room (In): the relay it is a room of
+}
+
+// In is the relay as the devices of one of its rooms see it: the same program and
+// devices, dialled with that room's public key, and Srv is that room's
+// forwarder. It is not a second relay: do not stop or restart it.
+func (r *Relay) In(key [32]byte) *Relay {
+	a := r.Addr
+	a.Key = key
+	return &Relay{T: r.T, Dir: r.Dir, Opts: r.Opts, Addr: a, of: r}
 }
 
 // New initialises a relay in a temporary directory and starts it.
@@ -145,6 +158,7 @@ func (r *Relay) start() {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	run, err := relay.Start(relay.RunOptions{Dir: r.Dir, Listen: listen, MaxMembers: r.Opts.MaxMembers, MaxMbps: r.Opts.MaxMbps,
+		MaxRooms: r.Opts.MaxRooms, WrapStore: r.Opts.WrapStore,
 		Version: "test", Logger: logger, Timings: tm, Watch: watch, StatusEvery: status, Tap: r.Opts.Tap, Network: nw})
 	if err != nil {
 		r.T.Fatal(err)
@@ -200,8 +214,14 @@ func (r *Relay) Restart() {
 	r.start()
 }
 
-// Srv returns the relay's forwarder, for assertions.
-func (r *Relay) Srv() *server.Server { return r.Run.Srv }
+// Srv returns the forwarder of the relay's first room, or of the room of a view,
+// for assertions.
+func (r *Relay) Srv() *server.Server {
+	if r.of != nil {
+		return r.of.Run.RoomServer(r.Addr.Key)
+	}
+	return r.Run.Srv
+}
 
 // Device is a person's device: its transport key and signing key.
 type Device struct {
@@ -231,6 +251,9 @@ type Owner struct {
 	// issued counts the passes the owner signed (their issue numbers).
 	issued atomic.Uint32
 }
+
+// In is the same owner device with another room of its relay.
+func (o *Owner) In(room e2e.RoomID) *Owner { return &Owner{Device: o.Device, Room: room} }
 
 // NewOwner makes an owner device with a random room ID.
 func NewOwner(t testing.TB) *Owner {
@@ -273,6 +296,9 @@ func (r *Relay) patient(cfg relayctl.DialConfig) relayctl.DialConfig {
 // deviceHost is the in-memory host of a device (Options.Net): 10.0.1.n, in the
 // order the devices first dial.
 func (r *Relay) deviceHost(d *Device) udpsock.Network {
+	if r.of != nil {
+		return r.of.deviceHost(d)
+	}
 	r.hostMu.Lock()
 	defer r.hostMu.Unlock()
 	if r.hosts == nil {
