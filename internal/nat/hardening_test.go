@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/huin/goupnp"
@@ -191,7 +193,6 @@ func TestUPnPHTTPClientShape(t *testing.T) {
 // the same IP is fine.
 func TestWrapDropsControlOnAnotherHost(t *testing.T) {
 	allowLoopback(t)
-	igd := newFakeIGD(t)
 	var ctlURL atomic.Value
 	desc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device><deviceType>x</deviceType><serviceList><service><serviceType>%s</serviceType><controlURL>%s</controlURL></service></serviceList></device></root>`,
@@ -206,7 +207,7 @@ func TestWrapDropsControlOnAnotherHost(t *testing.T) {
 		}
 		return wrap(cs)
 	}
-	ctlURL.Store(igd.srv.URL + "/ctl") // same IP, other port
+	ctlURL.Store("http://127.0.0.1:9/ctl") // same IP, other port; never requested
 	cs := load()
 	if len(cs) != 1 {
 		t.Fatalf("%d clients, want 1", len(cs))
@@ -214,7 +215,7 @@ func TestWrapDropsControlOnAnotherHost(t *testing.T) {
 	if cs[0].Router != netip.MustParseAddr("127.0.0.1") {
 		t.Fatalf("router %v", cs[0].Router)
 	}
-	ctlURL.Store("http://127.0.0.2:" + strings.Split(igd.srv.URL, ":")[2] + "/ctl")
+	ctlURL.Store("http://127.0.0.2:9/ctl")
 	if cs := load(); len(cs) != 0 {
 		t.Fatalf("a control URL on another IP was kept: %d", len(cs))
 	}
@@ -276,36 +277,42 @@ func TestPlausibleExternal(t *testing.T) {
 func TestImplausibleExternalAddressIsRefused(t *testing.T) {
 	for _, bad := range []string{"169.254.1.1", "224.0.0.1", "255.255.255.255", "127.0.0.1", "0.0.0.0"} {
 		t.Run("UPnP "+bad, func(t *testing.T) {
-			igd := newFakeIGD(t)
-			igd.extIP = bad
-			if _, err := MapUDP(ctxT(t), 7788, testCfg(t, nil, igd)); err == nil {
-				t.Fatal("mapped")
-			}
-			if a, _ := igd.count(); len(a) != 0 {
-				t.Fatal("a mapping was requested from a router with no usable address")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				igd := newFakeIGD(t)
+				igd.extIP = bad
+				if _, err := MapUDP(t.Context(), 7788, testCfg(t, nil, igd)); err == nil {
+					t.Fatal("mapped")
+				}
+				if a, _ := igd.count(); len(a) != 0 {
+					t.Fatal("a mapping was requested from a router with no usable address")
+				}
+			})
 		})
 		for _, mode := range []string{"pcp", "natpmp"} {
 			t.Run(mode+" "+bad, func(t *testing.T) {
-				gw := newFakeGW(t, mode)
-				gw.extIP = netip.MustParseAddr(bad)
-				cfg := testCfg(t, gw, nil)
-				if _, err := MapUDP(ctxT(t), 7788, cfg); err == nil {
-					t.Fatal("mapped")
-				}
+				synctest.Test(t, func(t *testing.T) {
+					gw := newFakeGW(t, mode)
+					gw.extIP = netip.MustParseAddr(bad)
+					cfg := testCfg(t, gw, nil)
+					if _, err := MapUDP(t.Context(), 7788, cfg); err == nil {
+						t.Fatal("mapped")
+					}
+				})
 			})
 		}
 	}
 	t.Run("CGNAT and private are kept for the CGNAT message", func(t *testing.T) {
-		for _, ok := range []string{"100.64.3.3", "10.0.0.2"} {
-			gw := newFakeGW(t, "pcp")
-			gw.extIP = netip.MustParseAddr(ok)
-			m, err := MapUDP(ctxT(t), 7788, testCfg(t, gw, nil))
-			if err != nil {
-				t.Fatal(ok, err)
+		synctest.Test(t, func(t *testing.T) {
+			for _, ok := range []string{"100.64.3.3", "10.0.0.2"} {
+				gw := newFakeGW(t, "pcp")
+				gw.extIP = netip.MustParseAddr(ok)
+				m, err := MapUDP(t.Context(), 7788, testCfg(t, gw, nil))
+				if err != nil {
+					t.Fatal(ok, err)
+				}
+				m.Close()
 			}
-			m.Close()
-		}
+		})
 	})
 }
 
@@ -358,45 +365,48 @@ func keys(cs []IGDClient) (k []string) {
 }
 
 func TestMapUDPTriesAtMostFourGateways(t *testing.T) {
-	var n atomic.Int64
-	cfg := testCfg(t, nil, nil)
-	cfg.UPnPSearch = func(context.Context) []IGDClient {
-		var cs []IGDClient
-		for i := 0; i < 9; i++ {
-			cs = append(cs, stubClient(fmt.Sprintf("192.168.1.%d", 10+i), &n, false))
+	synctest.Test(t, func(t *testing.T) {
+		var n atomic.Int64
+		cfg := testCfg(t, nil, nil)
+		cfg.UPnPSearch = func(context.Context) []IGDClient {
+			var cs []IGDClient
+			for i := 0; i < 9; i++ {
+				cs = append(cs, stubClient(fmt.Sprintf("192.168.1.%d", 10+i), &n, false))
+			}
+			return cs
 		}
-		return cs
-	}
-	if _, err := MapUDP(ctxT(t), 7788, cfg); err == nil {
-		t.Fatal("mapped")
-	}
-	if n.Load() != 4 {
-		t.Fatalf("%d gateways tried, want 4", n.Load())
-	}
+		if _, err := MapUDP(t.Context(), 7788, cfg); err == nil {
+			t.Fatal("mapped")
+		}
+		if n.Load() != 4 {
+			t.Fatalf("%d gateways tried, want 4", n.Load())
+		}
+	})
 }
 
 func TestMapUDPHasAnOverallDeadline(t *testing.T) {
-	var n atomic.Int64
-	cfg := testCfg(t, nil, nil)
-	cfg.Timing.OpTimeout = 10 * time.Second // each try alone would take much longer
-	cfg.Timing.MapTimeout = 300 * time.Millisecond
-	cfg.UPnPSearch = func(context.Context) []IGDClient {
-		return []IGDClient{stubClient("192.168.1.1", &n, true), stubClient("192.168.1.2", &n, true)}
-	}
-	start := time.Now()
-	_, err := MapUDP(ctxT(t), 7788, cfg)
-	if err == nil || time.Since(start) > 2*time.Second {
-		t.Fatalf("took %v, err %v", time.Since(start), err)
-	}
-	if n.Load() != 1 {
-		t.Fatalf("%d gateways tried after the deadline", n.Load())
-	}
-	// The caller's own cancellation is still reported as it is.
-	ctx, cancel := context.WithCancel(ctxT(t))
-	cancel()
-	if _, err := MapUDP(ctx, 7788, cfg); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var n atomic.Int64
+		cfg := testCfg(t, nil, nil)
+		cfg.Timing.OpTimeout = 30 * time.Second // each try alone would take longer than the whole
+		cfg.UPnPSearch = func(context.Context) []IGDClient {
+			return []IGDClient{stubClient("192.168.1.1", &n, true), stubClient("192.168.1.2", &n, true)}
+		}
+		start := time.Now()
+		_, err := MapUDP(t.Context(), 7788, cfg)
+		if err == nil || time.Since(start) != 20*time.Second { // the default MapTimeout
+			t.Fatalf("took %v, err %v", time.Since(start), err)
+		}
+		if n.Load() != 1 {
+			t.Fatalf("%d gateways tried after the deadline", n.Load())
+		}
+		// The caller's own cancellation is still reported as it is.
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := MapUDP(ctx, 7788, cfg); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled: %v", err)
+		}
+	})
 }
 
 func TestMapTimeoutDefault(t *testing.T) {
@@ -411,98 +421,121 @@ func TestMapTimeoutDefault(t *testing.T) {
 // ---- lease ----
 
 func TestLeaseNeverExceedsWhatWeAsked(t *testing.T) {
-	gw := newFakeGW(t, "pcp")
-	gw.lifetime = 4_000_000_000 // a router that grants "forever"
-	cfg := testCfg(t, gw, nil)
-	var asked []time.Duration
-	cfg.Timing.RenewAfter = func(l time.Duration) time.Duration { asked = append(asked, l); return 20 * time.Millisecond }
-	m, err := MapUDP(ctxT(t), 7788, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.Close()
-	waitFor(t, "a renewal", func() bool { return gw.packetCount() >= 2 })
-	time.Sleep(50 * time.Millisecond)
-	for _, l := range asked {
-		if l > cfg.Timing.Lease {
-			t.Fatalf("planned with a lease of %v, asked for %v", l, cfg.Timing.Lease)
+	synctest.Test(t, func(t *testing.T) {
+		gw := newFakeGW(t, "pcp")
+		gw.lifetime = 4_000_000_000 // a router that grants "forever"
+		cfg := testCfg(t, gw, nil)
+		var asked []time.Duration
+		cfg.Timing.RenewAfter = func(l time.Duration) time.Duration { asked = append(asked, l); return l / 2 }
+		m, err := MapUDP(t.Context(), 7788, cfg)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		defer m.Close()
+		sleep(30*time.Minute + time.Second)
+		if n := gw.packetCount(); n != 2 {
+			t.Fatalf("%d requests after half of the hour we asked for, want 2", n)
+		}
+		if want := []time.Duration{time.Hour, time.Hour}; !slices.Equal(asked, want) {
+			t.Fatalf("planned with leases of %v, want %v", asked, want)
+		}
+	})
 }
 
 func TestRenewalIsNeverFasterThanMinRenew(t *testing.T) {
-	gw := newFakeGW(t, "pcp")
-	cfg := testCfg(t, gw, nil)
-	cfg.Timing.MinRenew = 400 * time.Millisecond
-	cfg.Timing.RenewAfter = func(time.Duration) time.Duration { return time.Millisecond } // a router granting 1 s
-	m, err := MapUDP(ctxT(t), 7788, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.Close()
-	time.Sleep(200 * time.Millisecond)
-	if n := gw.packetCount(); n != 1 {
-		t.Fatalf("%d packets: renewed before MinRenew", n)
-	}
-	waitFor(t, "the renewal after MinRenew", func() bool { return gw.packetCount() >= 2 })
+	synctest.Test(t, func(t *testing.T) {
+		gw := newFakeGW(t, "pcp")
+		cfg := testCfg(t, gw, nil)
+		cfg.Timing.RenewAfter = func(time.Duration) time.Duration { return time.Millisecond } // a router granting next to nothing
+		m, err := MapUDP(t.Context(), 7788, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+		sleep(30*time.Second - time.Millisecond) // the default MinRenew
+		if n := gw.packetCount(); n != 1 {
+			t.Fatalf("%d packets: renewed before MinRenew", n)
+		}
+		sleep(2 * time.Millisecond)
+		if n := gw.packetCount(); n != 2 {
+			t.Fatalf("%d packets, want the renewal after MinRenew", n)
+		}
+	})
 }
 
 // ---- silence keeps the record ----
 
 func TestSilentGatewayKeepsTheRecordButDoesNotPileUp(t *testing.T) {
-	gw := newFakeGW(t, "silent")
-	cfg := testCfg(t, gw, nil)
-	cfg.Timing.Lease = time.Hour
-	for i := 0; i < 4; i++ {
-		start := time.Now()
-		CleanStale(ctxT(t), cfg)
-		if _, err := MapUDP(ctxT(t), 7788, cfg); !errors.Is(err, ErrNoGateway) {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		gw := newFakeGW(t, "silent")
+		cfg := testCfg(t, gw, nil)
+		for i := 0; i < 4; i++ {
+			start := time.Now()
+			CleanStale(t.Context(), cfg)
+			if _, err := MapUDP(t.Context(), 7788, cfg); !errors.Is(err, ErrNoGateway) {
+				t.Fatal(err)
+			}
+			// PCP and then NAT-PMP, three tries each (250, 500, 1000 ms), and from
+			// the second start on the two stale tries first, nothing more.
+			want := 3500 * time.Millisecond
+			if i > 0 {
+				want += 750 * time.Millisecond
+			}
+			if d := time.Since(start); d != want {
+				t.Fatalf("start %d took %v, want %v", i, d, want)
+			}
+			es := newStore(cfg.StorePath).All()
+			if len(es) != 1 { // the PCP try; NAT-PMP writes none before its address answer
+				t.Fatalf("start %d: %d records, want just the one PCP record: %+v", i, len(es), es)
+			}
 		}
-		// Today's wait plus the two short stale tries, nothing more.
-		if d := time.Since(start); d > 4*time.Second {
-			t.Fatalf("start %d took %v", i, d)
-		}
-		es := newStore(cfg.StorePath).All()
-		if len(es) != 1 { // the PCP try; NAT-PMP writes none before its address answer
-			t.Fatalf("start %d: %d records, want just the one PCP record: %+v", i, len(es), es)
-		}
-	}
+	})
 }
 
 func TestStaleSilentRecordIsDroppedOnlyWhenOlderThanTheLease(t *testing.T) {
 	for _, mode := range []string{"PCP", "NAT-PMP"} {
 		t.Run(mode, func(t *testing.T) {
-			gw := newFakeGW(t, "silent")
-			cfg := testCfg(t, gw, nil)
-			cfg.Timing.Lease = 30 * time.Minute
-			rec := Entry{Method: mode, Control: gw.ap.Addr().String(), Proto: "UDP", ExternalPort: 7788,
-				InternalPort: 7788, InternalAddr: "127.0.0.1", Nonce: strings.Repeat("ab", 12), At: time.Now().Unix() - 60}
-			s := newStore(cfg.StorePath)
-			_ = s.Put(rec)
-			CleanStale(ctxT(t), cfg)
-			if len(s.All()) != 1 {
-				t.Fatal("a young record was dropped on silence")
-			}
-			rec.At = time.Now().Add(-31 * time.Minute).Unix()
-			_ = s.Put(rec)
-			CleanStale(ctxT(t), cfg)
-			if len(s.All()) != 0 {
-				t.Fatal("an old record was kept")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				gw := newFakeGW(t, "silent")
+				cfg := testCfg(t, gw, nil)
+				cfg.Timing.Lease = 30 * time.Minute
+				rec := Entry{Method: mode, Control: gw.ap.Addr().String(), Proto: "UDP", ExternalPort: 7788,
+					InternalPort: 7788, InternalAddr: "127.0.0.1", Nonce: strings.Repeat("ab", 12), At: time.Now().Unix() - 60}
+				s := newStore(cfg.StorePath)
+				_ = s.Put(rec)
+				CleanStale(t.Context(), cfg)
+				if len(s.All()) != 1 {
+					t.Fatal("a young record was dropped on silence")
+				}
+				rec.At = time.Now().Add(-31 * time.Minute).Unix()
+				_ = s.Put(rec)
+				CleanStale(t.Context(), cfg)
+				if len(s.All()) != 0 {
+					t.Fatal("an old record was kept")
+				}
+			})
 		})
 	}
 }
 
 func TestCancelledMapKeepsTheRecord(t *testing.T) {
-	gw := newFakeGW(t, "silent")
-	cfg := testCfg(t, gw, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	_, _ = MapUDP(ctx, 7788, cfg)
-	if len(newStore(cfg.StorePath).All()) == 0 {
-		t.Fatal("record dropped after a cancelled request")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		gw := newFakeGW(t, "silent")
+		cfg := testCfg(t, gw, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		if _, err := MapUDP(ctx, 7788, cfg); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		// The exchange looks for a cancellation at least every 200 ms.
+		if d := time.Since(start); d > 200*time.Millisecond {
+			t.Fatalf("returned after %v", d)
+		}
+		if len(newStore(cfg.StorePath).All()) == 0 {
+			t.Fatal("record dropped after a cancelled request")
+		}
+	})
 }
 
 // ---- a permanent entry on an address that moved ----
@@ -519,27 +552,33 @@ func TestStalePermanentEntryOfOursIsRemovedEvenOnAMovedAddress(t *testing.T) {
 		return igd, cfg
 	}
 	t.Run("permanent, our description: deleted", func(t *testing.T) {
-		igd, cfg := setup(t, true, "SquadVoice")
-		CleanStale(ctxT(t), cfg)
-		if _, ok := igd.mapping(7788); ok {
-			t.Fatal("a permanent mapping of ours is still open")
-		}
-		if s := readStore(t, cfg.StorePath); s != "" {
-			t.Fatalf("record kept: %s", s)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			igd, cfg := setup(t, true, "SquadVoice")
+			CleanStale(t.Context(), cfg)
+			if _, ok := igd.mapping(7788); ok {
+				t.Fatal("a permanent mapping of ours is still open")
+			}
+			if s := readStore(t, cfg.StorePath); s != "" {
+				t.Fatalf("record kept: %s", s)
+			}
+		})
 	})
 	t.Run("permanent, another description: untouched", func(t *testing.T) {
-		igd, cfg := setup(t, true, "Their game")
-		CleanStale(ctxT(t), cfg)
-		if _, ok := igd.mapping(7788); !ok {
-			t.Fatal("deleted an entry that is not ours")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			igd, cfg := setup(t, true, "Their game")
+			CleanStale(t.Context(), cfg)
+			if _, ok := igd.mapping(7788); !ok {
+				t.Fatal("deleted an entry that is not ours")
+			}
+		})
 	})
 	t.Run("not permanent: untouched, it ends with its lease", func(t *testing.T) {
-		igd, cfg := setup(t, false, "SquadVoice")
-		CleanStale(ctxT(t), cfg)
-		if _, ok := igd.mapping(7788); !ok {
-			t.Fatal("deleted a leased entry on an address that is not ours")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			igd, cfg := setup(t, false, "SquadVoice")
+			CleanStale(t.Context(), cfg)
+			if _, ok := igd.mapping(7788); !ok {
+				t.Fatal("deleted a leased entry on an address that is not ours")
+			}
+		})
 	})
 }
