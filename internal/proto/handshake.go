@@ -102,7 +102,10 @@ type InitPayload struct {
 }
 
 func (p *InitPayload) marshal() ([]byte, error) {
-	if p.Mode != ModeMember && p.Mode != ModeInvite && p.Mode != ModeClaim {
+	if p.Mode > ModeManage {
+		return nil, ErrMalformed
+	}
+	if p.Mode == ModeManage && p.InviteID != ([8]byte{}) {
 		return nil, ErrMalformed
 	}
 	if (p.Mode == ModeClaim && p.InviteID != ([8]byte{})) || (p.Mode != ModeClaim && p.Claim != ([32]byte{})) {
@@ -123,7 +126,7 @@ func parseInitPayload(b []byte) (InitPayload, error) {
 	}
 	p.TimestampMs = binary.BigEndian.Uint64(b)
 	p.Mode = b[8]
-	if p.Mode != ModeMember && p.Mode != ModeInvite && p.Mode != ModeClaim {
+	if p.Mode > ModeManage {
 		return p, ErrMalformed
 	}
 	copy(p.InviteID[:], b[9:17])
@@ -136,6 +139,9 @@ func parseInitPayload(b []byte) (InitPayload, error) {
 		}
 		copy(p.Claim[:], b[17:49])
 		return p, nil
+	}
+	if p.Mode == ModeManage && p.InviteID != ([8]byte{}) {
+		return p, ErrMalformed
 	}
 	for _, v := range b[17:] {
 		if v != 0 {
@@ -150,6 +156,7 @@ type Initiator struct {
 	hs        *noise.HandshakeState
 	datagram  []byte // mac2 is zero
 	mac1      [CookieLen]byte
+	mac1Key   [32]byte
 	ephPrefix [8]byte
 	done      bool
 }
@@ -179,7 +186,7 @@ func NewInitiator(static Keypair, hostPub [32]byte, psk [32]byte, p InitPayload)
 	mac := computeMAC1(&k, d)
 	d = append(d, mac[:]...)
 	d = append(d, make([]byte, CookieLen)...) // mac2: no cookie yet
-	in := &Initiator{hs: hs, datagram: d}
+	in := &Initiator{hs: hs, datagram: d, mac1Key: k}
 	copy(in.mac1[:], mac[:])
 	copy(in.ephPrefix[:], d[2:10])
 	return in, nil
@@ -193,6 +200,20 @@ func (in *Initiator) IsUpdateRequired(d []byte) bool {
 	}
 	return hmac.Equal(d[2:10], in.ephPrefix[:])
 }
+
+// VersionProbe returns this Init marked as one of a protocol version that never
+// existed, with a valid mac1. A host that holds the key answers it "update
+// required" (see CheckOtherVersionInit) whatever it thinks of the sender, which
+// tells an initiator that got no answer whether anyone is there at all.
+func (in *Initiator) VersionProbe() []byte {
+	d := append([]byte(nil), in.datagram...)
+	d[1] = probeVersion
+	mac := computeMAC1(&in.mac1Key, d[:InitNoiseEnd])
+	copy(d[InitNoiseEnd:InitBodyLen], mac[:])
+	return d
+}
+
+const probeVersion = 0
 
 // Datagram returns the Init bytes to send (and to retransmit unchanged).
 func (in *Initiator) Datagram() []byte { return in.datagram }
