@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -97,76 +98,71 @@ func TestIsBlank(t *testing.T) {
 }
 
 func TestLimiterTimeoutAndConcurrency(t *testing.T) {
-	l := newLimiter(4)
-	// At most 4 run at once.
-	var cur, peak atomic.Int32
-	var wg sync.WaitGroup
-	for i := 0; i < 16; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := l.run(time.Second, func() (*image.RGBA, error) {
-				n := cur.Add(1)
-				for {
-					p := peak.Load()
-					if n <= p || peak.CompareAndSwap(p, n) {
-						break
+	synctest.Test(t, func(t *testing.T) {
+		l := newLimiter(4)
+		// At most 4 run at once.
+		var cur, peak atomic.Int32
+		var wg sync.WaitGroup
+		for i := 0; i < 16; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := l.run(ThumbTimeout, func() (*image.RGBA, error) {
+					n := cur.Add(1)
+					for {
+						p := peak.Load()
+						if n <= p || peak.CompareAndSwap(p, n) {
+							break
+						}
 					}
+					time.Sleep(10 * time.Millisecond)
+					cur.Add(-1)
+					return image.NewRGBA(image.Rect(0, 0, 1, 1)), nil
+				})
+				if err != nil {
+					t.Error(err)
 				}
-				time.Sleep(10 * time.Millisecond)
-				cur.Add(-1)
-				return image.NewRGBA(image.Rect(0, 0, 1, 1)), nil
-			})
-			if err != nil {
-				t.Error(err)
-			}
-		}()
-	}
-	wg.Wait()
-	if p := peak.Load(); p != 4 {
-		t.Errorf("peak concurrency %d, want 4", p)
-	}
+			}()
+		}
+		wg.Wait()
+		if p := peak.Load(); p != 4 {
+			t.Errorf("peak concurrency %d, want 4", p)
+		}
 
-	// A hung capture times out and does not hold up the others.
-	release := make(chan struct{})
-	start := time.Now()
-	_, err := l.run(50*time.Millisecond, func() (*image.RGBA, error) { <-release; return nil, nil })
-	if err != ErrTimeout || time.Since(start) > time.Second {
-		t.Fatalf("hung capture: %v after %v", err, time.Since(start))
-	}
-	img, err := l.run(time.Second, func() (*image.RGBA, error) { return image.NewRGBA(image.Rect(0, 0, 2, 2)), nil })
-	if err != nil || img == nil {
-		t.Fatalf("capture after a hung one: %v", err)
-	}
-	l.mu.Lock()
-	if l.stuck != 1 {
-		t.Errorf("stuck = %d, want 1", l.stuck)
-	}
-	l.mu.Unlock()
-	close(release)
-	deadline := time.Now().Add(time.Second)
-	for {
+		// A hung capture times out and does not hold up the others.
+		release := make(chan struct{})
+		start := time.Now()
+		_, err := l.run(ThumbTimeout, func() (*image.RGBA, error) { <-release; return nil, nil })
+		if err != ErrTimeout || time.Since(start) != ThumbTimeout {
+			t.Fatalf("hung capture: %v after %v", err, time.Since(start))
+		}
+		img, err := l.run(ThumbTimeout, func() (*image.RGBA, error) { return image.NewRGBA(image.Rect(0, 0, 2, 2)), nil })
+		if err != nil || img == nil {
+			t.Fatalf("capture after a hung one: %v", err)
+		}
 		l.mu.Lock()
-		s := l.stuck
+		if l.stuck != 1 {
+			t.Errorf("stuck = %d, want 1", l.stuck)
+		}
 		l.mu.Unlock()
-		if s == 0 {
-			break
+		close(release)
+		synctest.Wait()
+		l.mu.Lock()
+		if l.stuck != 0 {
+			t.Errorf("abandoned capture never released: stuck = %d", l.stuck)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("abandoned capture never released")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		l.mu.Unlock()
 
-	// Too many stuck captures: no new one starts.
-	block := make(chan struct{})
-	defer close(block)
-	for i := 0; i < maxStuck; i++ {
-		if _, err := l.run(5*time.Millisecond, func() (*image.RGBA, error) { <-block; return nil, nil }); err != ErrTimeout {
-			t.Fatalf("stuck %d: %v", i, err)
+		// Too many stuck captures: no new one starts.
+		block := make(chan struct{})
+		defer close(block)
+		for i := 0; i < maxStuck; i++ {
+			if _, err := l.run(ThumbTimeout, func() (*image.RGBA, error) { <-block; return nil, nil }); err != ErrTimeout {
+				t.Fatalf("stuck %d: %v", i, err)
+			}
 		}
-	}
-	if _, err := l.run(time.Second, func() (*image.RGBA, error) { return nil, nil }); err != ErrBusy {
-		t.Fatalf("with %d stuck: %v", maxStuck, err)
-	}
+		if _, err := l.run(ThumbTimeout, func() (*image.RGBA, error) { return nil, nil }); err != ErrBusy {
+			t.Fatalf("with %d stuck: %v", maxStuck, err)
+		}
+	})
 }
