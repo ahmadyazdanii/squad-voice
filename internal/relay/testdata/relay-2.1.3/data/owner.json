@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "x25519": "c6bb1bd87e85952b26255521b9e7112ce1e46d61c3c18bd7c5d65f2a76b4e900",
+  "ed25519": "e9f4aa36b06964e0406609d5f7ad105cc3f15df40525482754dd58cf93ddf6ec",
+  "room": "17161da6a831bf19",
+  "claimed": "2000-01-01T00:00:00Z"
+}

@@ -264,3 +264,20 @@ func (r *Running) DeleteRoom(id [8]byte) error { return r.rooms.delete(id) }
 // ListRooms returns the rooms, the first one first; none while the relay has no
 // owner.
 func (r *Running) ListRooms() []RoomInfo { return r.rooms.info() }
+
+// RoomServer is the forwarder of the room with this public key (nil: no such
+// room), for the program that runs the relay and for tests.
+func (r *Running) RoomServer(key [32]byte) *server.Server {
+	rs := r.rooms
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if key == rs.firstKey {
+		return rs.first
+	}
+	for _, ro := range rs.list {
+		if ro.key == key {
+			return ro.srv
+		}
+	}
+	return nil
+}
