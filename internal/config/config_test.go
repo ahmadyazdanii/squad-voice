@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"squadvoice/internal/hotkey"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -53,23 +54,25 @@ func TestPartialFileKeepsDefaults(t *testing.T) {
 
 func TestDebouncedSave(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
-	st := Open(p)
-	for i := 0; i < 5; i++ {
-		st.Update(func(s *Settings) { s.InputVolume = float64(i) / 4 })
-	}
-	if _, err := os.Stat(p); err == nil {
-		t.Fatal("must not save immediately")
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(p); err == nil {
-			break
+	synctest.Test(t, func(t *testing.T) {
+		st := Open(p)
+		for i := 0; i < 5; i++ {
+			st.Update(func(s *Settings) { s.InputVolume = float64(i) / 4 })
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if Open(p).Get().InputVolume != 1 {
-		t.Fatal("last value must win")
-	}
+		time.Sleep(SaveDelay - time.Millisecond)
+		synctest.Wait()
+		if _, err := os.Stat(p); err == nil {
+			t.Fatal("saved before the save delay")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("not saved after the save delay: %v", err)
+		}
+		if Open(p).Get().InputVolume != 1 {
+			t.Fatal("last value must win")
+		}
+	})
 }
 
 func TestUserPrefs(t *testing.T) {
@@ -176,24 +179,29 @@ func TestFailedSaveIsRetriedAndReported(t *testing.T) {
 	blocker := filepath.Join(dir, "file")
 	os.WriteFile(blocker, []byte("x"), 0o600)
 	p := filepath.Join(blocker, "config.json") // parent is a file: every save fails
-	st := Open(p)
-	st.retryBase = 20 * time.Millisecond
-	st.Update(func(s *Settings) { s.Name = "Q" })
-	deadline := time.Now().Add(5 * time.Second)
-	for st.SaveError() == "" && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if st.SaveError() == "" {
-		t.Fatal("lasting failure not reported")
-	}
-	// Fix the problem: the retry must now succeed and clear the error.
-	os.Remove(blocker)
-	for st.SaveError() != "" && time.Now().Before(deadline.Add(5*time.Second)) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if st.SaveError() != "" || Open(p).Get().Name != "Q" {
-		t.Fatalf("not saved after recovery: %q", st.SaveError())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		after := func(d time.Duration) { time.Sleep(d); synctest.Wait() }
+		st := Open(p)
+		st.Update(func(s *Settings) { s.Name = "Q" })
+		after(SaveDelay) // the first failure is not reported yet
+		if e := st.SaveError(); e != "" {
+			t.Fatalf("one failed save reported as lasting: %q", e)
+		}
+		after(time.Second) // the first retry, a second later
+		if st.SaveError() == "" {
+			t.Fatal("lasting failure not reported")
+		}
+		// Fix the problem: the next retry must now succeed and clear the error.
+		os.Remove(blocker)
+		after(2*time.Second - time.Millisecond)
+		if st.SaveError() == "" {
+			t.Fatal("retried before the backoff was over")
+		}
+		after(time.Millisecond)
+		if st.SaveError() != "" || Open(p).Get().Name != "Q" {
+			t.Fatalf("not saved after recovery: %q", st.SaveError())
+		}
+	})
 }
 
 func TestVoiceQualityAndAutoSensitivityDefaults(t *testing.T) {
