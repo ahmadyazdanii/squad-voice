@@ -425,8 +425,8 @@ func switchToSpeakersMidCall(t *testing.T, drop func(n int) bool) {
 	n, f := echoNode(t, config.EchoAuto, "", map[string]audio.FormFactor{"": audio.FormFactorHeadphones, "spk": audio.FormFactorSpeakers})
 	n.e.SetMicTest(true)
 	waitFor(t, "audio", func() bool { return n.e.Snapshot().AudioRunning })
+	f.setFF("usb", audio.FormFactorHeadphones) // before the engine asks for it
 	f.sendRenState(audio.State{Phase: audio.PhaseRunning, DeviceID: "usb"})
-	f.setFF("usb", audio.FormFactorHeadphones)
 	waitStatus(t, n, EchoStatusHeadphones)
 	if r, _ := f.running(); r != 0 {
 		t.Fatal("loopback runs on headphones")
