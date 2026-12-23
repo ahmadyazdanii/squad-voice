@@ -6,10 +6,10 @@
 
 - **One owner, one or more rooms.** The device that claims a relay is its owner. The first room is the one the claim makes; the owner can add further rooms, up to the limit of 12.6 (8 by default). Each room is open while the owner is away: remembered members can join and talk under that room's rules.
 - **Silent.** Without the relay address (its public key) nothing is answered and no curve operation runs. With the address but without a valid credential, nothing is answered either. A port scan sees a UDP port that does not answer, which it cannot tell from a filtered one.
-- **Blind.** The relay forwards sealed packets. It holds no content key, sees no name and no plaintext, and the forwarder package does not even link the end-to-end code (a test enforces it). It verifies the owner's signed documents with the owner's public key only.
+- **Blind.** The relay forwards sealed packets. It holds no content key and sees no plaintext and no room name, and the forwarder package does not even link the end-to-end code (a test enforces it). It verifies the owner's signed documents with the owner's public key only.
 - **Owner only.** Invites, approvals, kicks, mutes, rules and the member registry are controlled by messages from the owner's own session; from anyone else they are dropped. The owner alone can also create, delete and list further rooms, over a separate manage session that nobody else gets any answer to (14.5). The app's screens for rooms are in 5.15 of the user guide and 14.15.
 
-What an operator can see: IP addresses, connection times, member count, pseudonymous keys, packet sizes and timing (see the threat model in 11.3). With several rooms, the operator sees all of them, each by its key (14.3).
+What an operator can see: IP addresses, connection times, member count, pseudonymous keys, the names of remembered members and of people allowed once, packet sizes and timing (see the threat model in 11.3). With several rooms, the operator sees all of them, each by its key (14.3).
 
 ## 12.2 Install with one command (recommended)
 
@@ -233,7 +233,7 @@ A running relay that has an owner and cannot read its claim file closes its room
 
 The files above `rooms/` belong to the first room, as before. A damaged or unexpected entry under `rooms/` also makes the relay refuse to start.
 
-Never content and never names (the registry holds the names the owner chose to sign: it is the owner's document). **A damaged or inconsistent file makes the relay refuse to start with a clear error**; it never replaces state with an empty one, because an empty state is an unclaimed relay that the next holder of the claim code could take. Fix or restore the file, or run `reset-owner` on purpose.
+Never content and never a room's name. The registry and the passes do hold the names of remembered members and of people allowed once, which the owner signs into the registry and the guest passes (7.10). **A damaged or inconsistent file makes the relay refuse to start with a clear error**; it never replaces state with an empty one, because an empty state is an unclaimed relay that the next holder of the claim code could take. Fix or restore the file, or run `reset-owner` on purpose.
 
 **Backup:** copy the whole directory while the relay is stopped (or at least `relay.key`, `owner.json`, `registry.sig`, `rules.sig`, `invites.json`, `passes.json`, `config.json`, and `rooms/` and `retired.json` where they exist). Without `relay.key` a restored relay has a new address and every invite and saved room must be replaced.
 

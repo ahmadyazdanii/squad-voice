@@ -448,7 +448,7 @@ A relay can hold several rooms, for example one for your family and one for your
 
 What you need:
 
-- The relay and your app must both be version 2.2 (this feature is not released yet).
+- The relay and your app must both be version 2.2 or newer.
 - Guests can use version 2.1.x. They can join any room with an ordinary invite, but they do not see room names. A guest on 2.1.x who is waiting while you enter that room again may not be listed there until they join again.
 
 ### Make a room

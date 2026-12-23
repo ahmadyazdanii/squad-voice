@@ -12,7 +12,7 @@ Status: phases 1 to 6 are implemented (11.13 to 11.17); phase 7 is the release o
 
 6. **A relay room lives without its owner.** In relay mode the room is permanent: remembered members can join it and talk under the room's rules while the owner is away. The owner stays owner and takes over again whenever they connect. In local mode the host must be present, as today.
 
-Non-goals: co-hosts (moderators other than the owner; not planned); more than one room per relay (planned for 2.2, see [14-rooms.md](14-rooms.md)); several owners per relay; mixing old (v1) and new clients in one room; hiding who talks when from the forwarder.
+Non-goals: co-hosts (moderators other than the owner; not planned); more than one room per relay (added in 2.2, see [14-rooms.md](14-rooms.md)); several owners per relay; mixing old (v1) and new clients in one room; hiding who talks when from the forwarder.
 
 ## 11.2 Roles and words
 
@@ -28,7 +28,7 @@ Non-goals: co-hosts (moderators other than the owner; not planned); more than on
 
 | Party | Can | Cannot |
 |---|---|---|
-| **Relay operator / compromised relay** | See members' IP addresses, connection times, member count, pseudonymous member keys, packet sizes and timing (so who is talking when, and when a share or music runs). Drop, delay or reorder packets (availability). | Read or alter any content, names, track data or room state. Add a member, swap a member's key, or impersonate the host. Read anything without being a member. |
+| **Relay operator / compromised relay** | See members' IP addresses, connection times, member count, pseudonymous member keys, the member names the owner signed into the registry or a guest pass, packet sizes and timing (so who is talking when, and when a share or music runs). Drop, delay or reorder packets (availability). | Read or alter any content, any other name, track data or room state. Add a member, swap a member's key, or impersonate the host. Read anything without being a member. |
 | **Host (room authority)** | Everything a member can, plus admit and remove members. In local mode also what a relay sees. | Read a share it is not watching. Read anything after leaving. Forge a member's media: every packet is signed by its sender's device key (11.9). |
 | **Member** | Read what is sent to the whole room, and shares it watches. | Read a share it does not watch. Read anything before joining or after removal. Make packets that verify as another member's (11.9). |
 | **Removed (kicked) member** | Keep what it already received. | Read anything sent after removal, even with the relay's help. |
@@ -107,7 +107,7 @@ Binding the two keys of a device: a device proves its Ed25519 key by sending it 
 - **Invites on a relay:** the owner's app creates the invite (secret, ID, expiry, uses) and registers it with the relay over the owner session. The relay keeps it until it expires, is used up or revoked. The relay knows invite secrets: they only open the waiting room, never content.
 - **Approval stays with the owner:** a waiting person is shown to the host with the safety code; nothing reaches the waiting person until the host allows.
 - **One room per relay, always open** for remembered members (section 11.7.1). When the owner disconnects or restarts for an update, the room simply continues; the owner takes over again on return.
-- **Stored on the relay** (`/var/lib/squadvoice-relay`, mode 0700): relay key, owner keys, remembered members, active invites, room rules. Never content, never names.
+- **Stored on the relay** (`/var/lib/squadvoice-relay`, mode 0700): relay key, owner keys, remembered members, active invites, room rules. Never content and never a room's name, but the names of remembered members and of people allowed once, which the owner signs into the registry and the guest passes (7.10).
 - **Limits:** handshakes per IP and global (as v1), unconfirmed sessions, members per room (default 16), total forwarding bandwidth (configurable), per-member packet rates (as v1). Invalid packets are dropped before any expensive work.
 - **Logs:** start, stop, owner claimed, room opened and closed, counts. No names, no content, no IP addresses unless the operator starts the relay with `--log-ips`.
 - **Platforms:** a Linux `amd64` binary and a Docker image, built by the release workflow. The binary is listed in `SHA256SUMS.txt` and has a build provenance attestation; the Docker image is pushed for stable releases only. The one-command installer `install-relay.sh` is published with each release (12.2), listed in `SHA256SUMS.txt` and attested. No ARM build (owner's decision, 2026-12-16; the code is portable) and no Windows build.
