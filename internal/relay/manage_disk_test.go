@@ -56,6 +56,10 @@ func (g *gate) open() {
 func (g *gate) hook(dir string) error {
 	if c := g.c.Load(); c != nil && filepath.Base(dir) == relay.RoomsDir && g.taken.CompareAndSwap(false, true) {
 		<-*c
+		// As on Linux, where a directory that is gone meanwhile cannot be synced;
+		// on Windows the sync does nothing.
+		_, err := os.Stat(dir)
+		return err
 	}
 	return nil
 }
@@ -204,12 +208,10 @@ func TestManageResetOwnerDuringCreate(t *testing.T) {
 		}
 		g0.open()
 		until(t, time.Second, "the reset", func() bool { return !g.r.Srv().RelayInfo().OwnerSet })
-		// The answer and the reset race: the key of a room that is gone, or the end
-		// of the session.
-		if r := <-result; r.err != nil && !errors.Is(r.err, relayctl.ErrEnded) {
+		// reset-owner removed the directory of the rooms, so the room was not saved.
+		// That answer and the end of the session race.
+		if r := <-result; !errors.Is(r.err, relayctl.ErrUnavailable) && !errors.Is(r.err, relayctl.ErrEnded) {
 			t.Fatalf("create: %v", r.err)
-		} else if r.err == nil && g.r.Run.RoomServer(r.key) != nil {
-			t.Fatal("the room outlived the reset")
 		}
 		if !done(m.Done()) || len(roomDirs(t, g.r.Dir)) != 0 {
 			t.Fatalf("%d room directories after the reset", len(roomDirs(t, g.r.Dir)))

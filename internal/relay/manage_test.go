@@ -730,13 +730,11 @@ func TestManageListPages(t *testing.T) {
 		check(rooms(t, m))
 		time.Sleep(2 * time.Second)
 		// A list that never holds still is an error, not a wrong list.
-		n := byte(3)
-		for _, at := range []time.Duration{250, 650, 1050} {
+		for i, at := range []time.Duration{250, 650, 1050} {
 			time.AfterFunc(at*time.Millisecond, func() {
-				if err := g.r.Run.DeleteRoom(roomID(n)); err != nil {
+				if err := g.r.Run.DeleteRoom(roomID(byte(3 + i))); err != nil {
 					t.Error(err)
 				}
-				n++
 			})
 		}
 		if _, err := m.List(ctx); !errors.Is(err, relayctl.ErrListChanged) {
