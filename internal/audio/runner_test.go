@@ -5,8 +5,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+// devicePeriod is how often a fake device delivers audio (WASAPI: 10 ms). The
+// runner sees a stop, a new device or an error when the next period ends.
+const devicePeriod = 10 * time.Millisecond
 
 type fakeSession struct {
 	id     string
@@ -23,7 +28,7 @@ func (s *fakeSession) Pump(d time.Duration) error {
 		return *e
 	}
 	s.pumps.Add(1)
-	time.Sleep(time.Millisecond)
+	time.Sleep(min(d, devicePeriod))
 	return nil
 }
 
@@ -74,148 +79,207 @@ func (e *fakeEnv) stateList() []State {
 	return append([]State(nil), e.states...)
 }
 
+// runner is a runner over the fake device with the product's timings. The
+// tests that use it run in a synctest bubble, where those cost no real time.
 func (e *fakeEnv) runner() *runner {
 	return newRunner(runnerConfig{
 		open:      e.open,
 		defaultID: func() (string, error) { e.mu.Lock(); defer e.mu.Unlock(); return e.defaultID, nil },
 		onState:   e.onState,
-		retry:     20 * time.Millisecond,
-		poll:      30 * time.Millisecond,
-		pumpWait:  5 * time.Millisecond,
 	})
 }
 
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timeout waiting for %s", what)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+// after lets d pass and then waits until the runner is blocked again.
+func after(d time.Duration) {
+	time.Sleep(d)
+	synctest.Wait()
+}
+
+func running(r *runner, id string) bool {
+	st := r.State()
+	return st.Phase == PhaseRunning && st.DeviceID == id
 }
 
 func TestRunnerStartStop(t *testing.T) {
-	env := &fakeEnv{defaultID: "A"}
-	r := env.runner()
-	r.Start(DefaultDeviceID)
-	waitFor(t, "running", func() bool { return r.State().Phase == PhaseRunning })
-	if st := r.State(); st.DeviceID != "A" || st.DeviceName != "name-A" {
-		t.Fatalf("%+v", st)
-	}
-	r.Stop()
-	if !env.last().closed.Load() {
-		t.Fatal("session not closed")
-	}
-	if r.State().Phase != PhaseStopped {
-		t.Fatalf("state %v", r.State())
-	}
-	r.Stop() // idempotent
-	// Restart works.
-	r.Start("B")
-	waitFor(t, "running again", func() bool { return r.State().Phase == PhaseRunning && r.State().DeviceID == "B" })
-	r.Stop()
+	synctest.Test(t, func(t *testing.T) {
+		env := &fakeEnv{defaultID: "A"}
+		r := env.runner()
+		r.Start(DefaultDeviceID)
+		synctest.Wait()
+		if st := r.State(); st.Phase != PhaseRunning || st.DeviceID != "A" || st.DeviceName != "name-A" {
+			t.Fatalf("%+v", st)
+		}
+		r.Stop()
+		if !env.last().closed.Load() {
+			t.Fatal("session not closed")
+		}
+		if r.State().Phase != PhaseStopped {
+			t.Fatalf("state %v", r.State())
+		}
+		r.Stop() // idempotent
+		// Restart works.
+		r.Start("B")
+		synctest.Wait()
+		if !running(r, "B") {
+			t.Fatalf("not running again: %+v", r.State())
+		}
+		r.Stop()
+	})
 }
 
 func TestRunnerRetriesUntilDeviceAppears(t *testing.T) {
-	env := &fakeEnv{defaultID: "A", openErr: ErrNoDevice}
-	r := env.runner()
-	r.Start(DefaultDeviceID)
-	waitFor(t, "retrying", func() bool { return r.State().Phase == PhaseRetrying })
-	if !errors.Is(r.State().Err, ErrNoDevice) {
-		t.Fatalf("err %v", r.State().Err)
-	}
-	waitFor(t, "several attempts", func() bool { return env.openCount() >= 4 })
-	env.setErr(nil)
-	waitFor(t, "running", func() bool { return r.State().Phase == PhaseRunning })
-	r.Stop()
-	// The retry state was reported exactly once (no callback spam).
-	n := 0
-	for _, s := range env.stateList() {
-		if s.Phase == PhaseRetrying {
-			n++
+	synctest.Test(t, func(t *testing.T) {
+		env := &fakeEnv{defaultID: "A", openErr: ErrNoDevice}
+		r := env.runner()
+		r.Start(DefaultDeviceID)
+		synctest.Wait()
+		if st := r.State(); st.Phase != PhaseRetrying || !errors.Is(st.Err, ErrNoDevice) {
+			t.Fatalf("%+v", st)
 		}
-	}
-	if n != 1 {
-		t.Errorf("retry state reported %d times", n)
-	}
+		after(1750 * time.Millisecond) // attempts at 0, 0.5, 1 and 1.5 s
+		if n := env.openCount(); n != 4 {
+			t.Fatalf("%d attempts in 1.75 s, want 4", n)
+		}
+		env.setErr(nil)
+		if r.State().Phase != PhaseRetrying {
+			t.Fatalf("running before the next attempt: %+v", r.State())
+		}
+		after(500 * time.Millisecond)
+		if !running(r, "A") {
+			t.Fatalf("not running: %+v", r.State())
+		}
+		r.Stop()
+		// The retry state was reported exactly once (no callback spam).
+		n := 0
+		for _, s := range env.stateList() {
+			if s.Phase == PhaseRetrying {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("retry state reported %d times", n)
+		}
+	})
 }
 
 func TestRunnerReopensAfterDeviceLoss(t *testing.T) {
-	env := &fakeEnv{defaultID: "A"}
-	r := env.runner()
-	r.Start("A")
-	waitFor(t, "running", func() bool { return r.State().Phase == PhaseRunning })
-	s1 := env.last()
-	lost := error(ErrDeviceLost)
-	s1.fail.Store(&lost)
-	waitFor(t, "retrying", func() bool { return r.State().Phase == PhaseRetrying })
-	if !s1.closed.Load() {
-		t.Error("lost session not closed")
-	}
-	waitFor(t, "reopened", func() bool { return r.State().Phase == PhaseRunning && env.last() != s1 })
-	r.Stop()
+	synctest.Test(t, func(t *testing.T) {
+		env := &fakeEnv{defaultID: "A"}
+		r := env.runner()
+		r.Start("A")
+		after(devicePeriod / 2) // between two periods from here on
+		if !running(r, "A") {
+			t.Fatalf("not running: %+v", r.State())
+		}
+		s1 := env.last()
+		lost := error(ErrDeviceLost)
+		s1.fail.Store(&lost)
+		after(devicePeriod)
+		if r.State().Phase != PhaseRetrying {
+			t.Fatalf("state %+v", r.State())
+		}
+		if !s1.closed.Load() {
+			t.Error("lost session not closed")
+		}
+		after(490 * time.Millisecond) // just short of the retry interval
+		if env.openCount() != 1 {
+			t.Fatalf("reopened too early (%d opens)", env.openCount())
+		}
+		after(devicePeriod)
+		if !running(r, "A") || env.last() == s1 {
+			t.Fatalf("not reopened: %+v", r.State())
+		}
+		r.Stop()
+	})
 }
 
 func TestRunnerLiveDeviceChange(t *testing.T) {
-	env := &fakeEnv{defaultID: "A"}
-	r := env.runner()
-	r.Start("A")
-	waitFor(t, "running A", func() bool { return r.State().DeviceID == "A" && r.State().Phase == PhaseRunning })
-	r.SetDevice("B")
-	waitFor(t, "running B", func() bool { return r.State().DeviceID == "B" && r.State().Phase == PhaseRunning })
-	r.Stop()
+	synctest.Test(t, func(t *testing.T) {
+		env := &fakeEnv{defaultID: "A"}
+		r := env.runner()
+		r.Start("A")
+		synctest.Wait()
+		if !running(r, "A") {
+			t.Fatalf("not running on A: %+v", r.State())
+		}
+		r.SetDevice("B")
+		after(devicePeriod)
+		if !running(r, "B") {
+			t.Fatalf("not running on B: %+v", r.State())
+		}
+		r.Stop()
+	})
 }
 
 func TestRunnerFollowsDefault(t *testing.T) {
-	env := &fakeEnv{defaultID: "A"}
-	r := env.runner()
-	r.Start(DefaultDeviceID)
-	waitFor(t, "running A", func() bool { return r.State().DeviceID == "A" })
-	env.setDefault("B")
-	waitFor(t, "followed to B", func() bool { return r.State().DeviceID == "B" && r.State().Phase == PhaseRunning })
-	r.Stop()
+	synctest.Test(t, func(t *testing.T) {
+		env := &fakeEnv{defaultID: "A"}
+		r := env.runner()
+		r.Start(DefaultDeviceID)
+		after(time.Second + devicePeriod/2)
+		if !running(r, "A") {
+			t.Fatalf("not running on A: %+v", r.State())
+		}
+		env.setDefault("B")
+		after(time.Second - devicePeriod) // the default is polled every 2 s
+		if !running(r, "A") {
+			t.Fatalf("moved before the poll: %+v", r.State())
+		}
+		after(devicePeriod)
+		if !running(r, "B") {
+			t.Fatalf("did not follow to B: %+v", r.State())
+		}
+		r.Stop()
 
-	// An explicit device does not follow default changes.
-	env2 := &fakeEnv{defaultID: "A"}
-	r2 := env2.runner()
-	r2.Start("A")
-	waitFor(t, "running", func() bool { return r2.State().Phase == PhaseRunning })
-	env2.setDefault("B")
-	time.Sleep(120 * time.Millisecond)
-	if r2.State().DeviceID != "A" || env2.openCount() != 1 {
-		t.Errorf("explicit device moved: %+v opens=%d", r2.State(), env2.openCount())
-	}
-	r2.Stop()
+		// An explicit device does not follow default changes.
+		env2 := &fakeEnv{defaultID: "A"}
+		r2 := env2.runner()
+		r2.Start("A")
+		synctest.Wait()
+		env2.setDefault("B")
+		after(time.Minute)
+		if !running(r2, "A") || env2.openCount() != 1 {
+			t.Errorf("explicit device moved: %+v opens=%d", r2.State(), env2.openCount())
+		}
+		r2.Stop()
+	})
 }
 
 func TestRunnerStopDuringRetryIsPrompt(t *testing.T) {
-	env := &fakeEnv{openErr: ErrAccessDenied}
-	r := newRunner(runnerConfig{open: env.open, onState: env.onState, retry: 10 * time.Second})
-	r.Start(DefaultDeviceID)
-	waitFor(t, "retrying", func() bool { return r.State().Phase == PhaseRetrying })
-	start := time.Now()
-	r.Stop()
-	if d := time.Since(start); d > 500*time.Millisecond {
-		t.Fatalf("Stop took %v", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		env := &fakeEnv{openErr: ErrAccessDenied}
+		r := newRunner(runnerConfig{open: env.open, onState: env.onState, retry: 10 * time.Second})
+		r.Start(DefaultDeviceID)
+		synctest.Wait()
+		if r.State().Phase != PhaseRetrying {
+			t.Fatalf("state %+v", r.State())
+		}
+		start := time.Now()
+		r.Stop()
+		if d := time.Since(start); d != 0 {
+			t.Fatalf("Stop took %v, it waited for the retry timer", d)
+		}
+	})
 }
 
 func TestRunnerThreadInitCleanup(t *testing.T) {
-	var inited, cleaned atomic.Bool
-	env := &fakeEnv{defaultID: "A"}
-	r := newRunner(runnerConfig{
-		open:       env.open,
-		initThread: func() func() { inited.Store(true); return func() { cleaned.Store(true) } },
-		pumpWait:   5 * time.Millisecond,
+	synctest.Test(t, func(t *testing.T) {
+		var inited, cleaned atomic.Bool
+		env := &fakeEnv{defaultID: "A"}
+		r := newRunner(runnerConfig{
+			open:       env.open,
+			initThread: func() func() { inited.Store(true); return func() { cleaned.Store(true) } },
+		})
+		r.Start("A")
+		synctest.Wait()
+		if r.State().Phase != PhaseRunning {
+			t.Fatalf("state %+v", r.State())
+		}
+		r.Stop()
+		if !inited.Load() || !cleaned.Load() {
+			t.Fatal("thread hooks not run")
+		}
 	})
-	r.Start("A")
-	waitFor(t, "running", func() bool { return r.State().Phase == PhaseRunning })
-	r.Stop()
-	if !inited.Load() || !cleaned.Load() {
-		t.Fatal("thread hooks not run")
-	}
 }
 
 func TestHRESULTMapping(t *testing.T) {
