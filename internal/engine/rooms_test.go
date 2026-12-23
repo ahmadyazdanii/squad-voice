@@ -238,7 +238,7 @@ func isolation(t *testing.T, in, other int) {
 		return info.Locked && info.RulesVersion > 0 && info.RegistryVersion > 0 && h.SharePolicy == config.PolicyNobody &&
 			h.MusicPolicy == config.PolicyNobody && h.ShareUploadLimitKbps == 6000
 	})
-	if m := e.Snapshot().Host.Members; len(m) != 1 || m[0].Name != "Bob" {
+	if m := e.Snapshot().Host.Members; len(m) != 1 || m[0].Name != "Bob" || m[0].CanJoinWithoutOwner {
 		t.Fatalf("members of the acting room: %+v", m)
 	}
 	leave(t, bob, w.host)
