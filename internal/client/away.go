@@ -348,6 +348,14 @@ func (m *member) relayStatusLocked(hostUID uint8, now time.Time) {
 	if hostUID != 0 {
 		if !m.isHost && changed {
 			m.hostPeerLocked(hostUID)
+			// Still waiting to be let in, and the owner's session is another one
+			// than before (entering the room, or watching it from outside, under an
+			// ID that may have been used already): a channel from then is one it
+			// does not hold, and the join request sent over it reaches nobody.
+			if p := m.peers[hostUID]; p != nil && p.ch != nil && !p.acked && !m.rl.admitted {
+				p.restart = true
+				p.join.reset()
+			}
 		}
 	} else if !m.isHost {
 		m.rl.offer = nil // no owner: a list that waited for it is of no use
