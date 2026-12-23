@@ -440,7 +440,8 @@ func (a *App) roomRowView(gtx C, v engine.RoomView, last, busy bool) D {
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 		layout.Flexed(1, func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return a.label(gtx, roomLabel(v), 14, colText, bold, oneLine) }),
+				// Never cut: two names may differ only at the end.
+				layout.Rigid(func(gtx C) D { return a.label(gtx, roomLabel(v), 14, colText, bold) }),
 				layout.Rigid(func(gtx C) D { return a.label(gtx, state, 12.5, col) }),
 			)
 		}),
@@ -699,7 +700,13 @@ func (a *App) layoutRoomPage(gtx C, snap engine.Snapshot, s config.Settings) D {
 			return a.buttonIcon(gtx, &p.del, icDelete, "Delete room", btnGhost, 36, !busy)
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx C) D { return a.label(gtx, "Delete "+name+"?", 14, colText, bold) }),
+			layout.Rigid(func(gtx C) D {
+				question := "Delete " + name + "?"
+				if v.Sync == engine.RoomNotHere {
+					question = "Delete this room?"
+				}
+				return a.label(gtx, question, 14, colText, bold)
+			}),
 			layout.Rigid(sp(4).Layout),
 			layout.Rigid(func(gtx C) D { return a.sub(gtx, deleteText(v)) }),
 			layout.Rigid(sp(8).Layout),

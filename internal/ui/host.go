@@ -348,7 +348,7 @@ func (a *App) layoutInviteDialog(gtx C) D {
 								if st.expiry == i {
 									k = btnPrimary
 								}
-								return a.button(gtx, &st.exp[i], c.label, k, 40)
+								return a.compactButton(gtx, &st.exp[i], c.label, k)
 							}))
 						}
 						return layout.Flex{}.Layout(gtx, kids...)

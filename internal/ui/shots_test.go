@@ -393,6 +393,7 @@ func scenarios() []scenario {
 	out = append(out, musicScenarios()...)
 	out = append(out, updateScenarios()...)
 	out = append(out, roomScenarios()...)
+	out = append(out, roomScreens()...)
 	return append(out, relayScenarios()...)
 }
 

@@ -242,9 +242,14 @@ func TestGuestSeesNothingOfRooms(t *testing.T) {
 	sn := docRoom(false)
 	sn.RelayRoom = true
 	a := newShotApp(&fakeBackend{snap: sn})
+	// Even a request of a hosted room, if one were left over, is not for a guest.
+	stale := ask(gamesID, "Games", 1, "Bob")
+	stale.Here = true
+	appFB(a).reqs = []engine.JoinRequest{stale}
+	a.refreshData()
 	f := tall()
 	f.frame(a)
-	for _, not := range []string{"wants to join", "New room", "Invite to", "other room"} {
+	for _, not := range []string{"wants to join", "Games", "New room", "Invite to", "other room"} {
 		hasNot(t, f, not)
 	}
 	if a.badge(sn) != 0 || len(a.queue(sn)) != 0 {
