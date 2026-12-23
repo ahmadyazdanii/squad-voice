@@ -130,7 +130,10 @@ type Snapshot struct {
 	// it is a relay room whose owner is not here, so the members run it
 	// themselves (docs/02 2.15); names are the ones the owner signed.
 	RelayRoom, OwnerAway bool
-	SafetyCode           string
+	// RoomName is the owner's name of a room on a relay, for the owner and for
+	// those in it (empty: none; docs/14, 14.14).
+	RoomName   string
+	SafetyCode string
 	// EndReason is set after a session ended on its own or was left; the UI
 	// shows EndText until DismissEnded or the next Host or Join.
 	EndReason client.Reason
@@ -247,6 +250,9 @@ func (e *Engine) Snapshot() Snapshot {
 		mu, md := meter.MusicTotals()
 		s.Data = newDataView(meter.AllRates(time.Now()), tu, td, vu, vd, mu, md)
 	}
+	if rh != nil {
+		s.RoomName = e.hostedName(rh)
+	}
 	s.SharePickerRequests = e.sh.picker.Load()
 	s.MyShare = e.myShareView()
 	s.ShareCaps = e.shareCapsView(sess)
@@ -272,6 +278,9 @@ func (e *Engine) Snapshot() Snapshot {
 		return s
 	}
 	if s.Phase == PhaseConnected || s.Phase == PhaseReconnecting {
+		if !s.Hosting {
+			s.RoomName = st.RoomName
+		}
 		now := time.Now().UnixNano()
 		for _, u := range st.Roster {
 			v := UserView{

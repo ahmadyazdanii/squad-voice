@@ -38,6 +38,9 @@ type Room struct {
 	Registry, Rules []byte
 	Pass            []byte
 	MoveVersion     uint32
+	// NameDoc is the newest owner-signed name of the room (docs/14, 14.14). Label
+	// is something else: what this member's app calls the room.
+	NameDoc []byte
 }
 
 // Pinned reports whether the room carries the keys protocol v2 needs.
@@ -66,6 +69,7 @@ type roomJSON struct {
 	Rules      string    `json:"rules,omitempty"`
 	Pass       string    `json:"pass,omitempty"`
 	MoveVer    uint32    `json:"moveVersion,omitempty"`
+	NameDoc    string    `json:"nameDoc,omitempty"`
 }
 
 // RoomStore persists rooms.json. Safe for concurrent use.
@@ -106,7 +110,7 @@ func OpenRoomStore(path string) (*RoomStore, error) {
 		for _, f := range []struct {
 			dst *[]byte
 			src string
-		}{{&r.Registry, j.Registry}, {&r.Rules, j.Rules}, {&r.Pass, j.Pass}} {
+		}{{&r.Registry, j.Registry}, {&r.Rules, j.Rules}, {&r.Pass, j.Pass}, {&r.NameDoc, j.NameDoc}} {
 			if f.src == "" {
 				continue
 			}
@@ -198,6 +202,7 @@ func (rs *RoomStore) upsertLocked(r Room) error {
 		r.Registry = newerDocument(old.Registry, r.Registry, e2e.PeekRegistryVersion)
 		r.Rules = newerDocument(old.Rules, r.Rules, e2e.PeekRulesVersion)
 		r.MoveVersion = max(old.MoveVersion, r.MoveVersion)
+		r.NameDoc = newerDocument(old.NameDoc, r.NameDoc, e2e.PeekRoomNameVersion)
 	}
 	rs.rooms[r.HostKey] = r
 	if err := rs.saveLocked(); err != nil {
@@ -250,7 +255,8 @@ func (rs *RoomStore) saveLocked() error {
 	f := roomFile{Version: 1}
 	for _, r := range rs.rooms {
 		j := roomJSON{HostKey: r.ID(), Label: r.Label, LastJoined: r.LastJoined, Relay: r.Relay, MoveVer: r.MoveVersion,
-			Registry: hex.EncodeToString(r.Registry), Rules: hex.EncodeToString(r.Rules), Pass: hex.EncodeToString(r.Pass)}
+			Registry: hex.EncodeToString(r.Registry), Rules: hex.EncodeToString(r.Rules), Pass: hex.EncodeToString(r.Pass),
+			NameDoc: hex.EncodeToString(r.NameDoc)}
 		if r.Pinned() {
 			j.HostSign, j.HostDevice, j.RoomID = hex.EncodeToString(r.HostSign[:]), hex.EncodeToString(r.HostDevice[:]), hex.EncodeToString(r.RoomID[:])
 		}

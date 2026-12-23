@@ -392,7 +392,7 @@ func (e *Engine) onRelayMove(mv *e2e.RelayMove, signed []byte) {
 	}
 	nr := old
 	nr.HostKey, nr.Candidates, nr.Relay, nr.MoveVersion = a.Key, a.Candidates, true, mv.Version
-	nr.Registry, nr.Rules, nr.Pass = nil, nil, nil
+	nr.Registry, nr.Rules, nr.Pass, nr.NameDoc = nil, nil, nil, nil
 	// The saved room keeps its label and its place in the list (LastJoined is
 	// the order); only where it lives changes.
 	// Volumes and mutes are kept per host key; the people are the same. They go
@@ -449,6 +449,9 @@ type relayHost struct {
 	guests map[[32]byte]*guestInfo
 	codes  map[[8]byte]string
 	errStr string
+
+	// name is the signed room name the session hands to the members (nil: none).
+	name atomic.Pointer[[]byte]
 
 	kick chan struct{}
 	stop chan struct{}
@@ -530,8 +533,42 @@ func (rh *relayHost) rules() hostdocs.Rules {
 		VideoLimitKbps: pol.VideoLimitKbps, Locked: locked}
 }
 
+// ownName is what the owner called this room (empty: nothing). It never falls
+// back to the relay's label, which is the owner's alone.
+func ownName(rel relaystore.Relay, room e2e.RoomID) string {
+	if room == rel.Room {
+		return rel.Name
+	}
+	sub, _ := rel.Further(room)
+	return sub.Name
+}
+
+// hostedName is ownName of the hosted room as saved now. e.mu must not be held.
+func (e *Engine) hostedName(rh *relayHost) string {
+	rs, err := e.relayStore()
+	if err != nil {
+		return ""
+	}
+	rel, ok := rs.Get(rh.rel.Key)
+	if !ok {
+		return ""
+	}
+	return ownName(rel, rh.room.ID())
+}
+
+// signName keeps the signed name of the hosted room current. It is for the
+// members alone: the relay is never given it.
+func (rh *relayHost) signName() {
+	signed, err := rh.docs.RoomName(rh.e.hostedName(rh))
+	if err != nil {
+		rh.e.log.Warn("signing the room name failed", "err", err)
+	}
+	rh.name.Store(&signed)
+}
+
 // syncDocs signs what changed and makes the relay hold the newest documents.
 func (rh *relayHost) syncDocs() {
+	rh.signName()
 	if _, _, err := rh.docs.UpdateRegistryFrom(rh.members().List); err != nil {
 		rh.e.log.Warn("signing the member registry failed", "err", err)
 	}
@@ -844,6 +881,12 @@ func (e *Engine) hostRelay(id string, roomID e2e.RoomID, carry *hostCarry) error
 			reg, _ := docs.Registry()
 			rules, _ := docs.Rules()
 			return reg, rules
+		},
+		RoomName: func() []byte {
+			if p := rh.name.Load(); p != nil {
+				return *p
+			}
+			return nil
 		},
 	}
 	m := new(udpsock.Meter)

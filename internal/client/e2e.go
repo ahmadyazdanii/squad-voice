@@ -1395,7 +1395,8 @@ func (m *member) onPlainLocked(p *peer, pt []byte, now time.Time) bool {
 		p.acked = mb != nil && mb.Identity.Equal(m.self)
 		m.offerRosterLocked(r, now)
 		return true
-	case e2e.MsgDocHave, e2e.MsgDocRegistry, e2e.MsgDocRules, e2e.MsgGuestPass, e2e.MsgPassEnd:
+	case e2e.MsgDocHave, e2e.MsgDocRegistry, e2e.MsgDocRules, e2e.MsgGuestPass, e2e.MsgPassEnd,
+		e2e.MsgDocName, e2e.MsgNameHave:
 		return m.onDocLocked(p, typ, pt, now)
 	case e2e.MsgRelayMove:
 		return m.onMoveLocked(p, pt)

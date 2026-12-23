@@ -807,6 +807,10 @@ Each sealed plaintext is one type byte and a fixed layout; every decoder demands
 | `12` | DocRules | member to member | the signed rules |
 | `13` | GuestPass | owner to guest, guest to member | the signed guest pass (2.15.6) |
 | `14` | PassEnd | guest to member | pass ID(8): the guest is leaving |
+| `15` | DocName | admitted to admitted | the signed room name (2.14) |
+| `16` | NameHave | the answer to a DocName | name version(4) |
+
+A client ignores a message of a type it does not know: the channel stays as it was. Clients up to 2.1.3 do so with 15 and 16.
 
 The sender user ID inside a key message must be the user ID whose channel it arrived on, so a forwarder that swaps IDs only causes failures. A key is accepted only from a member of the current list, on the channel of the device the list holds under that ID.
 
@@ -860,6 +864,17 @@ The host signs them; in local mode it keeps them, and in relay mode the owner pu
 - **Owner's passes file**: the passes the owner issued and that have not ended are kept in `guestpasses.json` (signed, in hex, at most 256). A missing or damaged file counts as no passes, and then every pass ever issued is dead: the minimum goes to the next number to be issued. The owner's counter for passes (`room.json`) is stored ahead of use, like the registry and rules versions.
 
 A new version is signed only when the content or the list of ended passes changes.
+
+**Room name** (relay rooms only, docs/14 14.14). A third document of the same kind, with the label `"squadvoice e2e v2 room name"`:
+
+```
+format(1)=1 | room(8) | version(4 BE) | owner X25519(32) | owner Ed25519(32) | nameLen(1) | name
+signature(64) = Ed25519("squadvoice e2e v2 room name" || everything above)
+```
+
+143 to 174 bytes. The name is 1 to 32 bytes of valid UTF-8 that the text cleaning of names leaves unchanged (2.9.5): no control or hidden characters. Decoders demand the exact length. A member takes a name only if the pinned owner signed it, it is for this room and its version is higher than the one held (version 0 never); it saves the signed document with the room. The owner signs a new version only when the name changes; the counter is `nameReserved` in `room.json` and the document is `roomname.sig`.
+
+**The relay is never given it.** It goes only as a pairwise message (2.12.3, type 15), from the owner's session and from every member that holds it, and only to a person who is admitted: one in the owner's member list, or verified while the owner is away (2.15.2), on the channel of that device. It is repeated on the schedule of 2.12.3 until the peer sends NameHave (16) with that version or a higher one, or sends a name of that version or higher itself. A receiver answers a DocName at most once per 200 ms on a channel. A peer that never answers (up to 2.1.3) is sent the name every 10 s.
 
 ## 2.13 Private relay additions
 

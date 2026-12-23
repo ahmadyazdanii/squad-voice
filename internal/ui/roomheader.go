@@ -15,8 +15,11 @@ import (
 // icon buttons on the right: share, music, the host panel (the crown, host
 // only) and settings.
 
-// roomTitle is "Your room", or the host's name.
+// roomTitle is the room's name, or without one "Your room" or the host's name.
 func roomTitle(snap engine.Snapshot) string {
+	if snap.RoomName != "" {
+		return ltr(snap.RoomName)
+	}
 	if snap.Hosting {
 		return "Your room"
 	}

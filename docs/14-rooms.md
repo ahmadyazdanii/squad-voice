@@ -85,7 +85,7 @@ A new handshake mode, `ModeManage` (3), sent to the first room's key and accepte
 
 - CreateRoom is idempotent per room ID, so a lost answer creates no second room.
 - The first room cannot be deleted, only locked and emptied: its key is the relay's address.
-- **Names.** The relay never sees a room name. The owner's app keeps it, and gives it to members end to end as a new signed document (room ID, version, name) that members pass to each other like the registry. 2.1.x clients must ignore the unknown message type and show no name; a test against a 2.1.3 client checks this.
+- **Names** (14.14). The relay never sees a room name. The owner's app keeps it, and gives it to members end to end as a new signed document (room ID, version, name) that members pass to each other like the registry. 2.1.x clients must ignore the unknown message type and show no name; a test against a 2.1.3 client checks this.
 
 ### Approving people while the owner is elsewhere
 
@@ -235,3 +235,23 @@ Before anything is signed, a record goes to `approvals.json` in the room's direc
 | Claimed relays share the first room's files (as before), so another relay may briefly get a registry that is taken back a moment later | The first room is one room on every relay |
 | A relay gives up on a waiting person after its waiting timeout, however often the owner comes and goes | As before |
 | A guest on an older version who waits while the owner enters a room a second time is not listed there until they join again | The fix is in the client library |
+
+## 14.14 The room's name
+
+Members see the name the owner gave the room. The formats and the rules of who gets it are in 2.14 of the protocol.
+
+| Topic | Behaviour |
+|---|---|
+| Which name | The first room: the owner's own name for it, never the relay's label. A further room: its name. A room without a name, and a room hosted on this PC, has none |
+| Where it goes | Signed by the owner, member to member over the pairwise channels, like the registry, so that a member who comes while the owner is away learns it. Never to the relay, a log or an error text |
+| Who gets it | People who are admitted. Somebody who waits does not |
+| Renaming | In the room: the members get the new name at once. From outside: when the owner is next in the room |
+| Storage | Owner: `roomname.sig` in the room's directory. Member: `nameDoc` of the saved room in `rooms.json`, so an older name is not taken after a restart either |
+| The app | `Snapshot.RoomName`; the room's title shows it, and without one what it showed before |
+| Versions | 2.1.x ignores the message. A newer member in a room with an older owner shows no name, or the last one it saved from a newer owner |
+
+Limits:
+
+- An approval from outside does not hand over the name: the person still waits when the documents go to them, and afterwards the manage session cannot reach them. They learn it from another member, or from the owner in the room.
+- A person who was removed keeps the names they were given. As with keys, a member that has not yet seen the newer registry may still send them a newer one while the owner is away.
+- If the owner's saved relays are lost, the name is too. Members keep showing the last one until the owner names the room again.

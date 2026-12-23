@@ -103,6 +103,10 @@ type HostConfig struct {
 	// (they are handed to the members, docs/02 2.15.4). It is polled and must
 	// not block.
 	Docs func() (registry, rules []byte)
+	// RoomName, if set, returns the signed name of a room on a relay (nil:
+	// none), which is handed to the members (docs/14, 14.14). It is polled and
+	// must not block.
+	RoomName func() []byte
 	// RelayMove, if set, returns the signed RelayMove to hand to the members
 	// that are in the room (nil: none; docs/02 2.15.8). It is polled.
 	RelayMove func() []byte
@@ -194,6 +198,8 @@ type Config struct {
 	// version of the newest RelayMove the room accepted.
 	Registry, Rules, GuestPass []byte
 	MoveVersion                uint32
+	// RoomName is the signed room name a member saved with the room.
+	RoomName []byte
 	// OnDocs is called (no lock held) when this member accepted a newer registry
 	// or rules, with the newest of both; OnGuestPass when it got its own pass.
 	OnDocs      func(registry, rules []byte)
@@ -292,6 +298,9 @@ type Status struct {
 	// RelayRoom: the room lives on a private relay. OwnerAway: the owner is not
 	// here and the members run the room themselves (docs/02 2.15).
 	RelayRoom, OwnerAway bool
+	// RoomName is the owner's name of a room on a relay as this session holds it
+	// (empty: none). It is never logged.
+	RoomName string
 	// HostRestarting: the host said it restarts for an update and the session
 	// waits for it (up to 3 minutes) instead of giving up.
 	HostRestarting bool
@@ -391,6 +400,7 @@ func (s *Session) ConnectInvite(code string) error {
 			r.HostSign == inv.HostSign && r.HostDevice == inv.HostDevice && r.RoomID == e2e.RoomID(inv.Room) {
 			if r.Relay {
 				s.cfg.Registry, s.cfg.Rules, s.cfg.GuestPass = r.Registry, r.Rules, r.Pass
+				s.cfg.RoomName = r.NameDoc
 			}
 			s.cfg.MoveVersion = max(s.cfg.MoveVersion, r.MoveVersion)
 		}
@@ -422,6 +432,7 @@ func (s *Session) ConnectRoom(r Room) error {
 	}
 	if r.Relay {
 		s.cfg.Registry, s.cfg.Rules, s.cfg.GuestPass, s.cfg.MoveVersion = r.Registry, r.Rules, r.Pass, r.MoveVersion
+		s.cfg.RoomName = r.NameDoc
 	}
 	s.cfg.MoveVersion = max(s.cfg.MoveVersion, r.MoveVersion)
 	return s.start(target{
@@ -547,6 +558,7 @@ func (s *Session) Status() Status {
 	names, code := s.rosterNames()
 	owners := s.rosterOwners()
 	away := s.Away()
+	_, roomName := s.roomName()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Status{
@@ -554,7 +566,7 @@ func (s *Session) Status() Status {
 		Roster:    s.displayRosterLocked(names, owners),
 		RTT:       time.Duration(s.rttMs.Load()) * time.Millisecond,
 		UpLossPct: int(s.upLoss.Load()) - 1, DownLossPct: s.downLoss(), UpJitterMs: int(s.upJitter.Load()), HostRestarting: s.hostRestarting() && s.state != StateConnected,
-		RelayRoom: s.tgt.relay, OwnerAway: away,
+		RelayRoom: s.tgt.relay, OwnerAway: away, RoomName: roomName,
 	}
 }
 
