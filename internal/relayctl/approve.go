@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"squadvoice/internal/e2e"
@@ -113,6 +114,11 @@ type ApproverConfig struct {
 	// ReceiptTimeout is how long Approve waits for the person to confirm the
 	// document (default 15 s).
 	ReceiptTimeout time.Duration
+	// RetryMax is the longest pause between two tries to reach a room that does
+	// not answer; the pause doubles from 1 s up to it (default 5 s). A relay
+	// older than room management never answers, so an app that may run for hours
+	// makes this long.
+	RetryMax time.Duration
 }
 
 const (
@@ -178,6 +184,10 @@ type Approver struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+	// wake ends a pause between two tries (Redial); abandoned makes the last
+	// session end without a word (Abandon).
+	wake      chan struct{}
+	abandoned atomic.Bool
 	// pushing lets one approval at a time sign and push, so that the versions of
 	// the registries reach the relay in the order they were made. A channel, not a
 	// mutex, so that a test on virtual time sees a waiter as blocked.
@@ -212,11 +222,14 @@ func StartApprover(cfg ApproverConfig) (*Approver, error) {
 	if cfg.ReceiptTimeout <= 0 {
 		cfg.ReceiptTimeout = approveReceipt
 	}
+	if cfg.RetryMax <= 0 {
+		cfg.RetryMax = approveRedialUp
+	}
 	a := *cfg.Dial.Relay
 	a.Candidates = slices.Clone(a.Candidates)
 	cfg.Dial.Relay = &a
 	ap := &Approver{cfg: cfg, owner: e2e.PublicIdentity{X25519: cfg.Dial.Key.Public, Ed25519: bytes.Clone(cfg.Sign)},
-		pushing: make(chan struct{}, 1), since: map[uint32]time.Time{}, peers: map[uint8]*apPeer{},
+		wake: make(chan struct{}, 1), pushing: make(chan struct{}, 1), since: map[uint32]time.Time{}, peers: map[uint8]*apPeer{},
 		hello: map[uint8]time.Time{}, hs: map[uint8]*apBucket{}, busy: map[uint32]bool{}, changed: make(chan struct{})}
 	ap.ctx, ap.cancel = context.WithCancel(context.Background())
 	ap.wg.Add(1)
@@ -231,6 +244,23 @@ func (a *Approver) Close() {
 	a.wg.Wait()
 }
 
+// Abandon is Close without telling the relay. The relay keeps the session until
+// it has been silent too long, so who waits stays: it is for an owner who is
+// about to enter the room, or to approve from there again at once.
+func (a *Approver) Abandon() {
+	a.abandoned.Store(true)
+	a.Close()
+}
+
+// Redial ends the pause before the next try, if there is no session: somebody is
+// waiting for one.
+func (a *Approver) Redial() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (a *Approver) run() {
 	defer a.wg.Done()
 	backoff := time.Duration(0)
@@ -239,6 +269,7 @@ func (a *Approver) run() {
 			select {
 			case <-a.ctx.Done():
 				return
+			case <-a.wake:
 			case <-time.After(backoff):
 			}
 		}
@@ -246,7 +277,7 @@ func (a *Approver) run() {
 			backoff = 0 // it was up: dial again at once
 			continue
 		}
-		backoff = min(max(2*backoff, approveRedial), approveRedialUp)
+		backoff = min(max(2*backoff, approveRedial), a.cfg.RetryMax)
 	}
 }
 
@@ -290,7 +321,11 @@ func (a *Approver) session() bool {
 		}
 	}
 	ended := m.Err()
-	m.Close()
+	if a.abandoned.Load() {
+		m.abandon()
+	} else {
+		m.Close()
+	}
 	a.mu.Lock()
 	a.epoch++
 	a.m, a.ctl = nil, nil

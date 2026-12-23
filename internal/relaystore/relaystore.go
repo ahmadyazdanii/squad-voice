@@ -52,7 +52,22 @@ type Relay struct {
 	// Rooms are the rooms of this relay besides the first one, which is Room with
 	// the key Key (docs/14).
 	Rooms []SubRoom
+	// Name is what the owner calls the first room (empty: the label).
+	Name string
+	// Creating are further rooms the relay may have been asked for and whose
+	// creation is not finished: the ID is stored before the relay is asked, so
+	// that asking again makes no second room.
+	Creating []PendingRoom
 }
+
+// PendingRoom is a further room that is being created.
+type PendingRoom struct {
+	Room e2e.RoomID
+	Name string
+}
+
+// ErrDamaged: the file is there and is not a relay list this version can read.
+var ErrDamaged = errors.New("relaystore: damaged file")
 
 // SubRoom is one further room of a relay.
 type SubRoom struct {
@@ -105,11 +120,13 @@ type relayJSON struct {
 	Move       string    `json:"move,omitempty"`
 	Announcing bool      `json:"announcing,omitempty"`
 	Rooms      []subJSON `json:"rooms,omitempty"`
+	Name       string    `json:"name,omitempty"`
+	Creating   []subJSON `json:"creating,omitempty"`
 }
 
 type subJSON struct {
 	Room string `json:"room"`
-	Key  string `json:"key"`
+	Key  string `json:"key,omitempty"`
 	Name string `json:"name,omitempty"`
 }
 
@@ -137,52 +154,61 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	if len(data) > maxFile {
-		return nil, errors.New("relaystore: file too large")
+		return nil, fmt.Errorf("%w: too large", ErrDamaged)
 	}
 	var f fileJSON
 	if err := json.Unmarshal(data, &f); err != nil || f.Version != 1 || len(f.Relays) > MaxRelays {
-		return nil, errors.New("relaystore: damaged file")
+		return nil, ErrDamaged
 	}
 	for _, j := range f.Relays {
 		a, err := relaywire.DecodeAddress(j.Addr)
 		if err != nil {
-			return nil, errors.New("relaystore: damaged file")
+			return nil, ErrDamaged
 		}
-		r := Relay{Addr: j.Addr, Key: a.Key, Candidates: a.Candidates, Label: j.Label, Claimed: j.Claimed, Announcing: j.Announcing}
+		r := Relay{Addr: j.Addr, Key: a.Key, Candidates: a.Candidates, Label: j.Label, Claimed: j.Claimed, Announcing: j.Announcing, Name: j.Name}
 		rb, err := hex.DecodeString(j.Room)
 		if err != nil || len(rb) != len(r.Room) {
-			return nil, errors.New("relaystore: damaged file")
+			return nil, ErrDamaged
 		}
 		copy(r.Room[:], rb)
 		if j.Move != "" {
 			if r.Move, err = hex.DecodeString(j.Move); err != nil {
-				return nil, errors.New("relaystore: damaged file")
+				return nil, ErrDamaged
 			}
 		}
 		for _, sj := range j.Rooms {
 			var sub SubRoom
 			id, err := hex.DecodeString(sj.Room)
 			if err != nil || len(id) != len(sub.Room) {
-				return nil, errors.New("relaystore: damaged file")
+				return nil, ErrDamaged
 			}
 			key, err := hex.DecodeString(sj.Key)
 			if err != nil || len(key) != len(sub.Key) {
-				return nil, errors.New("relaystore: damaged file")
+				return nil, ErrDamaged
 			}
 			copy(sub.Room[:], id)
 			copy(sub.Key[:], key)
 			sub.Name = sj.Name
 			r.Rooms = append(r.Rooms, sub)
 		}
+		for _, sj := range j.Creating {
+			p := PendingRoom{Name: sj.Name}
+			id, err := hex.DecodeString(sj.Room)
+			if err != nil || len(id) != len(p.Room) {
+				return nil, ErrDamaged
+			}
+			copy(p.Room[:], id)
+			r.Creating = append(r.Creating, p)
+		}
 		if s.checkRoomsLocked(r) != nil {
-			return nil, errors.New("relaystore: damaged file")
+			return nil, ErrDamaged
 		}
 		s.relays[r.Key] = r
 	}
 	for id, v := range f.Reserved {
 		b, err := hex.DecodeString(id)
 		if err != nil || len(b) != 32 {
-			return nil, errors.New("relaystore: damaged file")
+			return nil, ErrDamaged
 		}
 		var k [32]byte
 		copy(k[:], b)
@@ -207,6 +233,7 @@ func clone(r Relay) Relay {
 	r.Candidates = append([]netip.AddrPort(nil), r.Candidates...)
 	r.Move = bytes.Clone(r.Move)
 	r.Rooms = slices.Clone(r.Rooms)
+	r.Creating = slices.Clone(r.Creating)
 	return r
 }
 
@@ -215,7 +242,7 @@ func clone(r Relay) Relay {
 // another room of any relay.
 func (s *Store) checkRoomsLocked(r Relay) error {
 	bad := errors.New("relaystore: invalid room list")
-	if len(r.Rooms) > MaxSubRooms {
+	if len(r.Rooms)+len(r.Creating) > MaxSubRooms || len(r.Name) > MaxRoomName {
 		return bad
 	}
 	ids := map[e2e.RoomID]bool{{}: true, r.Room: true}
@@ -234,6 +261,12 @@ func (s *Store) checkRoomsLocked(r Relay) error {
 			return bad
 		}
 		ids[sub.Room], keys[sub.Key] = true, true
+	}
+	for _, p := range r.Creating {
+		if ids[p.Room] || len(p.Name) > MaxRoomName {
+			return bad
+		}
+		ids[p.Room] = true
 	}
 	return nil
 }
@@ -276,6 +309,31 @@ func (s *Store) Upsert(r Relay) error {
 		return err
 	}
 	return nil
+}
+
+// Update changes a saved relay in one step, so that two changes made at the same
+// time cannot undo each other. An error of f, or of saving, changes nothing.
+func (s *Store) Update(key [32]byte, f func(*Relay) error) (Relay, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, ok := s.relays[key]
+	if !ok {
+		return Relay{}, errors.New("relaystore: unknown relay")
+	}
+	n := clone(old)
+	if err := f(&n); err != nil {
+		return Relay{}, err
+	}
+	n.Key = key
+	if err := s.checkRoomsLocked(n); err != nil {
+		return Relay{}, err
+	}
+	s.relays[key] = clone(n)
+	if err := s.saveLocked(); err != nil {
+		s.relays[key] = old
+		return Relay{}, err
+	}
+	return n, nil
 }
 
 // Remove forgets a relay (the relay itself is not told).
@@ -330,6 +388,10 @@ func (s *Store) saveLocked() error {
 		}
 		for _, sub := range r.Rooms {
 			j.Rooms = append(j.Rooms, subJSON{Room: hex.EncodeToString(sub.Room[:]), Key: hex.EncodeToString(sub.Key[:]), Name: sub.Name})
+		}
+		j.Name = r.Name
+		for _, p := range r.Creating {
+			j.Creating = append(j.Creating, subJSON{Room: hex.EncodeToString(p.Room[:]), Name: p.Name})
 		}
 		f.Relays = append(f.Relays, j)
 	}

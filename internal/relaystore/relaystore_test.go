@@ -1,6 +1,7 @@
 package relaystore
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -220,5 +221,56 @@ func TestFurtherRooms(t *testing.T) {
 	}
 	if got, _ := s.Get(a.Key); len(got.Rooms) != 1 || len(s.List()) != 1 {
 		t.Fatalf("a refused change was kept: %+v", s.List())
+	}
+}
+
+// The owner's names and the rooms still being made are kept, and Update changes
+// one relay as a whole or not at all.
+func TestNamesAndUnfinishedRooms(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relays.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := testRelay(t, "a")
+	if err := s.Upsert(r); err != nil {
+		t.Fatal(err)
+	}
+	id := e2e.RoomID{9}
+	if _, err := s.Update(r.Key, func(r *Relay) error {
+		r.Name, r.Creating = "Home", []PendingRoom{{Room: id, Name: "Film"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := again.Get(r.Key)
+	if got.Name != "Home" || len(got.Creating) != 1 || got.Creating[0] != (PendingRoom{Room: id, Name: "Film"}) {
+		t.Fatalf("reloaded: %q %+v", got.Name, got.Creating)
+	}
+	before, _ := os.ReadFile(path)
+	refused := errors.New("no")
+	if _, err := s.Update(r.Key, func(r *Relay) error { r.Name = "x"; return refused }); err != refused {
+		t.Fatalf("update: %v", err)
+	}
+	// The same ID twice is not a room list.
+	if _, err := s.Update(r.Key, func(r *Relay) error {
+		r.Creating = []PendingRoom{{Room: id}, {Room: id}}
+		return nil
+	}); err == nil {
+		t.Fatal("a room twice")
+	}
+	after, _ := os.ReadFile(path)
+	if got, _ := s.Get(r.Key); got.Name != "Home" || string(before) != string(after) {
+		t.Fatalf("changed by a refused update: %q", got.Name)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(path); !errors.Is(err, ErrDamaged) {
+		t.Fatalf("damaged: %v", err)
 	}
 }

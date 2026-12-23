@@ -108,6 +108,9 @@ type Room struct {
 	members *members.Store
 	state   *roomstate.State
 	pol     policyStore
+
+	undoMu sync.Mutex
+	undos  []Undo // only when the room lives in memory
 }
 
 // ID returns the room ID.
