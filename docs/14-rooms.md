@@ -101,7 +101,7 @@ Today a relay accepts an invite only while the owner is in that room, and the ow
 
 - One state per room instead of one per app: members, epoch counters, registry and rules versions, guest passes, share and music policy, video limit, lock. Today `members.json`, `room.json`, `guestpasses.json` and the policies in the settings serve every room the user hosts. The existing files become the first room's.
 - **Per room, not per app, matters for isolation:** with one shared `members.json`, remembering a person in room A would put them in room B's registry. This must be separated before the app can create a second room.
-- A relay in **Host a room** shows its rooms: enter, invite, members, rules, rename, delete, and **New room**. Deleting asks for confirmation and says how many people lose access.
+- A relay's card on the home screen lists its rooms. The sheet of a room has enter, invite, rename and delete; members and rules are managed inside the room; **New room** makes another one. Deleting asks for confirmation and says how many people lose access.
 - Requests from all rooms appear in one place, each with its room name. The safety code dialog names the room, so that a person is not admitted to the wrong one.
 - An invite is always made for one named room, shown next to the code.
 

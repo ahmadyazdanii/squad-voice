@@ -96,8 +96,8 @@ func (f *fakeBackend) Changes() <-chan struct{}    { return nil }
 func (f *fakeBackend) Rooms() []client.Room        { return f.rooms }
 func (f *fakeBackend) Host() error                 { f.rec("host"); return nil }
 func (f *fakeBackend) Join(string) error           { return nil }
-func (f *fakeBackend) JoinRoom(string) error       { return nil }
-func (f *fakeBackend) RemoveRoom(string)           {}
+func (f *fakeBackend) JoinRoom(id string) error    { f.rec("joinroom %s", id); return nil }
+func (f *fakeBackend) RemoveRoom(id string)        { f.rec("removeroom %s", id) }
 func (f *fakeBackend) HostOnRelay(id string) error { f.rec("hostrelay %s", id); return f.hostErr }
 func (f *fakeBackend) SetPortMapping(v string)     { f.rec("portmapping %s", v) }
 func (f *fakeBackend) SetMemberCanJoinWithoutOwner(k [32]byte, can bool) error {
@@ -620,13 +620,16 @@ func TestDocScreenshots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Home: two saved rooms.
-	home := newShotApp(&fakeBackend{rooms: []client.Room{
+	// Home: the rooms of a relay, this PC and a friend's room.
+	hb := &fakeBackend{rooms: []client.Room{
 		{HostKey: [32]byte{1}, Label: "Mehdi's room", LastJoined: time.Now().Add(-3 * time.Hour)},
-		{HostKey: [32]byte{2}, Label: "Friday squad", LastJoined: time.Now().Add(-5 * 24 * time.Hour)},
-	}})
-	home.home.join.SetText("SQ1-ABCDEFGHJKMNPQRSTVWXYZ0123456789")
-	shotCrop(t, dir, "home", 420, 640, 0, home)
+	}}
+	hb.relays = []engine.RelayView{{ID: "r1", Label: "Home relay"}}
+	hb.relayViews = map[string][]engine.RoomView{"r1": threeRooms()}
+	hb.relayViews["r1"][2].Waiting = 1
+	home := newShotApp(hb)
+	home.cfg.Update(func(s *config.Settings) { s.HostOn, s.HostRoom = "r1", hexID(gamesID) })
+	shotCrop(t, dir, "home", 420, 700, 0, home)
 
 	// Room: speakers, one sharing, music playing.
 	sn := docRoom(false)

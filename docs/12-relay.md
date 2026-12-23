@@ -67,7 +67,7 @@ If a systemd relay and a Docker container both exist, the script warns that they
 
 **The result**
 
-The script prints the **relay address** (starts with `SQR1-`) and a **claim code**, and it shows them on the terminal only: it never writes them to a file or a log. In the app, click **Host a room**, then **Add a relay**, paste both, and follow section 12.5 (Claim). The claim code works once, for 10 minutes.
+The script prints the **relay address** (starts with `SQR1-`) and a **claim code**, and it shows them on the terminal only: it never writes them to a file or a log. In the app, click **Add a relay** on the home screen, paste both, and follow section 12.5 (Claim). The claim code works once, for 10 minutes.
 
 Remember the cloud firewall. If your provider has a firewall or security group, it must allow the UDP port too.
 
@@ -197,7 +197,7 @@ The image is `distroless/static`, runs as user 65532 and holds only the binary. 
 
 ## 12.5 Claim
 
-In the app click **Host a room**, then **Add a relay** (or **Settings → Hosting → Add a relay**), paste the **Relay address** and the **Claim code**, optionally give it a **Name**, and click **Claim** (it can take up to 20 seconds). The address and the code fields show dots; the code leaves the field when you click **Claim** and is never saved. If the app says "The relay did not answer", the address or the code is wrong, the code expired or was used, or the relay is not reachable: the relay stays silent in all those cases. Then **Host here** on the relay's row starts the room on it. The claim code is single use and valid for **10 minutes**; the relay never stores the code, only a key and a hash derived from it. The app opens a claim session, sends its signing key and a room ID, and the relay stores the device as owner. From then on the relay accepts the owner only by its device key. **Settings → Hosting → Private relays** has **Rename** and **Remove**; removing only forgets the relay in the app, and `reset-owner` is what frees it. If the code expired or was lost, `squadvoice-relay reset-owner` makes a new one.
+In the app click **Add a relay** on the home screen (or **Settings → Hosting → Add a relay**), paste the **Relay address** and the **Claim code**, optionally give it a **Name**, and click **Claim** (it can take up to 20 seconds). The address and the code fields show dots; the code leaves the field when you click **Claim** and is never saved. If the app says "The relay did not answer", the address or the code is wrong, the code expired or was used, or the relay is not reachable: the relay stays silent in all those cases. Then **Enter** on the room in the relay's card starts the room on it. The claim code is single use and valid for **10 minutes**; the relay never stores the code, only a key and a hash derived from it. The app opens a claim session, sends its signing key and a room ID, and the relay stores the device as owner. From then on the relay accepts the owner only by its device key. **Settings → Hosting → Private relays** has **Rename** and **Remove**; removing only forgets the relay in the app, and `reset-owner` is what frees it. If the code expired or was lost, `squadvoice-relay reset-owner` makes a new one.
 
 ## 12.6 Commands
 

@@ -16,22 +16,28 @@ import (
 
 func appFB(a *App) *fakeBackend { return a.be.(*fakeBackend) }
 
-// A first-time user is asked where to host; the choice and the port answer are
-// remembered; hosting starts after the answer, whatever it is.
+// firstRoomOf is the one room a relay of the fake has on the home screen.
+func firstRoomOf(a *App, relay string) *roomRowUI {
+	return a.home.rooms[roomKey{relay, fakeRoomID(relay)}]
+}
+
+// A first-time user chooses where the room lives; the choice and the port answer
+// are remembered; hosting starts after the answer, whatever it is.
 func TestHostFirstTimeAsksWhereAndAboutThePort(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := relayApp(nil, nil)
 		f := &settingsFrames{t: t, a: a}
 		f.frame()
-		a.home.host.Click()
+		a.home.newRoom.Click()
 		f.frame()
-		if a.rl.flow.page != flowChoose {
-			t.Fatal("Host did not open the choice the first time")
+		if a.rl.flow.page != flowNew || a.rl.flow.newRoom.where != config.HostOnPC {
+			t.Fatal("New room did not open with this PC chosen")
 		}
-		if appFB(a).did("host") {
+		if appFB(a).did("host") || a.cfg.Get().HostOn != "" {
 			t.Fatal("hosting started before the choice")
 		}
-		a.rl.flow.pc.Click()
+		f.frame()
+		a.rl.flow.newRoom.create.Click()
 		f.frame()
 		if a.rl.flow.page != flowPortAsk {
 			t.Fatal("the port question was not asked")
@@ -42,6 +48,7 @@ func TestHostFirstTimeAsksWhereAndAboutThePort(t *testing.T) {
 		if got := a.cfg.Get().HostOn; got != config.HostOnPC {
 			t.Fatalf("the choice was not remembered: %q", got)
 		}
+		f.frame()
 		a.rl.flow.allow.Click()
 		f.frame()
 		settled(t, "hosting to start", func() bool { return appFB(a).did("host") })
@@ -64,11 +71,12 @@ func TestPortQuestionNotNowMeansOffAndHostingStillStarts(t *testing.T) {
 		a := relayApp(nil, func(s *config.Settings) { s.HostOn = config.HostOnPC })
 		f := &settingsFrames{t: t, a: a}
 		f.frame()
-		a.home.host.Click() // remembered: starts at once, but asks the port question first
+		a.home.startPC.Click() // starts at once, but asks the port question first
 		f.frame()
 		if a.rl.flow.page != flowPortAsk {
 			t.Fatal("not asked")
 		}
+		f.frame()
 		a.rl.flow.notNow.Click()
 		f.frame()
 		settled(t, "hosting", func() bool { return appFB(a).did("host") })
@@ -79,7 +87,7 @@ func TestPortQuestionNotNowMeansOffAndHostingStillStarts(t *testing.T) {
 		b := relayApp(nil, func(s *config.Settings) { s.HostOn = config.HostOnPC; s.PortMapping = config.PortMappingOff })
 		fb := &settingsFrames{t: t, a: b}
 		fb.frame()
-		b.home.host.Click()
+		b.home.startPC.Click()
 		fb.frame()
 		settled(t, "hosting", func() bool { return appFB(b).did("host") })
 		if b.rl.flow.page != flowNone || appFB(b).did("portmapping off") {
@@ -94,13 +102,13 @@ func TestPortQuestionBackAndEscapeDoNotHostOrAnswer(t *testing.T) {
 			a := relayApp(nil, func(s *config.Settings) { s.HostOn = config.HostOnPC })
 			f := &settingsFrames{t: t, a: a}
 			f.frame()
-			a.home.host.Click()
+			a.home.startPC.Click()
 			f.frame()
+			f.frame() // the page registers its Esc filter
 			if how == "back" {
 				a.rl.flow.back.Click()
 				f.frame()
 			} else {
-				f.frame() // the page registers its Esc filter
 				f.press(key.NameEscape)
 			}
 			synctest.Wait()
@@ -111,28 +119,25 @@ func TestPortQuestionBackAndEscapeDoNotHostOrAnswer(t *testing.T) {
 	})
 }
 
-func TestRememberedChoiceStartsDirectlyAndChangeReopens(t *testing.T) {
+func TestRememberedChoiceStartsDirectlyAndAnotherCanBeChosen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		relays := fakeRelays()
 		a := relayApp(relays, func(s *config.Settings) { s.HostOn = "r1" })
 		f := &settingsFrames{t: t, a: a}
 		f.frame()
-		a.home.host.Click()
+		synctest.Wait()
+		f.frame()
+		has(t, &frames{r: f.r}, "Last used")
+		firstRoomOf(a, "r1").act.Click()
 		f.frame()
 		settled(t, "the relay to be hosted", func() bool { return appFB(a).did("hostrelay r1") })
 		if a.rl.flow.page != flowNone || appFB(a).did("host") {
 			t.Fatal("the remembered relay should start without a page, and not on this PC")
 		}
-		// Change.
-		a.rl.flow.change.Click()
-		f.frame()
-		if a.rl.flow.page != flowChoose {
-			t.Fatal("Change did not open the choice")
-		}
-		// Host here on the other relay: remembered.
+		// The other relay: remembered.
 		settled(t, "idle", func() bool { return !a.isBusy() })
 		f.frame()
-		a.rl.flow.here["r2"].enter.Click()
+		firstRoomOf(a, "r2").act.Click()
 		f.frame()
 		settled(t, "r2", func() bool { return appFB(a).did("hostrelay r2") })
 		if a.cfg.Get().HostOn != "r2" {
@@ -141,61 +146,75 @@ func TestRememberedChoiceStartsDirectlyAndChangeReopens(t *testing.T) {
 	})
 }
 
-func TestRememberedRelayThatIsGoneAsksAgain(t *testing.T) {
-	a := relayApp(fakeRelays(), func(s *config.Settings) { s.HostOn = "gone" })
-	f := &settingsFrames{t: t, a: a}
-	f.frame()
-	a.home.host.Click()
-	f.frame()
-	if a.rl.flow.page != flowChoose || appFB(a).did("hostrelay gone") {
-		t.Fatal("a relay that no longer exists was hosted on")
-	}
-	if w, _ := hostChoice(a.cfg.Get(), fakeRelays()); w != "" {
-		t.Fatal(w)
-	}
+func TestRememberedRelayThatIsGoneMarksNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := relayApp(fakeRelays(), func(s *config.Settings) { s.HostOn = "gone" })
+		f := &settingsFrames{t: t, a: a}
+		f.frame()
+		synctest.Wait()
+		f.frame()
+		hasNot(t, &frames{r: f.r}, "Last used")
+		if appFB(a).did("hostrelay gone") || len(appFB(a).logged()) != 0 {
+			t.Fatal("a relay that no longer exists was hosted on")
+		}
+		if w, _ := hostChoice(a.cfg.Get(), fakeRelays()); w != "" {
+			t.Fatal(w)
+		}
+		a.home.newRoom.Click()
+		f.frame()
+		if a.rl.flow.newRoom.where != "r1" {
+			t.Fatalf("chosen %q, want the first relay", a.rl.flow.newRoom.where)
+		}
+	})
 }
 
-func TestHostChoiceBackEscapeAndAddRelay(t *testing.T) {
-	a := relayApp(fakeRelays(), nil)
-	f := &settingsFrames{t: t, a: a}
-	a.rl.flow.page = flowChoose
-	f.frame()
-	f.press(key.NameEscape)
-	if a.rl.flow.page != flowNone {
-		t.Fatal("Esc did not go back")
-	}
-	a.rl.flow.page = flowChoose
-	f.frame()
-	a.rl.flow.add.Click()
-	f.frame()
-	if !a.rl.add.open {
-		t.Fatal("Add a relay did not open the page")
-	}
-	f.press(key.NameEscape)
-	if a.rl.add.open || a.rl.flow.page != flowChoose {
-		t.Fatalf("Esc on the add page: open=%v, page=%v (want back on the choice)", a.rl.add.open, a.rl.flow.page)
-	}
-	a.rl.flow.back.Click()
-	f.frame()
-	if a.rl.flow.page != flowNone {
-		t.Fatal("back")
-	}
+func TestNewRoomBackEscapeAndAddRelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := relayApp(fakeRelays(), nil)
+		f := &settingsFrames{t: t, a: a}
+		f.frame()
+		a.openNewRoom("")
+		f.frame()
+		f.press(key.NameEscape)
+		if a.rl.flow.page != flowNone {
+			t.Fatal("Esc did not go back")
+		}
+		a.openNewRoom("")
+		f.frame()
+		a.rl.flow.newRoom.add.Click()
+		f.frame()
+		if !a.rl.add.open {
+			t.Fatal("Add a relay did not open the page")
+		}
+		f.frame()
+		f.press(key.NameEscape)
+		if a.rl.add.open || a.rl.flow.page != flowNew {
+			t.Fatalf("Esc on the add page: open=%v, page=%v (want back on New room)", a.rl.add.open, a.rl.flow.page)
+		}
+		f.frame()
+		a.rl.flow.back.Click()
+		f.frame()
+		if a.rl.flow.page != flowNone {
+			t.Fatal("back")
+		}
+	})
 }
 
-// A failed host start leaves the page and shows the engine's words.
+// A failed host start stays on the home screen and shows the engine's words.
 func TestHostRelayFailureIsShown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := relayApp(fakeRelays(), nil)
 		appFB(a).hostErr = engine.ErrRelayVersion
 		f := &settingsFrames{t: t, a: a}
-		a.rl.flow.page = flowChoose
 		f.frame()
-		a.rl.flow.here["r1"].enter.Click()
+		firstRoomOf(a, "r1").act.Click()
 		f.frame()
 		settled(t, "error", func() bool { return a.getErr() == engine.ErrRelayVersion.Error() })
-		if a.rl.flow.page != flowChoose {
-			t.Fatal("the page closed on a failure")
+		f.frame()
+		if a.rl.flow.page != flowNone {
+			t.Fatal("the home screen was left on a failure")
 		}
+		has(t, &frames{r: f.r}, engine.ErrRelayVersion.Error())
 	})
 }
 
@@ -617,12 +636,17 @@ func TestRelayPagesLayoutAtSeveralWidths(t *testing.T) {
 	long := strings.Repeat("W", 200)
 	relays := []engine.RelayView{{ID: "r1", Label: long, Hosting: true}, {ID: "r2", Label: "علی " + long, Announcing: true}}
 	for _, w := range []int{300, 340, 420, 700} {
-		for _, name := range []string{"choose", "ask", "add", "hosting", "room", "home"} {
+		for _, name := range []string{"new", "ask", "add", "hosting", "room", "home", "roomsheet", "relaysheet"} {
 			a := relayApp(relays, func(s *config.Settings) { s.HostOn = "r1" })
 			a.errMsg = engine.ErrRelayUnreachable.Error() + " " + long
 			switch name {
-			case "choose":
-				a.rl.flow.page = flowChoose
+			case "new":
+				a.openNewRoom("r1")
+				a.errMsg = engine.ErrRelayUnreachable.Error() + " " + long
+			case "roomsheet":
+				a.openRoomSheet("r1", fakeRoomID("r1"))
+			case "relaysheet":
+				a.openRelaySheet("r2")
 			case "ask":
 				a.rl.flow.page = flowPortAsk
 			case "add":

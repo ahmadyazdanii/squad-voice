@@ -203,6 +203,8 @@ const (
 	icChevronRight
 	icSearch
 	icChart
+	icEdit
+	icComputer
 )
 
 var iconData = map[iconID][]byte{
@@ -222,6 +224,7 @@ var iconData = map[iconID][]byte{
 	icTune: icons.ImageTune, icKeyboard: icons.HardwareKeyboard, icRouter: icons.HardwareRouter,
 	icMusic: icons.ImageMusicNote, icSkipNext: icons.AVSkipNext, icSkipPrev: icons.AVSkipPrevious, icStop: icons.AVStop,
 	icChevronRight: icons.NavigationChevronRight, icSearch: icons.ActionSearch, icChart: icons.EditorShowChart,
+	icEdit: icons.ImageEdit, icComputer: icons.HardwareComputer,
 }
 
 type iconKey struct {

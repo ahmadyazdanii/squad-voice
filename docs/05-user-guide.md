@@ -8,7 +8,7 @@
 
 ## 5.2 Hosting
 
-1. Start SquadVoice and click **Host a room**. The first time, SquadVoice asks where the room should live: on this PC, or on a private relay (see 5.2.1). Your choice is remembered; later **Host a room** starts it at once, and **Change** next to the button lets you choose again.
+1. Start SquadVoice. The home screen lists **My rooms**: a card for each of your relays with all its rooms, and the card **This PC**. Press **Enter** on a room, or **Start** on **This PC**. To make a room, press **+ New room** (5.2.1). The room you used last is marked **Last used**.
 2. Click the crown button at the top right of the room to open the **host panel**, and click **Create invite** there. Choose:
    - expiry: 15 minutes, 1 hour (default), or 24 hours
    - uses: 1 (default) to 15
@@ -25,16 +25,16 @@ The **host panel** is a full page of the room window, with a back arrow (or **Es
 
 ![The host panel of a room on a relay](images/host-relay.png)
 
-### 5.2.1 Where should the room live?
+### 5.2.1 New room: where should it live?
 
-**Host a room** opens the page **Where should the room live?** the first time (and after **Change**):
+**+ New room** opens a page with the places a room can live. The one you used last is chosen.
 
-![Where should the room live?](images/host-choice.png)
+![The New room page](images/host-choice.png)
 
-- **On this PC.** Free and simple. The room is open while you are in it. Guests can see your home IP address; a port is opened on your router if you allow it (5.2.2); it does not work behind a full-tunnel VPN (5.8) or at a provider that shares one address between customers (CGNAT).
-- **On a private relay.** The room stays open for remembered friends, also when you are away. Nobody sees your home IP address except the relay. The page lists your saved relays (each with **Host here**) and **Add a relay** (5.2.3). The risk, in one line: whoever runs the server sees who is connected and when, and their IP addresses, but not what is said, shared or written.
+- **This PC.** Free and simple. The room is open while you are in it. Guests can see your home IP address; a port is opened on your router if you allow it (5.2.2); it does not work behind a full-tunnel VPN (5.8) or at a provider that shares one address between customers (CGNAT). Press **Start**.
+- **A private relay.** The room stays open for remembered friends, also when you are away. Nobody sees your home IP address except the relay. Choose one of your relays, type a name and press **Create room**, or press **Add a relay** (5.2.3). The risk, in one line: whoever runs the server sees who is connected and when, and their IP addresses, but not what is said, shared or written.
 
-The place you pick is remembered as the "last used" one. If a remembered relay has been removed, SquadVoice asks again.
+The place you start or enter is remembered as the "last used" one. If it has been removed, nothing is marked and no other room takes its place.
 
 ### 5.2.2 The router port
 
@@ -67,7 +67,7 @@ A relay is a small server program (`squadvoice-relay`, see [12-relay.md](12-rela
    ```
 
    It prints its **address** (starts with `SQR1-`) and a **claim code**.
-2. In SquadVoice, open **Where should the room live?** and click **Add a relay** (or **Settings → Hosting → Add a relay**).
+2. In SquadVoice, press **Add a relay** below **My rooms** (or on the **New room** page, or in **Settings → Hosting**).
 3. Paste the **Relay address** and the **Claim code** (the **Paste** buttons read your clipboard), and give it a **Name** if you like. Both fields show dots, because the address holds the relay's IP address. Click **Claim**. It can take up to 20 seconds.
 
 ![Add a relay](images/add-relay.png)
@@ -76,7 +76,7 @@ If it does not work, the page shows the reason in the words of SquadVoice. The r
 
 ![A failed claim](images/add-relay-error.png)
 
-The claim code is used once. It leaves the field when you click **Claim** and is never saved, logged or shown again; the address is never put in a message either. After the claim the relay is in your list. Click **Host here** to start the room on it. Invites then carry the relay's address, and nobody's home port is opened.
+The claim code is used once. It leaves the field when you click **Claim** and is never saved, logged or shown again; the address is never put in a message either. After the claim the relay is in your list. Its card appears on the home screen; press **Enter** to start a room on it. Invites then carry the relay's address, and nobody's home port is opened.
 
 **Settings → Hosting** lists your relays. **Rename** changes the name. **Remove** asks first and only removes the relay from this app: it does not erase anything on the server (run `squadvoice-relay reset-owner` there for that; with the installer, `sudo bash install-relay.sh --reset-owner`, or the menu's **New claim code / new owner**). A relay you host on now cannot be removed.
 
@@ -125,7 +125,7 @@ Messages you may see:
 | "This room uses a different version of SquadVoice than yours. Update SquadVoice to join (the host may need to update too)." | You and the host run different protocol versions (everyone must run version 2 or later; older versions cannot join). Update, or ask the host to. |
 | "That invite is from an older version of SquadVoice. Ask the host to update the app and send you a new invite." | The invite starts with `SQ1-`. Invites of version 2 start with `SQ2-` and are longer. |
 
-Saved rooms: after you join, SquadVoice saves the room. A room that lives on a relay carries a small **Relay** sign; it can be joined also when the owner is not there. Click a saved room to rejoin without an invite. A room you saved with an older version still works: the host introduces itself over the saved key the first time you rejoin and the room is saved again with that, as long as the host has remembered you (a person who was only allowed once needs a new invite). If the host's IP address changed, use a fresh invite from the host to update the room. A remembered member is admitted without approval, and the invite is not used up.
+Friends' rooms: after you join, SquadVoice saves the room and lists it under **Friends' rooms** on the home screen. A room that lives on a relay carries a small **Relay** sign; it can be joined also when the owner is not there. Press **Join** there to come back without an invite. A room you saved with an older version still works: the host introduces itself over the saved key the first time you rejoin and the room is saved again with that, as long as the host has remembered you (a person who was only allowed once needs a new invite). If the host's IP address changed, use a fresh invite from the host to update the room. A remembered member is admitted without approval, and the invite is not used up.
 
 Anyone with a valid invite must still be approved by the host. Share invites only with people you trust.
 
@@ -453,20 +453,20 @@ What you need:
 
 ### Make a room
 
-1. Click **Host a room** and choose your relay. On a relay with one room, its row has **Host here** and **Room options**. **Room options** opens that room's page.
-2. Click **New room**, type a name in **Name of the new room**, and click **Create**. The people in the room see this name. The relay never sees it. **Cancel** closes the field.
-3. Once a relay has more than one room, its row shows **Relay** and its name, and each room has its own row with **Enter** (or **Finish** or **Delete**). The arrow at the right of a row opens that room's page.
+1. Press **+ New room**, or the **⋯** button of a relay and **New room here**.
+2. Choose the relay, type a name and press **Create room**. The people in the room see this name. The relay never sees it. The home screen comes back with the new room's sheet open.
+3. Every room of a relay has its own row with **Enter** (or **Finish** or **Delete**). The **⋯** button of a row opens the room's sheet: enter, invite, rename and delete.
 
 The first room of a relay is the room that was there when you claimed it. It cannot be deleted (see **Delete** below).
 
 ### Enter and switch
 
 - **Enter** starts the room. You can be in one room at a time. To go to another room, leave the room you are in first (**Leave**), then enter the other one.
-- The room you enter is remembered. **Host a room** starts it at once. On the home screen, the line under the button names it: **On the relay <relay name>**, or **<room name> on the relay <relay name>** when the relay has several rooms. **Change** opens the choice again.
+- The room you enter is remembered. Its row says **Last used** and its **Enter** button is highlighted.
 
 ### Invite to a room
 
-On a room's page, click **Create invite** under **Invite friends**. The dialog is titled **Invite to <room name>**, so you can see which room the invite is for. The invite is copied to the clipboard and never shown, because it contains the relay's address. Send it privately. Each person still needs your approval. While the relay is not connected, the button is off and the page says **You can invite when the relay is connected.**
+Open the room's sheet (**⋯**) and press **Create invite**. The dialog is titled **Invite to <room name>**, so you can see which room the invite is for. The invite is copied to the clipboard and never shown, because it contains the relay's address. Send it privately. Each person still needs your approval. While the relay is not connected, the button is off and the sheet says **You can invite when the relay is connected.**
 
 The invites in the host panel belong to the room you are in. Invites made for a room you are not in can be listed and revoked only when you enter that room.
 
@@ -484,11 +484,11 @@ A request is also announced in a tray balloon, **<name> wants to join <room name
 
 ### Rename a room
 
-On the room's page, under **Name**, click **Rename**, type the new name, and click **Save**. **Cancel** keeps the old one. Two rooms on one relay cannot have the same name. The app then says: **You already have a room with that name on this relay. Choose another name.** The members see the new name at once if you are in the room. If you rename a room you are not in, the members see the new name the next time you are in that room.
+In the room's sheet (**⋯**), click **Rename**, type the new name, and click **Save**. **Cancel** keeps the old one. Two rooms on one relay cannot have the same name. The app then says: **You already have a room with that name on this relay. Choose another name.** The members see the new name at once if you are in the room. If you rename a room you are not in, the members see the new name the next time you are in that room.
 
 ### Delete a room
 
-On the room's page, under **Delete**, click **Delete room**. SquadVoice asks **Delete <room name>?** and says how many people lose access. The people who were let in once lose access too. **Delete** removes the room, and **Keep it** cancels. This cannot be undone. A room that the relay no longer has is removed from this PC with the same button.
+In the room's sheet, click **Delete room**. SquadVoice asks **Delete <room name>?** and says how many people lose access. The people who were let in once lose access too. **Delete** removes the room, and **Keep it** cancels. For the first half second the question takes no click, so a double click cannot delete a room. This cannot be undone. A room that the relay no longer has is removed from this PC with the same button.
 
 The first room of a relay cannot be deleted. Lock it, or remove members inside it.
 
@@ -498,7 +498,7 @@ Members, invites and rules of a room are managed inside that room. Enter the roo
 
 ### What the room states say
 
-Each room row and the room's page show one sentence about the room:
+A room's sheet shows one of these sentences. The home screen shows a short form of it, and next to each relay its connection: **Connected**, **Connecting…**, **Does not answer**, **Needs an update**, or **Saved** when nothing is known yet.
 
 | Sentence | What it means | What to do |
 | --- | --- | --- |
@@ -513,6 +513,10 @@ Each room row and the room's page show one sentence about the room:
 | Connecting… | The app is connecting to the room. | Wait. |
 | You are in it | This is the room you are in. | Nothing. |
 | *n* waiting to join | People are waiting in this room. | Answer their cards at the top of the room list. |
+
+### Rename or remove a relay
+
+The **⋯** button of a relay's card opens its sheet: **Rename**, **New room here** and **Remove**. Removing works as in **Settings → Hosting**: the app forgets the relay, the server keeps its owner.
 | Ready | Nothing needs doing. | Enter the room. |
 
 On a relay with one room, its row says **Saved** or **Hosting now**. On a relay with several rooms, the room you entered last says **Last used.** before its sentence.

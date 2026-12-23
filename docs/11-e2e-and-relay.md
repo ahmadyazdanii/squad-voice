@@ -90,7 +90,7 @@ Binding the two keys of a device: a device proves its Ed25519 key by sending it 
 1. On the server: `squadvoice-relay init`. It creates the relay key and prints two things:
    - the **relay address** `SQR1-…` (Crockford base32: relay X25519 public key, the public address and port, checksum);
    - a **claim code**: 16 Crockford characters (80 random bits), valid for **10 minutes**, usable once.
-2. In the app: **Host a room → Add a relay** (or **Settings → Hosting → Add a relay**), paste both. The app does a Noise handshake with the relay (pinned from the address) using a PSK derived from the claim code. The relay stores the device's X25519 and Ed25519 keys as **owner** and deletes the claim code.
+2. In the app: **Add a relay** on the home screen (or **Settings → Hosting → Add a relay**), paste both. The app does a Noise handshake with the relay (pinned from the address) using a PSK derived from the claim code. The relay stores the device's X25519 and Ed25519 keys as **owner** and deletes the claim code.
 3. From then on the relay accepts the owner only by its static key (Noise `IK`, PSK zero, static key must equal the owner key).
 4. Lost device or new Windows install: `squadvoice-relay reset-owner` over SSH prints a new claim code. The old owner is forgotten.
 

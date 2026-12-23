@@ -56,22 +56,31 @@ func relayScenarios() []scenario {
 	var out []scenario
 	add := func(name string, w, h int, a *App) { out = append(out, scenario{name: name, w: w, h: h, app: a}) }
 
-	// Home: remembered choice, and a saved room that lives on a relay.
-	add("70-home-host-remembered", 420, 640, relayApp(fakeRelays(), func(s *config.Settings) { s.HostOn = config.HostOnPC }))
-	add("70b-home-host-remembered-relay", 340, 640, relayApp(fakeRelays(), func(s *config.Settings) { s.HostOn = "r2" }))
+	// Home: two relays, and This PC remembered.
+	add("70-home-two-relays", 420, 760, relayApp(fakeRelays(), func(s *config.Settings) { s.HostOn = "r1" }))
+	add("70b-home-two-relays-narrow", 340, 760, relayApp(fakeRelays(), func(s *config.Settings) { s.HostOn = config.HostOnPC }))
+	add("70c-home-friends-only", 420, 640, relayApp(nil, nil))
+	add("70d-home-first-start", 420, 640, newShotApp(&fakeBackend{}))
+	add("70e-home-first-start-narrow", 340, 640, newShotApp(&fakeBackend{}))
 
-	// Where should the room live?
-	choose := func(relays []engine.RelayView, set func(*config.Settings)) *App {
+	// New room.
+	newRoom := func(relays []engine.RelayView, where string, set func(*config.Settings)) *App {
 		a := relayApp(relays, set)
-		a.rl.flow.page = flowChoose
+		a.openNewRoom(where)
 		return a
 	}
-	add("71-host-choice-first-time", 420, 900, choose(nil, nil))
-	add("71b-host-choice-with-relays", 420, 900, choose(fakeRelays(), func(s *config.Settings) { s.HostOn = "r1" }))
-	add("71c-host-choice-narrow", 340, 1000, choose(fakeRelays(), func(s *config.Settings) { s.HostOn = config.HostOnPC }))
-	busy := choose(fakeRelays(), nil)
-	busy.home.busy = true
-	add("71d-host-choice-starting", 420, 900, busy)
+	add("71-new-room-this-pc-first-time", 420, 640, newRoom(nil, "", nil))
+	named := newRoom(fakeRelays(), "r1", nil)
+	named.rl.flow.newRoom.name.SetText("Movie night")
+	add("71b-new-room-relay", 420, 640, named)
+	add("71c-new-room-this-pc-narrow", 340, 640, newRoom(fakeRelays(), config.HostOnPC, nil))
+	busy := newRoom(fakeRelays(), "r2", nil)
+	busy.rl.flow.newRoom.name.SetText("Movie night")
+	busy.home.busy, busy.rl.flow.busyText = true, "Creating the room…"
+	add("71d-new-room-busy-narrow", 340, 720, busy)
+	starting := relayApp(fakeRelays(), func(s *config.Settings) { s.HostOn = "r1" })
+	starting.home.busy, starting.rl.flow.busyText = true, "Starting the room…"
+	add("71e-home-busy", 420, 640, starting)
 
 	// The port question.
 	ask := relayApp(nil, nil)
@@ -197,7 +206,7 @@ var relayDocImages = []struct {
 	scenario, file string
 	crop           int
 }{
-	{"71b-host-choice-with-relays", "host-choice", 610},
+	{"71b-new-room-relay", "host-choice", 560},
 	{"72-port-question", "port-question", 430},
 	{"73-add-relay-empty", "add-relay", 470},
 	{"73c-add-relay-error", "add-relay-error", 570},

@@ -234,30 +234,35 @@ func (a *App) layoutUserSheet(gtx C, snap engine.Snapshot, u engine.UserView) D 
 	if sh.scrim.Clicked(gtx) || sh.handle.Clicked(gtx) || sh.closeBtn.Clicked(gtx) {
 		a.closeUserSheet()
 	}
+	forYou, asHost := userActions(snap, u, row.confirm)
+	return a.bottomSheet(gtx, &sh.scrim, &sh.body, &sh.handle, &sh.list, func(gtx C) D {
+		return a.userSheetBody(gtx, snap, u, row, forYou, asHost)
+	})
+}
+
+// bottomSheet draws a sheet over the screen: a scrim, and at the bottom a tile
+// with a grip and the body, which scrolls when the window is too low for it. The
+// tile swallows clicks, so only the scrim around it and the grip close a sheet.
+func (a *App) bottomSheet(gtx C, scrim, tile, handle *widget.Clickable, list *layout.List, body W) D {
 	size := gtx.Constraints.Max
 	fill(gtx, colScrim)
-	sh.scrim.Layout(gtx, func(gtx C) D {
+	scrim.Layout(gtx, func(gtx C) D {
 		pointer.CursorDefault.Add(gtx.Ops)
 		gtx.Constraints.Min = size
 		return D{Size: size}
 	})
-	forYou, asHost := userActions(snap, u, row.confirm)
 	layout.S.Layout(gtx, func(gtx C) D {
 		return layout.Inset{Left: 10, Right: 10, Top: 10, Bottom: 10}.Layout(gtx, func(gtx C) D {
-			// The content scrolls when the window is too low for all of it.
 			limit := gtx.Constraints.Max.Y - gtx.Dp(22) - 2 // the handle and the border
-			// The body swallows clicks, so only the scrim around it closes the sheet.
-			return sh.body.Layout(gtx, func(gtx C) D {
+			return tile.Layout(gtx, func(gtx C) D {
 				return outlined(gtx, colPanel, colLine, 16, 0, func(gtx C) D {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return a.sheetHandle(gtx, &sh.handle) }),
+						layout.Rigid(func(gtx C) D { return a.sheetHandle(gtx, handle) }),
 						layout.Rigid(func(gtx C) D {
-							sh.list.Axis = layout.Vertical
+							list.Axis = layout.Vertical
 							gtx.Constraints.Max.Y = max(limit, 0)
 							return layout.Inset{Left: 16, Right: 16, Bottom: 16}.Layout(gtx, func(gtx C) D {
-								return sh.list.Layout(gtx, 1, func(gtx C, _ int) D {
-									return a.userSheetBody(gtx, snap, u, row, forYou, asHost)
-								})
+								return list.Layout(gtx, 1, func(gtx C, _ int) D { return body(gtx) })
 							})
 						}),
 					)
@@ -339,6 +344,9 @@ const sheetRowH = 46 // dp
 func (a *App) sheetGroup(gtx C, title string, rows []W) D {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D {
+			if title == "" {
+				return D{}
+			}
 			return layout.Inset{Left: 4, Bottom: 6}.Layout(gtx, func(gtx C) D {
 				return a.label(gtx, title, 11.5, colDim, bold, oneLine)
 			})
