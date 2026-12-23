@@ -542,9 +542,26 @@ func sameEntries(a, b []e2e.RegistryEntry) bool {
 // UpdateRegistry makes the registry say what list says. If nothing changed it
 // does nothing; otherwise it signs a new version, stores it and reports true.
 func (d *Docs) UpdateRegistry(list []members.Member) (bool, error) {
-	entries := EntriesOf(list)
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.updateRegistryLocked(list)
+}
+
+// UpdateRegistryFrom is UpdateRegistry with the list taken under the lock of the
+// documents, so that of two callers the one that signs last also read the
+// members last: a person who was just removed cannot come back with a higher
+// version. It returns the newest signed registry. list must not call the Docs.
+func (d *Docs) UpdateRegistryFrom(list func() []members.Member) (signed []byte, r *e2e.Registry, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, err := d.updateRegistryLocked(list()); err != nil {
+		return nil, nil, err
+	}
+	return bytes.Clone(d.regSigned), d.regTr.Current(), nil
+}
+
+func (d *Docs) updateRegistryLocked(list []members.Member) (bool, error) {
+	entries := EntriesOf(list)
 	d.recomputeLocked()
 	if cur := d.regTr.Current(); cur != nil && sameEntries(cur.Entries, entries) &&
 		sameEnded(cur.Ended, d.endedIDsLocked()) && cur.MinPass == d.minPass {

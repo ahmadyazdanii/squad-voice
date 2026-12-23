@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -96,16 +98,52 @@ func (e *Engine) relayStoreLocked() (*relaystore.Store, error) {
 		path = filepath.Join(e.opt.DataDir, "relays.json")
 	}
 	rs, err := relaystore.Open(path)
-	if err != nil {
-		if path != "" {
-			_ = os.Rename(path, path+".bak") // kept for inspection, like rooms.json
-		}
-		if rs, err = relaystore.Open(path); err != nil {
+	if errors.Is(err, relaystore.ErrDamaged) {
+		// It holds the keys and names of the rooms: kept, under a name that no file
+		// has yet. A file that only could not be read just now stays where it is.
+		if err := keepAside(path); err != nil {
 			return nil, err
 		}
+		e.relaysDamaged = true
+		e.log.Warn("the list of relays is damaged: a copy is kept")
+		rs, err = relaystore.Open(path)
+	}
+	if err != nil {
+		return nil, err
 	}
 	e.relays = rs
 	return rs, nil
+}
+
+// keepAside renames a damaged file to path.bak, or path.bak2 and so on: no
+// earlier copy is replaced.
+func keepAside(path string) error {
+	for i := 1; i <= 1000; i++ {
+		to := path + ".bak"
+		if i > 1 {
+			to += strconv.Itoa(i)
+		}
+		if _, err := os.Lstat(to); errors.Is(err, fs.ErrNotExist) {
+			return os.Rename(path, to)
+		}
+	}
+	return errors.New("engine: too many damaged copies of " + filepath.Base(path))
+}
+
+// RelaysDamaged reports that the list of relays could not be read and that the
+// damaged file is kept next to it (relays.json.bak): until a relay is claimed
+// again, or for the rest of this run.
+func (e *Engine) RelaysDamaged() bool {
+	_, _ = e.relayStore()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.relaysDamaged || e.opt.DataDir == "" {
+		return e.relaysDamaged
+	}
+	path := filepath.Join(e.opt.DataDir, "relays.json")
+	_, err := os.Lstat(path)
+	_, bak := os.Lstat(path + ".bak")
+	return errors.Is(err, fs.ErrNotExist) && bak == nil
 }
 
 // Relays lists the saved relays, newest first.
@@ -175,11 +213,12 @@ func (e *Engine) ClaimRelay(addr, code, label string) (RelayView, error) {
 	}
 	rel := relaystore.Relay{Addr: norm, Key: a.Key, Candidates: a.Candidates, Room: room.ID(), Label: label, Claimed: time.Now()}
 	if old, ok := rs.Get(a.Key); ok {
-		rel.Move, rel.Announcing, rel.Rooms = old.Move, old.Announcing, old.Rooms
+		rel.Move, rel.Announcing, rel.Rooms, rel.Name, rel.Creating = old.Move, old.Announcing, old.Rooms, old.Name, old.Creating
 	}
 	if err := rs.Upsert(rel); err != nil {
 		return RelayView{}, err
 	}
+	e.syncApprovers()
 	e.notify()
 	return RelayView{ID: rel.ID(), Label: rel.Label, Address: rel.Addr, Claimed: rel.Claimed}, nil
 }
@@ -208,9 +247,23 @@ func (e *Engine) ForgetRelay(id string) error {
 		return ErrBusy
 	}
 	defer e.notify()
+	defer e.syncApproversOp()
+	rooms := []e2e.RoomID{rel.Room}
+	for _, sub := range rel.Rooms {
+		rooms = append(rooms, sub.Room)
+	}
+	for _, id := range rooms {
+		e.stopApprover(roomRef{rel.Key, id}, false)
+		l := e.roomLock(id)
+		l.Lock() // an approval that was under way has ended
+		defer l.Unlock()
+	}
 	if err := rs.Remove(rel.Key); err != nil {
 		return err
 	}
+	e.out.mu.Lock()
+	delete(e.out.listing, rel.Key)
+	e.out.mu.Unlock()
 	for _, sub := range rel.Rooms {
 		if err := e.homes.Delete(sub.Room); err != nil {
 			e.log.Warn("deleting the files of a forgotten room failed", "err", err)
@@ -229,11 +282,14 @@ func (e *Engine) SetRelayLabel(id, label string) error {
 	if !ok {
 		return ErrNoRelay
 	}
-	if label = strings.TrimSpace(label); label != "" {
-		rel.Label = label
-	}
 	defer e.notify()
-	return rs.Upsert(rel)
+	_, err = rs.Update(rel.Key, func(r *relaystore.Relay) error {
+		if label = strings.TrimSpace(label); label != "" {
+			r.Label = label
+		}
+		return nil
+	})
+	return err
 }
 
 // AnnounceRelayMove tells the members of the room hosted on this PC to move to
@@ -270,15 +326,20 @@ func (e *Engine) AnnounceRelayMove(id string) error {
 	if err != nil {
 		return err
 	}
-	rel.Move, rel.Announcing = signed, true
 	for _, o := range rs.List() {
 		if o.Key != rel.Key && o.Announcing {
-			o.Announcing = false // one move at a time
-			_ = rs.Upsert(o)
+			_, _ = rs.Update(o.Key, func(r *relaystore.Relay) error {
+				r.Announcing = false // one move at a time
+				return nil
+			})
 		}
 	}
 	defer e.notify()
-	return rs.Upsert(rel)
+	_, err = rs.Update(rel.Key, func(r *relaystore.Relay) error {
+		r.Move, r.Announcing = signed, true
+		return nil
+	})
+	return err
 }
 
 // StopRelayMove stops telling the room's members to move.
@@ -291,9 +352,12 @@ func (e *Engine) StopRelayMove(id string) error {
 	if !ok {
 		return ErrNoRelay
 	}
-	rel.Announcing = false
 	defer e.notify()
-	return rs.Upsert(rel)
+	_, err = rs.Update(rel.Key, func(r *relaystore.Relay) error {
+		r.Announcing = false
+		return nil
+	})
+	return err
 }
 
 // currentMove returns the RelayMove local sessions hand to their members.
@@ -377,6 +441,8 @@ type relayHost struct {
 	sign []byte
 	room *hostroom.Room // the hosted room; all of its state comes from here
 	docs *hostdocs.Docs // room's signed documents
+	// release gives the documents back (useDocs).
+	release func()
 
 	mu     sync.Mutex
 	locked bool
@@ -466,7 +532,7 @@ func (rh *relayHost) rules() hostdocs.Rules {
 
 // syncDocs signs what changed and makes the relay hold the newest documents.
 func (rh *relayHost) syncDocs() {
-	if _, err := rh.docs.UpdateRegistry(rh.members().List()); err != nil {
+	if _, _, err := rh.docs.UpdateRegistryFrom(rh.members().List); err != nil {
 		rh.e.log.Warn("signing the member registry failed", "err", err)
 	}
 	if _, err := rh.docs.UpdateRules(rh.rules()); err != nil {
@@ -508,7 +574,7 @@ func (rh *relayHost) pushDocs() bool {
 // decisions that need the relay to know first (a member is remembered, a member
 // is removed) call it before they act.
 func (rh *relayHost) pushNow() error {
-	if _, err := rh.docs.UpdateRegistry(rh.members().List()); err != nil {
+	if _, _, err := rh.docs.UpdateRegistryFrom(rh.members().List); err != nil {
 		return err
 	}
 	if _, err := rh.docs.UpdateRules(rh.rules()); err != nil {
@@ -547,6 +613,7 @@ func (rh *relayHost) run() {
 		wasUp = up
 		rh.syncDocs()
 		rh.forgetGuests()
+		rh.e.confirmHosted(rh)
 		select {
 		case <-rh.stop:
 			return
@@ -677,6 +744,18 @@ func (e *Engine) HostOnRelay(id string) error { return e.hostRelay(id, e2e.RoomI
 func (e *Engine) hostRelay(id string, roomID e2e.RoomID, carry *hostCarry) error {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
+	if err := e.enterRoom(id, roomID); err != nil {
+		e.syncApproversOp()
+		return err
+	}
+	// Registered before e.mu is taken, so that it runs after it is let go: when
+	// the room did not start, it is watched again.
+	started := false
+	defer func() {
+		if !started {
+			e.syncApproversOp()
+		}
+	}()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.sess != nil || e.closed {
@@ -718,17 +797,22 @@ func (e *Engine) hostRelay(id string, roomID e2e.RoomID, carry *hostCarry) error
 	if room.ID() != want {
 		return ErrRelayRoom
 	}
-	self := e2e.PublicIdentity{X25519: ident.X25519.Public, Ed25519: ident.SignPublic()}
-	docs, err := room.OpenDocs(self, ident.Sign)
+	self := ownerIdentity(ident)
+	docs, release, err := e.useDocs(room, ident)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if !started {
+			release()
+		}
+	}()
 	if carry != nil {
 		_ = docs.Adopt(carry.Registry, carry.Rules)
 	}
 	addr := rel.Address()
 	addr.Key = key
-	rh := &relayHost{e: e, rel: rel, addr: addr, room: room, docs: docs, id: self,
+	rh := &relayHost{e: e, rel: rel, addr: addr, room: room, docs: docs, release: release, id: self,
 		guests: map[[32]byte]*guestInfo{}, codes: map[[8]byte]string{},
 		kick: make(chan struct{}, 1), stop: make(chan struct{}), done: make(chan struct{})}
 	rh.base, rh.cancelBase = context.WithCancel(context.Background())
@@ -779,7 +863,46 @@ func (e *Engine) hostRelay(id string, roomID e2e.RoomID, carry *hostCarry) error
 	}
 	e.rhw.Store(rh)
 	go rh.run()
+	started = true
 	return nil
+}
+
+// enterRoom prepares a room of a saved relay for the owner's session: its
+// Approver stops (without a word, so that who waits is still there) and what an
+// unfinished approval left is taken out of its files. opMu must be held.
+func (e *Engine) enterRoom(id string, roomID e2e.RoomID) error {
+	e.mu.Lock()
+	busy := e.sess != nil || e.closed
+	e.mu.Unlock()
+	if busy {
+		return ErrBusy
+	}
+	_, rel, err := e.savedRelay(id)
+	if err != nil {
+		return err
+	}
+	if roomID == (e2e.RoomID{}) {
+		roomID = rel.Room
+	}
+	if _, _, ok := roomKey(rel, roomID); !ok {
+		return nil // hostRelay says what is wrong
+	}
+	ref := roomRef{rel.Key, roomID}
+	e.out.mu.Lock()
+	deleting := e.out.deleting[ref]
+	e.out.mu.Unlock()
+	if deleting {
+		return ErrBusy
+	}
+	e.stopApprover(ref, true)
+	l := e.roomLock(roomID)
+	l.Lock() // an approval that was under way has ended
+	defer l.Unlock()
+	room, err := e.openRoom(rel, roomID)
+	if err != nil {
+		return nil // as above
+	}
+	return e.revertBeforeHosting(room)
 }
 
 // stopRelayHost stops the relay host's loop (before the session ends).
@@ -898,6 +1021,9 @@ func (rh *relayHost) takenNames() map[string]bool {
 }
 
 func (rh *relayHost) allow(id uint32, remember bool) error {
+	if err := rh.e.settleHosted(rh); err != nil {
+		return err
+	}
 	var pi *server.PendingInfo
 	pend := rh.pending()
 	for i := range pend {

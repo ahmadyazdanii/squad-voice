@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -336,5 +337,45 @@ func TestADamagedFirstRoomLeavesTheOthers(t *testing.T) {
 		if _, err := s.Further(roomB); err != nil {
 			t.Fatalf("%s damaged in the first room stops B: %v", name, err)
 		}
+	}
+}
+
+// The records of unfinished approvals are kept over a restart, the file goes
+// with the last one, and a damaged one is an error and stays.
+func TestUndoRecords(t *testing.T) {
+	dir := t.TempDir()
+	room := func() *Room {
+		t.Helper()
+		settings := config.Open("")
+		r, err := New(dir, settings).First()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := room()
+	want := []Undo{{Relay: [32]byte{1}, Device: [32]byte{2}, Was: true}, {Relay: [32]byte{3}, Device: [32]byte{4}, Once: true, Version: 7}}
+	if err := r.SetUndos(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := room().Undos(); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("reloaded: %+v %v", got, err)
+	}
+	path := filepath.Join(dir, UndoFile)
+	if err := r.SetUndos(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the file stays: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"version":1,"x":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var damaged *DamagedError
+	if _, err := room().Undos(); !errors.As(err, &damaged) {
+		t.Fatalf("damaged: %v", err)
+	}
+	if b, _ := os.ReadFile(path); len(b) == 0 {
+		t.Fatal("the damaged file was replaced")
 	}
 }

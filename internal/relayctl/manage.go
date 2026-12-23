@@ -421,6 +421,11 @@ func (m *Manager) Close() {
 			_ = m.send([]byte{relaywire.MsgManageClose})
 		}
 	}
+	m.abandon()
+}
+
+// abandon is Close without telling the relay.
+func (m *Manager) abandon() {
 	m.end(nil)
 	m.wg.Wait()
 }
