@@ -139,6 +139,7 @@ func (r *runner) emit(s State) {
 }
 
 func (r *runner) loop(done chan struct{}) {
+	defer close(done) // last: Stop returns only after the thread is cleaned up
 	if r.cfg.initThread != nil {
 		cleanup := r.cfg.initThread()
 		defer cleanup()
@@ -148,7 +149,6 @@ func (r *runner) loop(done chan struct{}) {
 		r.running = false
 		r.mu.Unlock()
 		r.emit(State{Phase: PhaseStopped})
-		close(done)
 	}()
 
 	r.emit(State{Phase: PhaseOpening})

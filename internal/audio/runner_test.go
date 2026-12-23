@@ -267,8 +267,11 @@ func TestRunnerThreadInitCleanup(t *testing.T) {
 		var inited, cleaned atomic.Bool
 		env := &fakeEnv{defaultID: "A"}
 		r := newRunner(runnerConfig{
-			open:       env.open,
-			initThread: func() func() { inited.Store(true); return func() { cleaned.Store(true) } },
+			open: env.open,
+			initThread: func() func() {
+				inited.Store(true)
+				return func() { time.Sleep(time.Second); cleaned.Store(true) } // Stop must wait for it
+			},
 		})
 		r.Start("A")
 		synctest.Wait()
