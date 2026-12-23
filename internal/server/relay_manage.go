@@ -9,10 +9,12 @@ import (
 )
 
 // The manage session (docs/14, 14.5): a session of a relay's owner with the key
-// of the first room that creates, deletes and lists rooms. It is not a member: it
-// is not in byKey, the room or the waiting room, so it has no user ID, takes no
-// place, and does not make the owner present. Nobody but the owner gets an
-// answer to any of it, so nobody else learns that there are rooms to manage.
+// of a room. With the first room's key it creates, deletes and lists rooms; with
+// the key of any room it approves the people who wait there (relay_approve.go).
+// It is not a member: it is not in byKey, the room or the waiting room, takes no
+// place, and does not make the owner present. Its user ID is one that waiting
+// people alone are told. Nobody but the owner gets an answer to any of it, so
+// nobody else learns that there are rooms to manage.
 
 // RoomManager does what the requests on a manage session ask. Manage is called on
 // a goroutine of its own, one request at a time, with no lock of the Server held,
@@ -31,14 +33,13 @@ const (
 )
 
 // processManageInit is processInit for ModeManage. Every failure is silent and
-// keeps no state: only the owner's own key, on a room that has a manager, is
-// answered.
+// keeps no state: only the owner's own key is answered.
 //
 // Its timestamps are kept apart from those of the owner's ordinary sessions: one
 // device dials both, and neither Init must look like a replay of the other.
 func (s *Server) processManageInit(job *initJob, r *proto.Responder, ik initKey) {
 	rel := s.rel
-	if rel == nil || rel.cfg.Manage == nil {
+	if rel == nil {
 		return
 	}
 	key, ts := r.ClientStatic, r.Payload.TimestampMs
@@ -47,15 +48,21 @@ func (s *Server) processManageInit(job *initJob, r *proto.Responder, ik initKey)
 		s.mu.Unlock()
 		return
 	}
+	uid, ok := s.reservedUIDLocked()
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
 	sid := s.newSessionIDLocked()
 	s.mu.Unlock()
+	// The Response names no user ID: the client of a manage session needs none.
 	resp, ps, err := r.Respond([32]byte{}, sid, 0)
 	if err != nil {
 		s.releaseSessionID(sid)
 		return
 	}
 	now := time.Now().UnixNano()
-	sc := &sess{id: sid, key: key, ps: ps, init: ik, resp: resp, mode: proto.ModeManage, approved: true, created: now}
+	sc := &sess{id: sid, uid: uid, key: key, ps: ps, init: ik, resp: resp, mode: proto.ModeManage, approved: true, created: now}
 	sc.lastRecv.Store(now)
 	sc.loc.Store(&endpoint{addr: job.from, conn: job.conn})
 	sc.tok = newToken()
@@ -92,11 +99,20 @@ func (s *Server) confirmManageLocked(sc *sess) bool {
 	return true
 }
 
-// manageMsg takes a payload of a manage session off the wire. Only requests to
-// manage rooms count; everything else is dropped. The work goes to manageWorker.
+// manageMsg takes a payload of a manage session off the wire. What is neither an
+// approval message nor, on the first room, a request to manage rooms is dropped.
+// The work of the latter goes to manageWorker.
 func (r *reader) manageMsg(sc *sess, pl []byte, now int64) {
 	s := r.s
-	if sc.state.Load() != stManage || !relaywire.IsManageRequest(pl[0]) || !sc.ctll.allowAt(now, manageRate, manageBurst) {
+	if sc.state.Load() != stManage {
+		return
+	}
+	if !relaywire.IsManageRequest(pl[0]) {
+		r.manageApproval(sc, pl, now)
+		return
+	}
+	// Rooms are managed on the first room, the one that has a manager, alone.
+	if s.rel.cfg.Manage == nil || !sc.ctll.allowAt(now, manageRate, manageBurst) {
 		return
 	}
 	select {

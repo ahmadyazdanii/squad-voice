@@ -25,7 +25,9 @@ const (
 //   - an admitted user may send to any other admitted user;
 //   - the host (its member client) may also send to a waiting user, to answer
 //     the user's handshake;
-//   - a waiting user may send to the host only, which is how it asks to join.
+//   - a waiting user may send to the host only, which is how it asks to join;
+//     on a relay whose owner is not in the room, the manage session of the room
+//     stands in for the host (relay_approve.go). A member cannot reach it.
 //
 // Everything else is dropped silently.
 func (r *reader) pair(sc *sess, pl []byte, now int64) {
@@ -59,6 +61,11 @@ func (r *reader) pair(sc *sess, pl []byte, now int64) {
 		}
 	}
 	toHost := dst != nil && s.isHostKey(dst.key)
+	if dst == nil && st == stWaiting {
+		if m := s.managePairTargetLocked(to); m != nil {
+			dst, toHost = m, true
+		}
+	}
 	s.mu.RUnlock()
 	if dst == nil || (st == stWaiting && !toHost) {
 		return

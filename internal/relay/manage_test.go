@@ -207,7 +207,7 @@ func TestManageCreateListDelete(t *testing.T) {
 	})
 }
 
-// Only the owner, with the first room's key, gets an answer to ModeManage. Anyone
+// Only the owner gets an answer to ModeManage, with any room's key. Anyone
 // else gets what an invalid Init gets: not one datagram, from the relay to anybody.
 func TestManageSilentForEveryoneButTheOwner(t *testing.T) {
 	bubble(t, func(t *testing.T) {
@@ -246,8 +246,6 @@ func TestManageSilentForEveryoneButTheOwner(t *testing.T) {
 			silent(name+" at the first room", kp, first)
 			silent(name+" at the second room", kp, b.r.Addr.Key)
 		}
-		// Rooms are managed with the first room's key alone, by the owner too.
-		silent("the owner at the second room", g.owner.Key, b.r.Addr.Key)
 		// The owner is answered, with one datagram.
 		p := newProbe(t, g, strangerHost)
 		in := initAt(t, g.owner.Key, first, proto.ModeManage, proto.DefaultStamper.Next())
@@ -390,15 +388,9 @@ func TestManageAndRoomSessionsDoNotMix(t *testing.T) {
 		g.ownerBack()
 		before := g.r.Srv().RelayInfo()
 		ownerUID := g.oc.UserID()
-		docs := g.owner.Registry(t, 9)
-		chunks, err := relaywire.Chunks(docs)
-		if err != nil {
-			t.Fatal(err)
-		}
 		for _, pl := range [][]byte{
 			proto.AppendPing(nil, proto.Ping{State: proto.PingMuted}),
 			relaywire.AppendRegisterInvite(nil, relaywire.RegisterInvite{Seq: 1, ID: invite.ID(secret), Secret: secret, TTLSeconds: 60, Uses: 1}),
-			relaywire.AppendPushDoc(nil, relaywire.PushDoc{Seq: 2, Kind: relaywire.DocRegistry, Count: byte(len(chunks)), Chunk: chunks[0]}),
 			relaywire.AppendUserCmd(nil, relaywire.MsgKick, relaywire.UserCmd{Seq: 3, UID: mc.UserID()}),
 			relaywire.AppendServerMute(nil, relaywire.ServerMute{Seq: 4, UID: mc.UserID(), On: true}),
 			relaywire.AppendSync(nil, relaywire.Sync{Seq: 5}),
@@ -447,9 +439,15 @@ func TestManageSessionIsNoMember(t *testing.T) {
 		if list := rooms(t, m); list[0].Members != 0 || list[0].Waiting != 0 {
 			t.Fatalf("the list counts it: %+v", list[0])
 		}
-		if _, err := g.r.TryDialInvite(relaytest.NewDevice(t), inv); err == nil {
-			t.Fatal("an invite was taken with the owner away")
+		// The manage session answers who comes with an invite; they wait, outside.
+		wc, err := g.r.DialInvite(relaytest.NewDevice(t), inv)
+		if err != nil {
+			t.Fatalf("an invite with a manage session: %v", err)
 		}
+		if list := rooms(t, m); list[0].Members != 0 || list[0].Waiting != 1 {
+			t.Fatalf("with one waiting: %+v", list[0])
+		}
+		wc.Close()
 		// One place stays free for the owner: two members, not three.
 		ac, bc := g.member(a), g.member(b)
 		if _, owner := ac.Admitted(); owner != 0 {

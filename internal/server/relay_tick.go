@@ -24,6 +24,7 @@ func (s *Server) relayTick(now time.Time) {
 		}
 		s.notify()
 	}
+	s.approvalsTick(now)
 	if n := len(*s.room.Load()); n != rel.lastCount {
 		if (n == 0) != (rel.lastCount == 0) {
 			s.log.Info("room", "active", n > 0)
@@ -49,25 +50,20 @@ func (s *Server) relayTick(now time.Time) {
 	}
 }
 
-// relayOwnerAway is called when the owner has gone. Anyone waiting for the
-// owner's decision is sent away, and so is every member who may only be here
-// while the owner is (a remembered member with that switch on stays, and so does
-// a guest with a pass).
+// relayOwnerAway is called when the owner has gone. Every member who may only be
+// here while the owner is, is sent away (a remembered member with that switch on
+// stays, and so does a guest with a pass). Who waits for a decision is
+// approvalsTick's: they stay while a manage session can answer them.
 func (s *Server) relayOwnerAway() {
 	s.mu.Lock()
-	var wait, drop []*sess
+	var drop []*sess
 	for _, sc := range s.sessions {
-		switch sc.state.Load() {
-		case stWaiting:
-			wait = append(wait, sc)
-		case stAdmitted:
-			if !s.isHostKey(sc.key) && !s.approvedLocked(sc.key) {
-				drop = append(drop, sc)
-			}
+		if sc.state.Load() == stAdmitted && !s.isHostKey(sc.key) && !s.approvedLocked(sc.key) {
+			drop = append(drop, sc)
 		}
 	}
 	s.mu.Unlock()
-	s.dropAll(append(wait, drop...), proto.ByeHostClosed)
+	s.dropAll(drop, proto.ByeHostClosed)
 }
 
 // relaySendState tells the owner what the relay knows: its status, the waiting

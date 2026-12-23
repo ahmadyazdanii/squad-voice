@@ -15,7 +15,9 @@ import (
 
 // Room management (docs/14, 14.5): a session of its own with the relay's first
 // room that creates, deletes and lists rooms. It is no member of any room, and it
-// runs beside the owner's ordinary sessions.
+// runs beside the owner's ordinary sessions. The same kind of session, with any
+// room's key, is what an Approver works over. A relay keeps one manage session
+// per room, so the app has one Manager or one Approver for a room, not both.
 
 // Errors of a manage session, besides those of Dial and Controller.
 var (
@@ -93,12 +95,20 @@ type Manager struct {
 	mu      sync.Mutex
 	req     uint32
 	waiters map[uint32]chan []byte
+
+	// approval, set before the first datagram is read, takes the approval messages
+	// on the read goroutine.
+	approval func(pl []byte)
 }
 
 // DialManage opens a manage session. cfg.Key must be the owner's device key.
 // The errors tell apart, as far as a silent relay allows: ErrUnreachable (nothing
 // answers), ErrNoManage and ErrUpdateRequired.
 func DialManage(ctx context.Context, cfg DialConfig) (*Manager, error) {
+	return dialManage(ctx, cfg, nil)
+}
+
+func dialManage(ctx context.Context, cfg DialConfig, approval func(pl []byte)) (*Manager, error) {
 	h, err := handshake(ctx, &cfg, [32]byte{}, proto.InitPayload{Mode: proto.ModeManage})
 	if errors.Is(err, ErrUnreachable) && h.in != nil {
 		there, perr := probe(ctx, &cfg, h.in)
@@ -113,7 +123,7 @@ func DialManage(ctx context.Context, cfg DialConfig) (*Manager, error) {
 		return nil, err
 	}
 	m := &Manager{sock: h.sock, ps: h.ps, to: h.from, done: make(chan struct{}),
-		RetryEvery: manageRetryEvery, Timeout: manageTimeout, waiters: map[uint32]chan []byte{}}
+		RetryEvery: manageRetryEvery, Timeout: manageTimeout, waiters: map[uint32]chan []byte{}, approval: approval}
 	m.wg.Add(2)
 	go func() { defer m.wg.Done(); m.readLoop() }()
 	go func() { defer m.wg.Done(); m.keepAlive(cfg.PingEvery) }()
@@ -207,6 +217,10 @@ func (m *Manager) readLoop() {
 				}
 			}
 			m.mu.Unlock()
+		case relaywire.MsgAck, relaywire.MsgWaitingList, proto.MsgPairS2C:
+			if m.approval != nil {
+				m.approval(pl)
+			}
 		case proto.MsgBye:
 			m.end(ErrEnded)
 			return
@@ -395,9 +409,18 @@ func (m *Manager) end(err error) {
 	})
 }
 
-// Close closes the session. The relay drops it when it has been silent long
-// enough, or when another one replaces it: a manage session says no goodbye.
+// Close closes the session and tells the relay, so that people who wait for an
+// approval learn at once that none will come. If that is lost, the relay drops
+// the session when it has been silent long enough, or when another one replaces
+// it.
 func (m *Manager) Close() {
+	select {
+	case <-m.done:
+	default:
+		for range 3 {
+			_ = m.send([]byte{relaywire.MsgManageClose})
+		}
+	}
 	m.end(nil)
 	m.wg.Wait()
 }
