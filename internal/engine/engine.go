@@ -76,6 +76,16 @@ type Options struct {
 	VoiceTap       func(user uint8, seq uint16, flags byte, opusBytes int)
 	DisableHotkeys bool
 
+	// OutsideApproval watches the owner's relay rooms the owner is not in, so
+	// that waiting people can be approved from anywhere (docs/14, 14.13). While it
+	// is on, a relay accepts invites for those rooms, so it must only be on where
+	// Requests are shown. RoomCreation allows CreateRoom and implies it. Both are
+	// off until the screens for them exist.
+	OutsideApproval bool
+	RoomCreation    bool
+	// approveStep is asked at each step of an approval (tests: see approveCrash).
+	approveStep func(step string) bool
+
 	// Screen sharing. ShareBackend replaces the real capture (tests use
 	// share.SyntheticBackend); NewEncoder and NewDecoder replace Media
 	// Foundation; VideoDropOut and VideoDropIn, if set, are asked for every
@@ -217,6 +227,9 @@ type Engine struct {
 
 	sh  shareState
 	mus musicState
+	out outside
+	// relaysDamaged: relays.json could not be read and was kept aside.
+	relaysDamaged bool
 
 	rmu     sync.Mutex
 	remotes [256]atomic.Pointer[remote]
@@ -240,6 +253,7 @@ func New(opt Options) (*Engine, error) {
 	e := &Engine{opt: opt, cfg: opt.Config, log: opt.Logger, fac: opt.Audio,
 		changed: make(chan struct{}, 1), opMu: newOpLock()}
 	e.sh.op, e.mus.op = newOpLock(), newOpLock()
+	e.out.init(opt.OutsideApproval || opt.RoomCreation)
 	e.homes = hostroom.New(opt.DataDir, opt.Config)
 	if err := e.homes.Recover(); err != nil {
 		e.log.Warn("removing what was left of a room failed", "err", err)
@@ -285,6 +299,7 @@ func New(opt Options) (*Engine, error) {
 		e.hk = hotkey.NewListener(opt.KeyState, 0, e.onHotkey)
 		e.hk.SetBindings(e.bindings())
 	}
+	e.startOutside()
 	return e, nil
 }
 
@@ -468,6 +483,16 @@ func (e *Engine) Host() error { return e.host(nil, nil) }
 func (e *Engine) host(resume *server.ResumeState, carry *hostCarry) error {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
+	// What an unfinished approval from outside left must not count in the room.
+	if first, err := e.homes.First(); err == nil {
+		l := e.roomLock(first.ID())
+		l.Lock()
+		err := e.revertBeforeHosting(first)
+		l.Unlock()
+		if err != nil {
+			return err
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.sess != nil || e.closed {
@@ -488,14 +513,20 @@ func (e *Engine) host(resume *server.ResumeState, carry *hostCarry) error {
 			return err
 		}
 	}
-	docs, err := room.OpenDocs(e2e.PublicIdentity{X25519: ident.X25519.Public, Ed25519: ident.SignPublic()}, ident.Sign)
+	docs, release, err := e.useDocs(room, ident)
 	if err != nil {
 		return err
 	}
+	hosted := false
+	defer func() {
+		if !hosted {
+			release()
+		}
+	}()
 	if carry != nil {
 		_ = docs.Adopt(carry.Registry, carry.Rules)
 	}
-	lh := &localHost{room: room, docs: docs, pins: map[[32]byte][]byte{}}
+	lh := &localHost{room: room, docs: docs, release: release, pins: map[[32]byte][]byte{}}
 	if carry != nil && resume != nil {
 		for _, p := range carry.Pins {
 			lh.pins[p.X25519] = p.Ed25519
@@ -542,9 +573,11 @@ func (e *Engine) host(resume *server.ResumeState, carry *hostCarry) error {
 	addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), srv.Addr().Port())
 	e.beginLocked(sess, srv, ident.X25519.Public, m)
 	if err := sess.ConnectDirect(ident.X25519.Public, addr); err != nil {
+		hosted = true // the teardown releases the documents
 		e.abortUnlocked()
 		return err
 	}
+	hosted = true
 	return nil
 }
 
@@ -692,7 +725,12 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 		e.mu.Unlock()
 		return
 	}
-	sess, srv, rh := e.sess, e.srv, e.rh
+	sess, srv, rh, lh := e.sess, e.srv, e.rh, e.lh
+	if rh != nil && !e.closed {
+		e.mu.Unlock()
+		e.keepWaiting(rh)
+		e.mu.Lock()
+	}
 	e.sess, e.srv, e.lh, e.rh = nil, nil, nil, nil
 	e.resuming = ""
 	e.meter.Store(nil)
@@ -726,9 +764,16 @@ func (e *Engine) teardownOp(reason client.Reason, gen uint64) {
 			srv.Stop()
 		}
 	}
+	if lh != nil {
+		lh.release()
+	}
 	e.clearRemotes()
 	e.ptt.Store(false)
 	e.updateAudio()
+	if rh != nil {
+		rh.release()
+		e.syncApproversOp() // the room the owner left is watched again
+	}
 	e.notify()
 }
 
@@ -740,6 +785,7 @@ func (e *Engine) Close() {
 	e.mu.Unlock()
 	e.micTest.Store(false)
 	e.teardown(client.ReasonNone, 0)
+	e.closeOutside(e.handoff.Load())
 	e.updateAudio()
 }
 
@@ -1493,6 +1539,8 @@ func (e *Engine) vet(srv *server.Server, lh *localHost, id e2e.PublicIdentity) b
 type localHost struct {
 	room *hostroom.Room
 	docs *hostdocs.Docs // the signed registry and rules
+	// release gives the documents back (useDocs).
+	release func()
 
 	pinMu sync.Mutex
 	pins  map[[32]byte][]byte // signing keys of the people allowed once, by device key
@@ -1524,7 +1572,7 @@ func (e *Engine) startDocs(lh *localHost, srv *server.Server) {
 	go func() {
 		defer close(w.done)
 		for {
-			if _, err := d.UpdateRegistry(mem.List()); err != nil {
+			if _, _, err := d.UpdateRegistryFrom(mem.List); err != nil {
 				e.log.Warn("signing the member registry failed", "err", err)
 			}
 			if _, err := d.UpdateRules(hostdocs.Rules{

@@ -1,6 +1,6 @@
 # 14. Several rooms on one relay (design)
 
-Status: the relay side, the manage session and the app's per-room state (phases 2 to 4 of 14.8) are implemented, and so are the relay, protocol and client library parts of approving from outside (phase 5); the app has no screen for further rooms, so no user can create a room yet. Target: 2.2.0. A released relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9 to 14.12.
+Status: the relay side, the manage session and the app's per-room state (phases 2 to 4 of 14.8) are implemented, and so are the relay, protocol and client library parts of approving from outside (phase 5), and the app's engine for owning several rooms; the app has no screen for further rooms yet and the engine's switches are off, so no user can create a room. Target: 2.2.0. A released relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9 to 14.13.
 
 ## 14.1 Requirements
 
@@ -183,7 +183,7 @@ As with every Init, after a restart of the relay someone who recorded one of the
 
 ## 14.12 Where approving from outside differs from this design (phase 5)
 
-The formats and rules are in 2.13.5. The client library is `relayctl.Approver`; the app does not use it yet.
+The formats and rules are in 2.13.5. The client library is `relayctl.Approver`; the engine uses it (14.13).
 
 | Difference or decision | Reason |
 |---|---|
@@ -197,3 +197,41 @@ The formats and rules are in 2.13.5. The client library is `relayctl.Approver`; 
 | The Approver signs nothing; the caller signs through a callback and undoes an approval that failed | The members, passes and version counters are the app's |
 | If an answer is lost for good, a failed approval cannot say whether the relay did the step. It reports that something was issued, and the caller takes it back | Guessing the other way could leave an entry nobody meant |
 | The pairwise framing moved to `internal/pairframe` | The member client and the Approver share it |
+
+## 14.13 The engine (phase 5)
+
+The engine has no screens. It offers: `RelayRooms`, `Requests`, `Approve`, `DenyRequest`, `CreateRoom`, `DeleteRoom`, `RenameRoom`, `RefreshRooms`, `CreateInviteFor`, `RevokeInviteFor`, `HostRoomOnRelay` and `RelaysDamaged`. Changes are told the same way as other engine changes.
+
+- **Switches, both off by default.** `OutsideApproval` watches the rooms the owner is not in. `RoomCreation` allows new rooms and implies the first. Without the screens a watched room would let guests wait for an owner who cannot see them, so the screens must turn it on.
+- While on, every room of every saved relay has an Approver, except the one hosted on this PC. Entering a room stops its Approver without a word, so that who waits stays. Leaving a room with people waiting starts the Approver before the owner's session ends.
+- A room that does not answer is tried again after 1, 2, 4 seconds and so on, at last once a minute.
+- `Requests` includes the room the owner is in (`Here`), so that there is one list (14.6). Deciding about such a request goes the old way.
+- A new room's ID is saved before the relay is asked. Creating a room of the same name finishes it. The relay's list never finishes or deletes anything by itself; it only marks rooms this PC lacks, or the relay lacks.
+- A damaged `relays.json` is renamed to `relays.json.bak` (then `.bak2`, ...), never over an older copy.
+- A waiting guest now opens a new channel when the owner's session is replaced (client library). Without that, an owner who entered a room a second time did not see who waited.
+
+### Approving, and crashes
+
+Before anything is signed, a record goes to `approvals.json` in the room's directory. A person becomes a member in `members.json` only after the whole approval succeeded. A record that is still there is taken back: first in the room's files, then by sending the registry to the relay. Nobody else is approved in that room until that is done, also when the owner is in it. The record stays until the relay has confirmed.
+
+| The app stops | Remember | Allow once |
+|---|---|---|
+| Before the record | Nothing happened | Nothing happened |
+| After the record, before signing | Nothing to take back | Nothing to take back |
+| After signing, before the relay has it | A newer registry without the person is sent | The pass is ended and the registry sent |
+| After the relay has it, before the person confirms | The relay keeps the person in its registry until the app runs again and sends the newer one | The same with the pass |
+| After the person was let in, before the record is removed | The person is removed again and sent away | The pass is ended and they are sent away |
+| After the record is removed | The approval stands | The approval stands |
+| While taking back | It is done again; an equal registry is accepted | The same |
+
+### Differences from the design and limits
+
+| Difference or limit | Reason |
+|---|---|
+| Deleting a room that the relay does not confirm changes nothing on this PC | The room may still exist |
+| A person who may only join with the owner present cannot be remembered from outside (once still works) | An approval from outside must not change that switch |
+| Taking back "allow once" ends every pass of that person in that room | One person, one decision |
+| Forgetting a relay also forgets what was still to be taken back on its further rooms | Their keys go with it |
+| Claimed relays share the first room's files (as before), so another relay may briefly get a registry that is taken back a moment later | The first room is one room on every relay |
+| A relay gives up on a waiting person after its waiting timeout, however often the owner comes and goes | As before |
+| A guest on an older version who waits while the owner enters a room a second time is not listed there until they join again | The fix is in the client library |
