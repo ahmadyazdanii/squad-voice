@@ -383,14 +383,11 @@ func TestManageAndRoomSessionsDoNotMix(t *testing.T) {
 		// The manage session.
 		s := dialRaw(t, g, g.owner.Key, g.r.Addr.Key, proto.ModeManage)
 		s.send(nil)
-		var secret [32]byte
-		secret[0] = 7
 		g.ownerBack()
 		before := g.r.Srv().RelayInfo()
 		ownerUID := g.oc.UserID()
 		for _, pl := range [][]byte{
 			proto.AppendPing(nil, proto.Ping{State: proto.PingMuted}),
-			relaywire.AppendRegisterInvite(nil, relaywire.RegisterInvite{Seq: 1, ID: invite.ID(secret), Secret: secret, TTLSeconds: 60, Uses: 1}),
 			relaywire.AppendUserCmd(nil, relaywire.MsgKick, relaywire.UserCmd{Seq: 3, UID: mc.UserID()}),
 			relaywire.AppendServerMute(nil, relaywire.ServerMute{Seq: 4, UID: mc.UserID(), On: true}),
 			relaywire.AppendSync(nil, relaywire.Sync{Seq: 5}),

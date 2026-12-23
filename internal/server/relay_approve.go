@@ -98,6 +98,17 @@ func (r *reader) managePair(sc *sess, pl []byte, now int64) {
 	}
 }
 
+// manageMay reports whether a manage session may send this owner message: the
+// ones that decide about waiting people, the signed documents and the invites.
+// Those that act on people in the room are for the owner in the room.
+func manageMay(typ byte) bool {
+	switch typ {
+	case relaywire.MsgDecide, relaywire.MsgPushDoc, relaywire.MsgRegisterInvite, relaywire.MsgRevokeInvite:
+		return true
+	}
+	return false
+}
+
 // manageApproval takes the approval messages of a manage session off the wire.
 func (r *reader) manageApproval(sc *sess, pl []byte, now int64) {
 	s := r.s
@@ -114,8 +125,8 @@ func (r *reader) manageApproval(sc *sess, pl []byte, now int64) {
 		s.mu.Unlock()
 		list.Request = req
 		s.sendPayload(sc, relaywire.AppendWaitingList(nil, list))
-	case relaywire.MsgDecide, relaywire.MsgPushDoc:
-		if !sc.apprl.allowAt(now, approveRate, approveBurst) {
+	default:
+		if !manageMay(pl[0]) || !sc.apprl.allowAt(now, approveRate, approveBurst) {
 			return
 		}
 		select {

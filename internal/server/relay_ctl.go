@@ -172,9 +172,9 @@ func (s *Server) relayRun(m ctlMsg) {
 		}
 		return
 	}
-	// The owner's session in the room, or the manage session, which may decide
-	// and push documents and nothing else.
-	if !s.ownerSession(sc) && !(s.managing(sc) && (pl[0] == relaywire.MsgDecide || pl[0] == relaywire.MsgPushDoc)) {
+	// The owner's session in the room, or the manage session, which may do only
+	// what needs nobody's presence.
+	if !s.ownerSession(sc) && !(s.managing(sc) && manageMay(pl[0])) {
 		return
 	}
 	seq, ok := relaywire.OwnerSeq(pl)

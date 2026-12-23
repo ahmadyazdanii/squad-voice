@@ -1546,3 +1546,49 @@ func TestApproveAsksSilentPeople(t *testing.T) {
 		}
 	})
 }
+
+// The owner invites people to a room from outside it: the invite opens that room
+// and no other, and can be taken back.
+func TestApproveInviteFromOutside(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		g := newRig(t, relaytest.Options{})
+		m := g.manager()
+		key, err := m.Create(context.Background(), roomID(2), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Close()
+		g.oc.Close()
+		b := g.in(roomID(2), key)
+		b.oc.Close()
+		first, second := approverOf(t, g), approverOf(t, b)
+		synctest.Wait()
+
+		ctx := context.Background()
+		inv, err := second.CreateInvite(ctx, invite.Options{Expiry: time.Hour, Uses: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.r.TryDialInvite(relaytest.NewDevice(t), inv); err == nil {
+			t.Fatal("the invite of the second room opened the first")
+		}
+		if _, err := b.r.DialInvite(relaytest.NewDevice(t), inv); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if first.Waiting() != 0 || second.Waiting() != 1 {
+			t.Fatalf("waiting: %d in the first room, %d in the second", first.Waiting(), second.Waiting())
+		}
+
+		if err := first.RevokeInvite(ctx, inv.ID); err == nil {
+			t.Fatal("the first room took back an invite of the second")
+		}
+		if err := second.RevokeInvite(ctx, inv.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.r.TryDialInvite(relaytest.NewDevice(t), inv); err == nil {
+			t.Fatal("a revoked invite was taken")
+		}
+	})
+}

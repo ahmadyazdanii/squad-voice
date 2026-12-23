@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"squadvoice/internal/e2e"
+	"squadvoice/internal/invite"
 	"squadvoice/internal/pairframe"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/relaywire"
@@ -587,6 +588,25 @@ func (a *Approver) PushRules(ctx context.Context, signed []byte) error {
 		return err
 	}
 	return c.PushRules(ctx, signed)
+}
+
+// CreateInvite makes an invite for the room, as Controller.CreateInvite does.
+func (a *Approver) CreateInvite(ctx context.Context, opts invite.Options) (*Invite, error) {
+	c, err := a.controller()
+	if err != nil {
+		return nil, err
+	}
+	inv, err := c.CreateInvite(ctx, a.cfg.Dial.Relay, a.owner, a.cfg.Room, opts)
+	return inv, asked(err)
+}
+
+// RevokeInvite takes an invite of the room back.
+func (a *Approver) RevokeInvite(ctx context.Context, id [8]byte) error {
+	c, err := a.controller()
+	if err != nil {
+		return err
+	}
+	return asked(c.RevokeInvite(ctx, id))
 }
 
 // liveLocked returns the channel to the person of req, if they still wait and it
