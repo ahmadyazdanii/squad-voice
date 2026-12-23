@@ -15,8 +15,9 @@ import (
 	"squadvoice/internal/relaystore"
 )
 
-// The rooms of the owner's relays (docs/14, 14.6 and 14.13). Names stay on this
-// PC: they are never sent to the relay and never logged.
+// The rooms of the owner's relays (docs/14, 14.6 and 14.13). Names are never
+// sent to the relay and never logged; only the members of a room get its name,
+// end to end (14.14).
 
 // Errors of room management, with the text the UI shows.
 var (
@@ -70,6 +71,9 @@ type RoomView struct {
 	State   RoomState
 	Sync    RoomSync
 	Waiting int
+	// Members is how many people a further room remembers: in this PC's store of
+	// that room, or for RoomNotHere as the relay counts them. 0 for the first.
+	Members int
 	// UndoPending: a failed approval is not taken back on the relay yet.
 	UndoPending bool
 }
@@ -142,6 +146,11 @@ func (e *Engine) RelayRooms(id string) ([]RoomView, error) {
 			v.Sync = RoomGoneOnRelay
 		}
 		v.Waiting = entry.Waiting
+		if !v.First {
+			if r, err := e.homes.Further(room); err == nil {
+				v.Members = len(r.Members().List())
+			}
+		}
 		o := e.outsideRoomOf(ref)
 		switch {
 		case v.Here:
@@ -181,7 +190,7 @@ func (e *Engine) RelayRooms(id string) ([]RoomView, error) {
 	}
 	for _, r := range list {
 		if !known[r.ID] && !r.First {
-			out = append(out, RoomView{Relay: id, Room: r.ID, Sync: RoomNotHere, Waiting: r.Waiting})
+			out = append(out, RoomView{Relay: id, Room: r.ID, Sync: RoomNotHere, Waiting: r.Waiting, Members: r.Members})
 		}
 	}
 	return out, nil
@@ -415,7 +424,8 @@ func (e *Engine) DeleteRoom(id string, room e2e.RoomID) error {
 	return nil
 }
 
-// RenameRoom changes the owner's name of a room. Nothing is sent anywhere.
+// RenameRoom changes the owner's name of a room. In the room, the members get
+// the new name at once; otherwise when the owner is next in it.
 func (e *Engine) RenameRoom(id string, room e2e.RoomID, name string) error {
 	name, err := roomName(name)
 	if err != nil {
@@ -426,6 +436,11 @@ func (e *Engine) RenameRoom(id string, room e2e.RoomID, name string) error {
 		return err
 	}
 	defer e.notify()
+	defer func() {
+		if here, rh := e.hosted(); rh != nil && here == (roomRef{rel.Key, room}) {
+			rh.wake()
+		}
+	}()
 	_, err = rs.Update(rel.Key, func(r *relaystore.Relay) error {
 		if room == r.Room {
 			r.Name = name

@@ -38,6 +38,12 @@ type pairLink struct {
 	nextMsg uint16
 	// boot marks the host's end of a bootstrap channel (see onHS1Locked).
 	boot bool
+	// The room name over this channel (docs/14, 14.14): the version the repeats
+	// are of, the version the peer showed it holds, and when the next answer to
+	// a name may go.
+	nameOf, nameHave uint32
+	name             sched
+	nameAck          time.Time
 	// Receiving.
 	in pairframe.Joiner
 }

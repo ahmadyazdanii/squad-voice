@@ -36,6 +36,8 @@ type file struct {
 	RulesReserved    uint32 `json:"rulesReserved,omitempty"`
 	// PassReserved is the same for the issue numbers of guest passes.
 	PassReserved uint32 `json:"passReserved,omitempty"`
+	// NameReserved is the same for the version of the signed room name.
+	NameReserved uint32 `json:"nameReserved,omitempty"`
 }
 
 // counter hands out strictly increasing numbers. The stored value is always
@@ -55,6 +57,8 @@ type State struct {
 	epoch, reg, rules counter
 	// pass counts the issue numbers of guest passes.
 	pass counter
+	// name counts the versions of the signed room name.
+	name counter
 }
 
 // Open loads the state in dir, or makes a new room ID and counter. An empty dir
@@ -93,6 +97,7 @@ func Load(dir string) (*State, error) {
 	s.reg = counter{f.RegistryReserved, f.RegistryReserved}
 	s.rules = counter{f.RulesReserved, f.RulesReserved}
 	s.pass = counter{f.PassReserved, f.PassReserved}
+	s.name = counter{f.NameReserved, f.NameReserved}
 	return s, nil
 }
 
@@ -181,12 +186,34 @@ func (s *State) AdoptVersions(registry, rules uint32) error {
 	return nil
 }
 
+// AdoptNameVersion is AdoptVersions for the signed room name. A version that
+// ran before 2.2 rewrites this file without the counter.
+func (s *State) AdoptNameVersion(v uint32) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.name
+	if v > s.name.next {
+		s.name.next = v
+	}
+	if s.name.reserved <= s.name.next {
+		s.name.reserved = s.name.next + epochStep
+	}
+	if s.name == old {
+		return nil
+	}
+	if err := s.save(); err != nil {
+		s.name = old
+		return err
+	}
+	return nil
+}
+
 func (s *State) save() error {
 	if s.path == "" {
 		return nil
 	}
 	data, err := json.Marshal(file{Version: 1, Room: hex.EncodeToString(s.room[:]), Reserved: s.epoch.reserved,
-		RegistryReserved: s.reg.reserved, RulesReserved: s.rules.reserved, PassReserved: s.pass.reserved})
+		RegistryReserved: s.reg.reserved, RulesReserved: s.rules.reserved, PassReserved: s.pass.reserved, NameReserved: s.name.reserved})
 	if err != nil {
 		return err
 	}
@@ -225,6 +252,9 @@ func (s *State) NextRegistryVersion() (uint32, error) { return s.take(&s.reg) }
 
 // NextRulesVersion returns the next version of the signed rules.
 func (s *State) NextRulesVersion() (uint32, error) { return s.take(&s.rules) }
+
+// NextNameVersion returns the next version of the signed room name.
+func (s *State) NextNameVersion() (uint32, error) { return s.take(&s.name) }
 
 // NextPassIssue returns the next issue number of a guest pass (1 or more, above
 // every number this room has ever handed out). The counter is stored ahead of

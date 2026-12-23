@@ -105,15 +105,24 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 		a.openSettings()
 	}
 	where, whereLabel := hostChoice(s, a.be.Relays())
+	// The room of the relay, and whether the remembered one is gone.
+	var room engine.RoomView
+	gone := false
+	if where != "" && where != config.HostOnPC {
+		var ok bool
+		if room, ok = a.lastRoom(s, where); !ok {
+			where, gone = "", true
+		}
+	}
 	if h.host.Clicked(gtx) && !a.isBusy() {
 		if where == "" {
-			a.rl.flow.page = flowChoose // the first time: ask where
+			a.openChoice() // the first time, or the room is gone: ask where
 		} else {
-			a.startHost(where)
+			a.startHost(where, s.HostRoom, room.Room)
 		}
 	}
 	if a.rl.flow.change.Clicked(gtx) {
-		a.rl.flow.page = flowChoose
+		a.openChoice()
 	}
 	if h.joinBtn.Clicked(gtx) {
 		a.doJoin()
@@ -154,6 +163,7 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 			})
 		})
 	}
+	items = append(items, a.requestCards(gtx, snap)...)
 	items = append(items,
 		func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -171,6 +181,9 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 		func(gtx C) D {
 			if where == "" {
 				return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D {
+					if gone {
+						return a.sub(gtx, "The room you used last is not available. Press Host a room to choose one.")
+					}
 					return a.sub(gtx, "Start a room and send invites to your friends.")
 				})
 			}
@@ -178,10 +191,13 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 			txt := "On this PC"
 			if where != config.HostOnPC {
 				txt = "On the relay " + ltr(whereLabel)
+				if len(a.roomsOf(where)) > 1 {
+					txt = a.nameOf(room) + " on the relay " + ltr(whereLabel)
+				}
 			}
 			return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Flexed(1, func(gtx C) D { return a.label(gtx, txt, 12.5, colSub, oneLine) }),
+					layout.Flexed(1, func(gtx C) D { return a.label(gtx, txt, 12.5, colSub) }),
 					layout.Rigid(func(gtx C) D { return a.button(gtx, &a.rl.flow.change, "Change", btnGhost, 34) }),
 				)
 			})
@@ -306,6 +322,9 @@ func (a *App) notices(snap engine.Snapshot) []notice {
 	}
 	if snap.AudioError != "" {
 		out = append(out, notice{ic: icWarning, col: colBad, msg: snap.AudioError})
+	}
+	if msg := a.relaysDamagedText(); msg != "" {
+		out = append(out, notice{ic: icWarning, col: colWarn, msg: msg})
 	}
 	if n := a.cfg.Note(); n != "" {
 		out = append(out, notice{ic: icWarning, col: colWarn, msg: n})

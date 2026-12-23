@@ -587,6 +587,7 @@ func (s *Session) saveRoom() {
 	}
 	if s.tgt.relay {
 		r.Registry, r.Rules = s.Docs()
+		r.NameDoc, _ = s.roomName()
 		if m := s.mp.Load(); m != nil {
 			m.mu.Lock()
 			r.Pass = bytes.Clone(m.rl.myPass)

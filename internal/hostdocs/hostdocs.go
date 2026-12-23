@@ -1,5 +1,6 @@
-// Package hostdocs keeps the two documents a host signs for its room: the
-// registry of remembered members and the room rules (docs/11, section 11.7.1).
+// Package hostdocs keeps the documents a host signs for its room: the name of a
+// room on a relay (docs/14, 14.14), the registry of remembered members and the
+// room rules (docs/11, section 11.7.1).
 // They are made from what the host already stores (members.json and the room
 // settings), signed with the device's Ed25519 key, given a version number that
 // never goes back (the counters live in room.json, see roomstate) and written
@@ -39,6 +40,7 @@ import (
 const (
 	RegistryFile = "registry.sig"
 	RulesFile    = "rules.sig"
+	NameFile     = "roomname.sig"
 	// PassesFile holds the guest passes that were issued and have not ended, and
 	// the ended ones that the registry's MinPass does not cover yet.
 	PassesFile = "guestpasses.json"
@@ -53,6 +55,9 @@ type Versions interface {
 	NextRegistryVersion() (uint32, error)
 	NextRulesVersion() (uint32, error)
 	AdoptVersions(registry, rules uint32) error
+	// NextNameVersion and AdoptNameVersion are the same for the room name.
+	NextNameVersion() (uint32, error)
+	AdoptNameVersion(version uint32) error
 	// NextPassIssue hands out the issue number of a guest pass (never 0, above
 	// every number handed out before, stored ahead of use). LastPassIssue is the
 	// highest number that may have been handed out.
@@ -86,7 +91,7 @@ type endedPass struct {
 	issue uint32
 }
 
-// Docs is the current registry and rules of one host, and the guest passes it
+// Docs is the current name, registry and rules of one host, and the guest passes it
 // issued. It is safe for concurrent use.
 type Docs struct {
 	mu   sync.Mutex
@@ -100,6 +105,8 @@ type Docs struct {
 	rulesTr   *e2e.RulesTracker
 	regSigned []byte
 	rulesSign []byte
+	nameTr    *e2e.RoomNameTracker
+	nameSign  []byte
 	// live are the passes that were issued and have not ended, by issue number.
 	live []LivePass
 	// ended are the passes that ended at or above minPass, oldest first; their IDs
@@ -140,7 +147,7 @@ func open(dir string, room e2e.RoomID, id e2e.PublicIdentity, sign ed25519.Priva
 		return nil, errors.New("hostdocs: signing key is not the identity's key")
 	}
 	d := &Docs{dir: dir, room: room, id: id, sign: sign, ver: ver,
-		regTr: e2e.NewRegistryTracker(room, id), rulesTr: e2e.NewRulesTracker(room, id)}
+		regTr: e2e.NewRegistryTracker(room, id), rulesTr: e2e.NewRulesTracker(room, id), nameTr: e2e.NewRoomNameTracker(room, id)}
 	if dir != "" {
 		for _, f := range []struct {
 			name string
@@ -148,6 +155,7 @@ func open(dir string, room e2e.RoomID, id e2e.PublicIdentity, sign ed25519.Priva
 		}{
 			{RegistryFile, func(b []byte) error { return d.adoptRegistryLocked(b, false) }},
 			{RulesFile, func(b []byte) error { return d.adoptRulesLocked(b, false) }},
+			{NameFile, func(b []byte) error { return d.adoptNameLocked(b, false) }},
 			{PassesFile, func(b []byte) error {
 				if !strict {
 					return nil // loadPassesLocked decides
@@ -169,6 +177,11 @@ func open(dir string, room e2e.RoomID, id e2e.PublicIdentity, sign ed25519.Priva
 		}
 	}
 	d.loadPassesLocked()
+	if n := d.nameTr.Current(); n != nil {
+		if err := d.ver.AdoptNameVersion(n.Version); err != nil {
+			return d, err
+		}
+	}
 	return d, d.adoptVersions()
 }
 
@@ -227,6 +240,49 @@ func (d *Docs) adoptRulesLocked(signed []byte, persist bool) error {
 		return d.write(RulesFile, signed)
 	}
 	return nil
+}
+
+func (d *Docs) adoptNameLocked(signed []byte, persist bool) error {
+	if _, err := d.nameTr.Accept(signed); err != nil {
+		return err
+	}
+	d.nameSign = bytes.Clone(signed)
+	if persist {
+		return d.write(NameFile, signed)
+	}
+	return nil
+}
+
+// RoomName returns the signed document that gives the room this name, signing a
+// new version only when the name differs from the last one. An empty name gives
+// none: what was signed before is not handed out.
+func (d *Docs) RoomName(name string) ([]byte, error) {
+	name = proto.SanitizeText(name, proto.MaxNameBytes)
+	if name == "" {
+		return nil, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if cur := d.nameTr.Current(); cur != nil && cur.Name == name {
+		return bytes.Clone(d.nameSign), nil
+	}
+	v, err := d.ver.NextNameVersion()
+	if err != nil {
+		return nil, err
+	}
+	doc := &e2e.RoomName{Room: d.room, Version: v, Owner: d.id, Name: name}
+	signed, err := doc.Sign(d.sign)
+	if err != nil {
+		return nil, err
+	}
+	// Handed out only once it is on disk.
+	if err := d.write(NameFile, signed); err != nil {
+		return nil, err
+	}
+	if err := d.adoptNameLocked(signed, false); err != nil {
+		return nil, err
+	}
+	return signed, nil
 }
 
 func (d *Docs) write(name string, b []byte) error {

@@ -44,8 +44,11 @@ In scope:
 - The private relay and its claim (the claim code and the relay address).
 - `scripts/install-relay.sh`, including the firewall rules it adds on the server.
 - Router port opening (PCP, NAT-PMP, UPnP).
+- Isolation between the rooms of one relay: a person of one room getting any access to, or any answer from, another room (rules I1 to I7 in [docs/14-rooms.md](docs/14-rooms.md#143-what-rooms-share-and-how-it-is-kept-from-leaking)).
 
 Known limits described in [docs/07-security.md](docs/07-security.md#76-known-limits) are design decisions, not vulnerabilities. Examples include the forwarder or relay operator seeing metadata (who is in the room, who talks, and when), and participants seeing the host's IP address when the room is hosted on a PC.
+
+Rooms on one relay share its address and port, and someone invited to two of them can tell that one owner runs both. This is also a design decision; see [docs/14-rooms.md](docs/14-rooms.md#what-isolation-cannot-hide).
 
 ## Testing
 

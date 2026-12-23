@@ -4,12 +4,12 @@
 
 ## 12.1 What it is and what it never does
 
-- **One owner, one room.** The device that claims a relay is its owner. The room is always open: remembered members can join and talk under the room's rules while the owner is away.
+- **One owner, one or more rooms.** The device that claims a relay is its owner. The first room is the one the claim makes; the owner can add further rooms, up to the limit of 12.6 (8 by default). Each room is open while the owner is away: remembered members can join and talk under that room's rules.
 - **Silent.** Without the relay address (its public key) nothing is answered and no curve operation runs. With the address but without a valid credential, nothing is answered either. A port scan sees a UDP port that does not answer, which it cannot tell from a filtered one.
 - **Blind.** The relay forwards sealed packets. It holds no content key, sees no name and no plaintext, and the forwarder package does not even link the end-to-end code (a test enforces it). It verifies the owner's signed documents with the owner's public key only.
-- **Owner only.** Invites, approvals, kicks, mutes, rules and the member registry are controlled by messages from the owner's own session; from anyone else they are dropped. The owner alone can also create, delete and list further rooms, over a separate manage session that nobody else gets any answer to (14.5); the app has no screen for it yet, so no relay has more than one room.
+- **Owner only.** Invites, approvals, kicks, mutes, rules and the member registry are controlled by messages from the owner's own session; from anyone else they are dropped. The owner alone can also create, delete and list further rooms, over a separate manage session that nobody else gets any answer to (14.5). The app's screens for rooms are in 5.15 of the user guide and 14.15.
 
-What an operator can see: IP addresses, connection times, member count, pseudonymous keys, packet sizes and timing (see the threat model in 11.3).
+What an operator can see: IP addresses, connection times, member count, pseudonymous keys, packet sizes and timing (see the threat model in 11.3). With several rooms, the operator sees all of them, each by its key (14.3).
 
 ## 12.2 Install with one command (recommended)
 
@@ -204,9 +204,9 @@ In the app click **Host a room**, then **Add a relay** (or **Settings → Hostin
 | Command | What it does |
 |---|---|
 | `init --public HOST[:PORT][,...] [--port 7788] [--data DIR]` | creates the relay key, prints the `SQR1` address and a claim code. Refuses a directory that is initialised |
-| `run [--data DIR] [--listen :7788] [--max-members 16] [--max-rooms 8] [--max-mbps N] [--log-ips]` | runs the relay until SIGINT or SIGTERM. `--max-rooms` (1 to 32, the first room included) limits how many rooms the relay holds (14); rooms that already exist are still served when it is lowered. This version has no way to create a second room yet |
+| `run [--data DIR] [--listen :7788] [--max-members 16] [--max-rooms 8] [--max-mbps N] [--log-ips]` | runs the relay until SIGINT or SIGTERM. `--max-rooms` (1 to 32, the first room included; 8 by default) limits how many rooms the relay holds (14). Lowering it removes no room: rooms that exist are still served, but the owner cannot create more than the limit. `--max-members` applies to each room |
 | `address [--data DIR]` | prints the relay address again |
-| `reset-owner [--data DIR]` | forgets the owner and everything that belongs to the owner (registry, rules, invites, guest passes), closes the room of a running relay within a second or two, and prints a new claim code. It waits up to 5 s for a running relay to confirm that it has no owner. If the relay does not confirm, it prints a warning that the old owner may still be in control until the service is restarted, and exits with code 3 |
+| `reset-owner [--data DIR]` | forgets the owner and everything that belongs to the owner (registry, rules, invites, guest passes, and every further room, 14.4), closes the room of a running relay within a second or two, and prints a new claim code. It waits up to 5 s for a running relay to confirm that it has no owner. If the relay does not confirm, it prints a warning that the old owner may still be in control until the service is restarted, and exits with code 3 |
 | `status [--data DIR]` | initialised, owner set, claim pending, registry and rules versions, invites, guest passes, and (for a running relay) members, waiting, owner connected. Shows no key, code, secret or address. Read only |
 | `version` | the version and the protocol version |
 
@@ -241,7 +241,8 @@ Never content and never names (the registry holds the names the owner chose to s
 
 | Limit | Value |
 |---|---|
-| Members | 16 at most. `--max-members N` lowers it (2 to 16; any other value is refused). While the owner is away one place stays free for the owner |
+| Members | 16 at most in each room. `--max-members N` lowers it (2 to 16; any other value is refused). While the owner is away one place stays free for the owner |
+| Rooms on one relay | 8 by default, the first room included; `--max-rooms` sets 1 to 32 (see 12.6). Each room has its own members, invites and rules |
 | Remembered members in the registry | 64 |
 | Invites | 32 active |
 | Guest passes | 64 active; the newest 1024 ended IDs are remembered |
@@ -261,7 +262,9 @@ To stderr (journal or `docker logs`): start, stop, claim, owner connected and aw
 
 - **Upgrade:** run `sudo bash install-relay.sh --update` (or choose **Update** in the menu, 12.2). It downloads the new release, checks its checksum, replaces the binary or image, restarts, and puts the previous one back if the new one does not start. Data is kept. Manual upgrade (replace the binary or pull the image, then restart) works as well. The state stays; sessions reconnect. Check `--status` (or `version`/`status`) afterwards. A protocol change is announced in the release notes: a relay and the apps must speak the same protocol version (an app of another version is told to update).
 - **Uninstall:** `sudo bash install-relay.sh --uninstall` removes the service (or container) and the binary, and closes the firewall rule it opened. With Docker it also offers to remove the image (not asked with `--yes`). Data is kept unless you type `delete` when asked, or pass `--purge`: typing `delete` removes the Docker volume, or `/var/lib/squadvoice-relay` and the `squadvoice-relay` user for systemd. The manual equivalent is `systemctl disable --now squadvoice-relay`, removing the unit and the binary, and deleting `/var/lib/squadvoice-relay` (or the volume). Deleting the data ends the relay for good; the owner's app removes the saved relay.
-- **Lost or replaced owner device:** `reset-owner` (or **New claim code / new owner** in the script's menu), then claim again. Members must join again with new invites.
+- **Lost or replaced owner device:** `reset-owner` (or **New claim code / new owner** in the script's menu), then claim again. Members must join again with new invites. `reset-owner` also removes every further room of the relay, so a new owner never inherits one (14.4).
+- **Several rooms and the update.** The room that the relay held before the update is the first room. It keeps its address, members, invites and rules, and there is no migration step (14.4). Further rooms are kept in `rooms/` (12.7).
+- **Going back to an older relay.** The first room still runs (14.4). A relay of 2.1.x has no rooms and ignores `rooms/` and `retired.json`, so the further rooms stay on disk and are not served until a newer relay runs on the same data directory again.
 
 ### 12.10.1 Versions of the app and the relay
 

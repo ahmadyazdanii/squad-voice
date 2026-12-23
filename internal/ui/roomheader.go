@@ -15,8 +15,11 @@ import (
 // icon buttons on the right: share, music, the host panel (the crown, host
 // only) and settings.
 
-// roomTitle is "Your room", or the host's name.
+// roomTitle is the room's name, or without one "Your room" or the host's name.
 func roomTitle(snap engine.Snapshot) string {
+	if snap.RoomName != "" {
+		return ltr(snap.RoomName)
+	}
 	if snap.Hosting {
 		return "Your room"
 	}
@@ -116,7 +119,7 @@ func (a *App) roomHeader(gtx C, snap engine.Snapshot) D {
 func (a *App) hostControl(gtx C, snap engine.Snapshot) D {
 	r := &a.room
 	size := gtx.Dp(ctlSize)
-	pend := hostBadge(snap)
+	pend := a.badge(snap)
 	hover := r.crown.Hovered()
 	return r.crown.Layout(gtx, func(gtx C) D {
 		pointer.CursorPointer.Add(gtx.Ops)

@@ -40,6 +40,9 @@ func (a *App) Stop() {
 // WindowOpen reports whether a window currently exists.
 func (a *App) WindowOpen() bool { return a.shown.Load() }
 
+// WindowVisible reports whether a window exists that is not minimized.
+func (a *App) WindowVisible() bool { return a.shown.Load() && !a.minimized.Load() }
+
 // trayWanted reports whether closing should keep the app in the tray.
 func (a *App) trayWanted() bool {
 	if !a.cfg.Get().KeepInTray {
@@ -108,6 +111,7 @@ func (a *App) closeTransient() {
 		a.settings.cancelCap = nil
 	}
 	a.settings.capturing = 0
+	a.invite.code = "" // not pasted into a later window
 	a.mu.Unlock()
 }
 
@@ -128,11 +132,13 @@ func (a *App) checkMinimized() {
 
 // hub is the single consumer of engine change notifications.
 func (a *App) hub() {
+	a.refreshData()
 	for {
 		select {
 		case <-a.quit:
 			return
 		case <-a.be.Changes():
+			a.refreshData()
 			a.invalidate()
 			a.viewers.invalidateAll()
 			a.shareHub(a.be.Snapshot())

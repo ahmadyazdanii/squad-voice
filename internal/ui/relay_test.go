@@ -132,7 +132,7 @@ func TestRememberedChoiceStartsDirectlyAndChangeReopens(t *testing.T) {
 		// Host here on the other relay: remembered.
 		settled(t, "idle", func() bool { return !a.isBusy() })
 		f.frame()
-		a.rl.flow.here["r2"].Click()
+		a.rl.flow.here["r2"].enter.Click()
 		f.frame()
 		settled(t, "r2", func() bool { return appFB(a).did("hostrelay r2") })
 		if a.cfg.Get().HostOn != "r2" {
@@ -190,7 +190,7 @@ func TestHostRelayFailureIsShown(t *testing.T) {
 		f := &settingsFrames{t: t, a: a}
 		a.rl.flow.page = flowChoose
 		f.frame()
-		a.rl.flow.here["r1"].Click()
+		a.rl.flow.here["r1"].enter.Click()
 		f.frame()
 		settled(t, "error", func() bool { return a.getErr() == engine.ErrRelayVersion.Error() })
 		if a.rl.flow.page != flowChoose {

@@ -57,7 +57,11 @@ func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
 	r := &a.room
 	h := snap.Host
 	if r.invite.Clicked(gtx) {
-		a.inviteUI.open = true
+		var target inviteTarget
+		if v, ok := a.hereRoom(); ok && h.Mode == engine.HostRelay {
+			target = inviteTarget{relay: v.Relay, room: v.Room, name: a.nameOf(v)}
+		}
+		a.openInvite(target, h.Mode == engine.HostRelay, false)
 	}
 	if r.lock.Update(gtx) {
 		a.be.SetLocked(r.lock.Value)
@@ -75,7 +79,7 @@ func (a *App) hostPanel(gtx C, snap engine.Snapshot, s config.Settings) []W {
 	}
 
 	var items []W
-	if n := len(h.Pending); n > 0 {
+	if n := a.badge(snap); n > 0 {
 		items = append(items, func(gtx C) D {
 			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D {
 				return r.waiting.Layout(gtx, func(gtx C) D {

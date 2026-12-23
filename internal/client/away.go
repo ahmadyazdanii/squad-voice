@@ -49,6 +49,9 @@ const (
 	maxHold = time.Second
 	// awayDebounce merges changes of the send set that are close together.
 	awayDebounce = 100 * time.Millisecond
+	// nameAckGap is the least time between two answers to a room name on one
+	// channel.
+	nameAckGap = 200 * time.Millisecond
 	// guestWindow is how long a guest may be gone from the forwarder's roster
 	// before members end its pass (the relay's reconnect window).
 	guestWindow = 2 * time.Minute
@@ -81,6 +84,13 @@ type relayState struct {
 	myPass                 []byte                   // the guest's own signed pass
 	myPassInfo             *e2e.GuestPass
 	passChanged            bool
+
+	// The signed room name (docs/14, 14.14): a member's newest, or the one the
+	// owner's app signed.
+	nameTr     *e2e.RoomNameTracker
+	nameSigned []byte
+	name       string
+	nameVer    uint32
 
 	// offer is the newest list of the owner that names this device and waits to
 	// take over (see offerRosterLocked).
@@ -173,6 +183,12 @@ func (m *member) initRelay(s *Session, isHost bool) {
 	}
 	r.regTr = e2e.NewRegistryTracker(m.room, m.host)
 	r.rulesTr = e2e.NewRulesTracker(m.room, m.host)
+	r.nameTr = e2e.NewRoomNameTracker(m.room, m.host)
+	if b := s.cfg.RoomName; len(b) > 0 && !isHost {
+		if n, err := r.nameTr.Accept(b); err == nil {
+			m.holdNameLocked(b, n)
+		}
+	}
 	if b := s.cfg.Registry; len(b) > 0 {
 		if reg, err := r.regTr.Accept(b); err == nil {
 			r.regSigned = bytes.Clone(b)
@@ -907,6 +923,17 @@ func (m *member) pollHostDocsLocked() {
 			}
 		}
 	}
+	if hc.RoomName != nil && r.nameTr != nil {
+		if b := hc.RoomName(); !bytes.Equal(b, r.nameSigned) {
+			if n, err := e2e.ParseSignedRoomName(b, m.host); err == nil && n.Room == m.room {
+				m.holdNameLocked(b, n)
+				m.dirty = true
+			} else if len(b) == 0 {
+				r.nameSigned, r.name, r.nameVer = nil, "", 0
+				m.dirty = true
+			}
+		}
+	}
 	if hc.RelayMove != nil {
 		if mv := hc.RelayMove(); !bytes.Equal(mv, r.move) {
 			r.move = bytes.Clone(mv)
@@ -946,6 +973,7 @@ func (m *member) pumpDocsLocked(p *peer, trusted bool, now time.Time) {
 			p.ap.docRules.sent(now)
 		}
 	}
+	m.pumpNameLocked(p, now)
 }
 
 // pumpGrantLocked hands the owner's pass to the person allowed once, and the
@@ -984,6 +1012,68 @@ func (m *member) takeMyPassLocked(signed []byte) bool {
 	return true
 }
 
+// ---- the room name ------------------------------------------------------------
+
+func (m *member) holdNameLocked(signed []byte, n *e2e.RoomName) {
+	m.rl.nameSigned, m.rl.name, m.rl.nameVer = bytes.Clone(signed), n.Name, n.Version
+}
+
+// pumpNameLocked gives the room name to a peer that has not shown it holds it.
+// Only a person who is admitted gets it: one in the owner's member list, or
+// verified while the owner is away, on the channel of that very device.
+func (m *member) pumpNameLocked(p *peer, now time.Time) {
+	r := &m.rl
+	l := p.ch
+	if r.nameSigned == nil || l == nil || l.nameHave >= r.nameVer || !m.peerIsMemberLocked(p) {
+		return
+	}
+	if l.nameOf != r.nameVer {
+		l.nameOf = r.nameVer
+		l.name.reset() // a new name goes at once
+	}
+	if !l.name.due(now) {
+		return
+	}
+	if msg, err := e2e.MarshalDocName(r.nameSigned); err == nil && m.sendPlainLocked(p, msg, now) {
+		l.name.sent(now)
+	}
+}
+
+// onNameLocked takes a signed room name from a channel and answers with its
+// version, so the peer stops repeating it. The owner's session takes no name
+// from anybody.
+func (m *member) onNameLocked(p *peer, signed []byte, now time.Time) (changed bool) {
+	r := &m.rl
+	v, ok := e2e.PeekRoomNameVersion(signed)
+	if !ok || r.nameTr == nil || p.ch == nil {
+		return false
+	}
+	if !m.isHost && v > r.nameTr.Version() {
+		n, err := r.nameTr.Accept(signed)
+		if err != nil {
+			return false
+		}
+		m.holdNameLocked(signed, n)
+		r.docsChanged, m.dirty, changed = true, true, true
+	}
+	p.ch.nameHave = max(p.ch.nameHave, v)
+	if !now.Before(p.ch.nameAck) && m.sendPlainLocked(p, e2e.MarshalNameHave(v), now) {
+		p.ch.nameAck = now.Add(nameAckGap)
+	}
+	return changed
+}
+
+// roomName returns the signed room name this session holds and the name in it.
+func (s *Session) roomName() (signed []byte, name string) {
+	m := s.mp.Load()
+	if m == nil {
+		return nil, ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return bytes.Clone(m.rl.nameSigned), m.rl.name
+}
+
 // onDocLocked handles the document messages of a channel.
 func (m *member) onDocLocked(p *peer, typ byte, pt []byte, now time.Time) (changed bool) {
 	r := &m.rl
@@ -1006,6 +1096,16 @@ func (m *member) onDocLocked(p *peer, typ byte, pt []byte, now time.Time) (chang
 			return false
 		}
 		return m.acceptRulesLocked(signed)
+	case e2e.MsgDocName:
+		signed, err := e2e.DecodeDocName(pt)
+		if err != nil || !m.relay {
+			return false
+		}
+		return m.onNameLocked(p, signed, now)
+	case e2e.MsgNameHave:
+		if v, err := e2e.DecodeNameHave(pt); err == nil && p.ch != nil {
+			p.ch.nameHave = max(p.ch.nameHave, v)
+		}
 	case e2e.MsgGuestPass:
 		signed, err := e2e.DecodeGuestPass(pt)
 		if err != nil || !m.relay || len(m.host.Ed25519) == 0 {
@@ -1222,9 +1322,10 @@ func (s *Session) saveRelayDocs(reg, rules, pass []byte, docs, passNew bool) {
 	if !saved {
 		return // saveRoom writes them with the room when the session is first admitted
 	}
+	name, _ := s.roomName()
 	err := s.cfg.Rooms.Update(s.tgt.host, func(r *Room) {
 		if docs {
-			r.Registry, r.Rules = reg, rules
+			r.Registry, r.Rules, r.NameDoc = reg, rules, name
 		}
 		if passNew {
 			r.Pass = pass
