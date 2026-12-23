@@ -833,7 +833,7 @@ At most 32 members, strictly ascending user IDs, canonical names. A member accep
 ### 2.12.4 Join sequence
 
 1. Noise handshake with the forwarder (Init/Response), the forwarder admits or holds the user (waiting room, invite or remembered).
-2. The member opens the IK channel to the host and sends the **JoinRequest** (repeated until it gets a list). The host shows the person's name and the safety code.
+2. The member opens the IK channel to the host and sends the **JoinRequest** (repeated until it gets a list that names it: a list made from the request of an earlier session under the same user ID is not an answer). The host drops a request when its sender leaves. The host shows the person's name and the safety code.
 3. After Allow, the host signs a list with the person in it and sends it to every member; everyone makes a new key for the epoch and sends it to everyone.
 4. The member is *connected* once the forwarder admitted it and its list holds it under its user ID.
 

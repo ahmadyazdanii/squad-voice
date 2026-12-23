@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -169,8 +170,8 @@ type peer struct {
 	// restart asks for a new handshake although ch is established (the peer
 	// said hello: it lost its state).
 	restart bool
-	// acked: the host answered over the current channel (it sent a member list),
-	// so it knows this member. A member asks to join until then, also when it
+	// acked: the host answered over the current channel (it sent a member list
+	// that names this device), so it knows this member. A member asks to join until then, also when it
 	// believes it is in the list: the host may have restarted.
 	acked bool
 	// holdList: the host does not send this listed member the list it holds, which
@@ -1382,11 +1383,16 @@ func (m *member) onPlainLocked(p *peer, pt []byte, now time.Time) bool {
 		if err != nil || t == nil {
 			return false
 		}
-		p.acked = true
 		r, err := t.Accept(signed)
 		if err != nil {
+			// Most often the list this member holds, sent again.
+			p.acked = p.acked || m.inRoster.Load()
 			return false
 		}
+		// Only a list that names this device answers its request. One made from
+		// what an earlier session under this user ID asked for does not.
+		mb := memberByUID(r, uint8(m.selfUID.Load()))
+		p.acked = mb != nil && mb.Identity.Equal(m.self)
 		m.offerRosterLocked(r, now)
 		return true
 	case e2e.MsgDocHave, e2e.MsgDocRegistry, e2e.MsgDocRules, e2e.MsgGuestPass, e2e.MsgPassEnd:
@@ -1580,6 +1586,15 @@ func (m *member) onForwarderRoster(uids []uint8) {
 		return
 	}
 	m.mu.Lock()
+	// The join request of a user who left goes with the session it was sent in.
+	// The user ID is soon given to the next one, and a member who comes back must
+	// be listed by the request of its new session: it takes the first list as the
+	// answer to that and does not ask again.
+	for _, uid := range m.fwd {
+		if !slices.Contains(uids, uid) {
+			delete(m.joins, uid)
+		}
+	}
 	m.fwd = append(m.fwd[:0], uids...)
 	m.fwdKnown = true
 	m.mu.Unlock()

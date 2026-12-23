@@ -3,6 +3,7 @@ package client_test
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
 	"net/netip"
 	"testing"
 	"testing/synctest"
@@ -11,6 +12,7 @@ import (
 	"squadvoice/internal/client"
 	"squadvoice/internal/e2e"
 	"squadvoice/internal/invite"
+	"squadvoice/internal/memnet"
 	"squadvoice/internal/proto"
 )
 
@@ -610,5 +612,97 @@ func TestLateWatcherGetsTheKey(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 			return w2.videoFrom(a.uid()) > 0 && w1.videoFrom(a.uid()) > 0
 		})
+	})
+}
+
+// A member who leaves and comes back at once is listed by the join request of the
+// new session. The one of the old session must not count: the member takes the
+// list as the answer to its own request and does not ask again.
+func TestComingBackAtOnceUsesTheNewJoinRequest(t *testing.T) {
+	client.Bubble(t, func(t *testing.T) {
+		r := newRoom(t)
+		// The forwarder tells the host about people every 100 ms, over loopback. The
+		// guest's request needs a round trip more than its admission, 120 ms, so the
+		// host always hears that the guest is back before it has the request.
+		client.MemNet(t).SetDefaultLink(memnet.Link{Latency: 60 * time.Millisecond})
+		self := netip.MustParseAddr("10.0.0.1") // the server and the client of the host
+		client.MemNet(t).SetLink(self, self, memnet.Link{})
+		a := r.join("Ann", true)
+		saved := roomOf(r, a.s)
+		a.s.Close()
+		eventually(t, "Ann left the list", func() bool { return len(r.host.s.Status().Roster) == 1 })
+		time.Sleep(200 * time.Millisecond) // the forwarder has told the host as well
+
+		b := newNode(t, "Beth", a.key, a.sign, nil) // the same device under another name
+		if err := b.s.ConnectRoom(saved); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "back", func() bool { return b.s.State() == client.StateConnected })
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if got := r.host.s.Status().Roster; len(got) != 2 || got[1].Name != "Beth" {
+			t.Fatalf("the host lists %+v", got)
+		}
+	})
+}
+
+// A device that comes back with a new signing key, when the host never heard that
+// it had left and the device's first request is lost: the first list still names
+// the old identity, so the device asks until a list names the new one.
+func TestMemberAsksUntilTheListNamesIt(t *testing.T) {
+	client.Bubble(t, func(t *testing.T) {
+		r := newRoom(t)
+		nw := client.MemNet(t)
+		// The host's own client is next to its server; the guest is 60 ms away, so
+		// that the host lists it before it has its request (as above).
+		host, guest := netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.1.3") // the third device made here
+		nw.SetDefaultLink(memnet.Link{Latency: 60 * time.Millisecond})
+		nw.SetLink(host, host, memnet.Link{})
+		a := r.join("Ann", true)
+		saved := roomOf(r, a.s)
+
+		nw.SetLink(host, host, memnet.Link{Blackout: true})
+		a.s.Close()
+		eventually(t, "Ann left the forwarder", func() bool { return len(r.srv.Users()) == 1 })
+		_, sign, _ := ed25519.GenerateKey(rand.Reader)
+		b := newNode(t, "Ann", a.key, sign, nil)
+		before := len(r.tap.snapshot())
+		// The forwarder tells the host about people at every full 100 ms. Start so
+		// that no trip of 60 ms ends on one: the link below is back in time.
+		for time.Now().UnixMilli()%100 != 30 {
+			time.Sleep(time.Millisecond)
+		}
+		if err := b.s.ConnectRoom(saved); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; len(r.srv.Users()) != 2; i++ {
+			if i == 1000 {
+				t.Fatal("not back at the forwarder")
+			}
+			time.Sleep(time.Millisecond)
+			synctest.Wait()
+		}
+		nw.SetLink(host, host, memnet.Link{})
+
+		// The host's handshake answer is on its way, and the list right behind it.
+		// What the guest sends when they arrive is lost.
+		eventually(t, "the host's answer", func() bool {
+			for _, p := range r.tap.snapshot()[before:] {
+				if p.toServer && p.uid == r.host.uid() && len(p.p) > 2 && p.p[0] == proto.MsgPairC2S && p.p[2] == 2 {
+					return true
+				}
+			}
+			return false
+		})
+		nw.SetLink(guest, host, memnet.Link{Blackout: true})
+		time.Sleep(150 * time.Millisecond)
+		nw.SetLink(guest, host, memnet.Link{Latency: 60 * time.Millisecond})
+		if b.s.State() == client.StateConnected {
+			t.Fatal("connected without a request")
+		}
+
+		eventually(t, "back", func() bool { return b.s.State() == client.StateConnected })
+		talk(t, b, r.host)
+		talk(t, r.host, b)
 	})
 }
