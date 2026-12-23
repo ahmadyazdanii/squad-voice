@@ -1,0 +1,129 @@
+# 14. Several rooms on one relay (design)
+
+Status: design, not implemented. Target: 2.2.0. Today a relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules.
+
+## 14.1 Requirements
+
+1. **Complete isolation (the owner's requirement, 2026-12-23).** A person who was not invited to a room cannot see that it exists, enter it, or get any access to it. Being a member of one room gives nothing in another.
+2. One relay, one owner, one UDP port, up to 8 rooms (operator setting `--max-rooms`), up to 16 people per room.
+3. Each room has its own members, invites, bans, guest passes, share and music policy, video limit, lock and capacity.
+4. Members on 2.1.x can join any room with an ordinary invite. Only the relay and the owner's app need the new version.
+5. The existing room keeps its address, members, invites and rules.
+6. The owner can approve people for any room without being in it.
+
+Not in scope: several owners or moderators, several rooms hosted on the owner's own PC at once, adding a member of one room to another without a new invite, being in two rooms at once.
+
+## 14.2 The idea: a room is a key
+
+A relay's X25519 key already is the room, as far as a member is concerned: it is in the invite, it is the Noise static key, and every Init's mac1 is made with it. So **every room gets its own key pair**, random and independent of the others. A member's app sees a relay with one room, as today.
+
+- Room keys and room IDs come from the system's random source. They are never derived from the relay key, from each other, or from a counter: a member must not be able to compute or guess another room's key.
+- The key in the `SQR1` address stays the key of the **first room**. Claiming and room management (14.5) use it.
+
+```
+UDP port ── mux ─┬─ room 1 (relay key)   members, invites, rules, sessions
+                 ├─ room 2 (own key)     members, invites, rules, sessions
+                 └─ room 3 (own key)     ...
+```
+
+Inside the relay each room is its own `server.Server` with its own state and locks. There is no shared table of people, and no code path takes a room as a parameter that a member can choose. Isolation is the default, not a check that could be forgotten.
+
+## 14.3 What rooms share, and how it is kept from leaking
+
+| Shared | Risk | Rule |
+|---|---|---|
+| Socket | A packet reaches the wrong room | Init: goes to the room whose key verifies mac1 (at most 8 keyed hashes). Data: goes to the room that owns the session ID, and opens only with that session's key |
+| Session IDs | The same ID in two rooms | One allocator for the relay; an ID maps to exactly one room |
+| Handshake limits | Flooding one room keeps people out of another | Each room has its own buckets; a larger relay-wide bucket bounds total work |
+| Bandwidth (`--max-mbps`) | One room's screen share starves another's voice | Voice of every room goes before video and music of any room; what is left is shared equally among the rooms that want it |
+| Worker queues, locks, disk writes | One busy room delays another | Per room. A room never waits for another room's lock or disk write |
+| Failure | A panic or damaged file | A damaged room file stops the relay from starting, as today: it never continues with an empty state |
+
+Rules that must hold, each with a test:
+
+- **I1.** A key that is a member of room A gets **no reply of any kind** from room B, whatever it sends: Init in every mode, Data with B's session IDs, a cookie request, another protocol version. The answer is the same as for a room that does not exist.
+- **I2.** An invite, guest pass, registry, rules document or relay move of room A is refused in room B, also when replayed by the relay itself. They are signed with the room ID; room IDs on a relay are unique.
+- **I3.** "Remember", "allow once", ban, mute, kick and lock in A change nothing in B.
+- **I4.** No message sent to a member names, counts or hints at another room. Only the owner's management session gets the list.
+- **I5.** Load in A (handshake flood, full bandwidth, slow disk) does not disconnect anyone in B or stop B's voice.
+- **I6.** A deleted room is silent at once, its key is erased from disk, and a new room never reuses its key or ID.
+- **I7.** Room logs and the status file hold counts only: no room name and no room key.
+
+### What isolation cannot hide
+
+- All rooms are on one server, so they have the **same IP address and port**. Two people who compare their invites can tell that both rooms are on that server. Hiding this needs a second address.
+- The owner's identity key is the same in all rooms. A person invited to two rooms knows both have the same owner. A person in one room learns nothing from it.
+- Someone who is in rooms A and B is recognisable to others who are also in both (one device identity).
+- The relay's operator sees all rooms, as pseudonymous keys (11.3).
+
+## 14.4 Storage
+
+The first room keeps today's files in the data directory. Other rooms live in subdirectories with the same file set, mode 0700:
+
+```
+/var/lib/squadvoice-relay/
+  relay.key config.json owner.json claim.json      relay and first room
+  registry.sig rules.sig invites.json passes.json  first room
+  rooms/<32 random hex>/
+    room.key room.json registry.sig rules.sig invites.json passes.json
+```
+
+- **No migration step**, and going back to 2.1.x still runs the first room.
+- Creating: the room is written to a temporary directory, synced, then renamed. Deleting: renamed to a `.deleted` name first, then erased; the next start finishes an interrupted deletion.
+- Every room's documents are verified against the owner's key and the room's ID at start.
+- `reset-owner` removes **all** rooms before it removes the owner file. A new owner never inherits a room. Fail closed closes every room.
+
+## 14.5 Managing rooms
+
+A new handshake mode, `ModeManage` (3), sent to the first room's key and accepted only from the owner's static key. A manage session is not a member: it has no place in a roster and does not make the owner "present" in the first room. An older relay does not answer it, and the app then says that the relay needs an update.
+
+| Message | Contents |
+|---|---|
+| CreateRoom | request ID, new room ID, capacity. Answer: the room's public key |
+| DeleteRoom | room ID |
+| ListRooms | room IDs, public keys, member and waiting counts, document versions |
+
+- CreateRoom is idempotent per room ID, so a lost answer creates no second room.
+- The first room cannot be deleted, only locked and emptied: its key is the relay's address.
+- **Names.** The relay never sees a room name. The owner's app keeps it, and gives it to members end to end as a new signed document (room ID, version, name) that members pass to each other like the registry. 2.1.x clients must ignore the unknown message type and show no name; a test against a 2.1.3 client checks this.
+
+### Approving people while the owner is elsewhere
+
+Today a relay accepts an invite only while the owner is in that room, and the owner checks the person's safety code over a pairwise channel inside it. The owner's app will hold a manage session **per room it is not in**, to that room's own key:
+
+- The waiting person sees the owner as usual and opens the pairwise channel to it. The relay carries pairwise messages between the manage session and waiting people only.
+- The members see the owner as away, and the room keeps running by the rules of 11.7.1.
+- An approval is a registry entry ("Allow and remember") or a guest pass ("Allow once"). Both already work while the owner is away.
+
+**Open point, to be settled by a prototype before phase 5:** that a 2.1.3 guest gets from "waiting" to "admitted" when the owner is on a manage session and never joins the member list. If it does not, the choice comes back to the owner: guests update first, or the owner has to enter the room to approve.
+
+## 14.6 The app
+
+- One state per room instead of one per app: members, epoch counters, registry and rules versions, guest passes, share and music policy, video limit, lock. Today `members.json`, `room.json`, `guestpasses.json` and the policies in the settings serve every room the user hosts. The existing files become the first room's.
+- **Per room, not per app, matters for isolation:** with one shared `members.json`, remembering a person in room A would put them in room B's registry. This must be separated before the app can create a second room.
+- A relay in **Host a room** shows its rooms: enter, invite, members, rules, rename, delete, and **New room**. Deleting asks for confirmation and says how many people lose access.
+- Requests from all rooms appear in one place, each with its room name. The safety code dialog names the room, so that a person is not admitted to the wrong one.
+- An invite is always made for one named room, shown next to the code.
+
+## 14.7 Tests
+
+By [13-testing.md](13-testing.md): virtual time, `memnet`, seeds.
+
+- One test per rule I1 to I7, in both directions. I1 compares every datagram the relay sends, not only the result.
+- A matrix that takes every message type a member can send and sends it from A at B.
+- Fault injection for the mux (wrong room for a session, one shared limiter, one shared member list): a test must fail for each.
+- Fuzzing for the new messages and the room directory loader.
+- The first room of a data directory made by 2.1.3 starts unchanged, with a 2.1.3 client.
+
+## 14.8 Phases
+
+Each is its own pull request with tests and a security review.
+
+1. This design.
+2. Relay: mux, room directories, per-room limits, fair bandwidth, reset over all rooms.
+3. Manage session: create, delete, list.
+4. App: per-room state, still one room visible.
+5. Approving and managing rooms the owner is not in (after the prototype in 14.5).
+6. Screens, user guide, a test build, then release 2.2.0 on the owner's approval.
+
+No phase before 6 lets a user create a second room, so a partly built version never offers rooms that are not isolated.

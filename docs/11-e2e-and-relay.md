@@ -12,7 +12,7 @@ Status: phases 1 to 6 are implemented (11.13 to 11.17); phase 7 is the release o
 
 6. **A relay room lives without its owner.** In relay mode the room is permanent: remembered members can join it and talk under the room's rules while the owner is away. The owner stays owner and takes over again whenever they connect. In local mode the host must be present, as today.
 
-Non-goals: co-hosts (moderators other than the owner; not planned); more than one room per relay; several owners per relay; mixing old (v1) and new clients in one room; hiding who talks when from the forwarder.
+Non-goals: co-hosts (moderators other than the owner; not planned); more than one room per relay (planned for 2.2, see [14-rooms.md](14-rooms.md)); several owners per relay; mixing old (v1) and new clients in one room; hiding who talks when from the forwarder.
 
 ## 11.2 Roles and words
 
