@@ -45,6 +45,8 @@ const (
 	// claimed the relay (it is not in the room and gets nothing but the claim
 	// answer).
 	stClaim
+	// stManage: a relay's manage session (relay_manage.go). It is not in the room.
+	stManage
 )
 
 // sess is one handshaken client. Fields without a comment are immutable after
@@ -346,6 +348,10 @@ func Start(cfg Config) (*Server, error) {
 	if s.rel != nil {
 		s.wg.Add(1)
 		go func() { defer s.wg.Done(); s.relayWorker() }()
+	}
+	if s.rel != nil && s.rel.cfg.Manage != nil {
+		s.wg.Add(1)
+		go func() { defer s.wg.Done(); s.manageWorker() }()
 	}
 	s.wg.Add(5)
 	go func() { defer s.wg.Done(); s.qosWorker() }()

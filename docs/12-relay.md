@@ -7,7 +7,7 @@
 - **One owner, one room.** The device that claims a relay is its owner. The room is always open: remembered members can join and talk under the room's rules while the owner is away.
 - **Silent.** Without the relay address (its public key) nothing is answered and no curve operation runs. With the address but without a valid credential, nothing is answered either. A port scan sees a UDP port that does not answer, which it cannot tell from a filtered one.
 - **Blind.** The relay forwards sealed packets. It holds no content key, sees no name and no plaintext, and the forwarder package does not even link the end-to-end code (a test enforces it). It verifies the owner's signed documents with the owner's public key only.
-- **Owner only.** Invites, approvals, kicks, mutes, rules and the member registry are controlled by messages from the owner's own session; from anyone else they are dropped.
+- **Owner only.** Invites, approvals, kicks, mutes, rules and the member registry are controlled by messages from the owner's own session; from anyone else they are dropped. The owner alone can also create, delete and list further rooms, over a separate manage session that nobody else gets any answer to (14.5); the app has no screen for it yet, so no relay has more than one room.
 
 What an operator can see: IP addresses, connection times, member count, pseudonymous keys, packet sizes and timing (see the threat model in 11.3).
 

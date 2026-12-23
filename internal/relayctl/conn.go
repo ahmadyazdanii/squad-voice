@@ -89,9 +89,21 @@ type Conn struct {
 	other  func(payload []byte)
 }
 
-func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload) (*Conn, error) {
+// handshaken is what a handshake with a relay gives.
+type handshaken struct {
+	sock udpsock.PacketConn
+	ps   *proto.Session
+	uid  uint8
+	from netip.AddrPort
+	// in is the Init that was sent; it is there also when no answer came.
+	in *proto.Initiator
+}
+
+// handshake opens a socket and sends an Init until the relay answers it. cfg is
+// filled with its defaults. The socket is closed when it fails.
+func handshake(ctx context.Context, cfg *DialConfig, psk [32]byte, p proto.InitPayload) (h handshaken, err error) {
 	if cfg.Relay == nil || len(cfg.Relay.Candidates) == 0 {
-		return nil, errors.New("relayctl: no relay address")
+		return h, errors.New("relayctl: no relay address")
 	}
 	if cfg.HandshakeTimeout <= 0 {
 		cfg.HandshakeTimeout = 3 * time.Second
@@ -106,11 +118,12 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 	}
 	in, err := proto.NewInitiator(cfg.Key, cfg.Relay.Key, psk, p)
 	if err != nil {
-		return nil, err
+		return h, err
 	}
+	h.in = in
 	sock, err := udpsock.Or(cfg.Network).Listen("udp", netip.AddrPortFrom(netip.IPv6Unspecified(), 0))
 	if err != nil {
-		return nil, err
+		return h, err
 	}
 	deadline := time.Now().Add(cfg.HandshakeTimeout)
 	buf := make([]byte, udpsock.ReadBufSize)
@@ -120,12 +133,12 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 	for ps == nil {
 		if time.Now().After(deadline) {
 			sock.Close()
-			return nil, ErrUnreachable
+			return h, ErrUnreachable
 		}
 		select {
 		case <-ctx.Done():
 			sock.Close()
-			return nil, ctx.Err()
+			return h, ctx.Err()
 		default:
 		}
 		for _, c := range cfg.Relay.Candidates {
@@ -150,7 +163,7 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 			}
 			if in.IsUpdateRequired(buf[:n]) {
 				sock.Close()
-				return nil, ErrUpdateRequired
+				return h, ErrUpdateRequired
 			}
 			if n > 0 && buf[0] == proto.TypeResponse {
 				if s, u, err := in.Finish(buf[:n]); err == nil {
@@ -161,6 +174,16 @@ func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload
 		}
 	}
 	_ = sock.SetReadDeadline(time.Time{})
+	h.sock, h.ps, h.uid, h.from = sock, ps, uid, from
+	return h, nil
+}
+
+func dial(ctx context.Context, cfg DialConfig, psk [32]byte, p proto.InitPayload) (*Conn, error) {
+	h, err := handshake(ctx, &cfg, psk, p)
+	if err != nil {
+		return nil, err
+	}
+	sock, ps, uid, from := h.sock, h.ps, h.uid, h.from
 	c := &Conn{cfg: cfg, sock: sock, ps: ps, uid: uid, done: make(chan struct{})}
 	c.remote.Store(&from)
 	c.ctl = New(c.SendPayload)

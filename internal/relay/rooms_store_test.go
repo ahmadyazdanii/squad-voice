@@ -768,3 +768,36 @@ func TestRoomsRetiredRoomDoesNotComeBack(t *testing.T) {
 		r.Stop()
 	})
 }
+
+// I7 when the disk fails: the errors of a room's files name no directory.
+func TestRoomsI7DiskErrorsNameNoRoom(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		logs := &syncBuf{}
+		a := newRig(t, relaytest.Options{Logger: slogTo(logs)})
+		b := addRoom(t, a, roomID(2))
+		dirs := roomDirs(t, a.r.Dir)
+		if len(dirs) != 1 {
+			t.Fatalf("room directories: %v", dirs)
+		}
+		if err := os.RemoveAll(filepath.Join(a.r.Dir, relay.RoomsDir, dirs[0])); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.oc.Controller().PushRegistry(context.Background(), b.owner.Registry(t, 1)); err == nil {
+			t.Fatal("the registry was saved without a directory")
+		}
+		if _, err := b.oc.Controller().CreateInvite(context.Background(), &b.r.Addr, b.owner.ID, b.owner.Room, invOpts()); err == nil {
+			t.Fatal("the invite was saved without a directory")
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		text := logs.String()
+		for _, want := range []string{"saving the registry failed", "saving invites failed"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%q was not logged", want)
+			}
+		}
+		if strings.Contains(text, dirs[0]) {
+			t.Error("a room's directory is in the logs")
+		}
+	})
+}

@@ -130,7 +130,9 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	if newest {
 		if ep := sc.loc.Load(); ep.addr != from || ep.conn != r.conn {
 			sc.roamed(&endpoint{addr: from, conn: r.conn})
-			r.roamNotice(sc, now)
+			if sc.mode != proto.ModeManage { // its client sends no Ping to answer with
+				r.roamNotice(sc, now)
+			}
 			s.qosNotify(sc)
 		}
 	}
@@ -148,6 +150,10 @@ func (r *reader) data(d []byte, from netip.AddrPort) {
 	}
 	if t := s.cfg.Tap; t != nil {
 		t(true, sc.uid, pl)
+	}
+	if sc.mode == proto.ModeManage {
+		r.manageMsg(sc, pl, now)
+		return
 	}
 	// Voice, video and viewer feedback have their own buckets; everything
 	// else shares the control bucket.

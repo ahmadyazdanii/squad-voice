@@ -72,8 +72,8 @@ Client is the Noise initiator. The client pins the host static public key from t
 | Field | Size | Notes |
 |-------|------|-------|
 | timestamp | 8 (u64) | Unix time, milliseconds |
-| mode | 1 (u8) | `0` = member, `1` = invite, `2` = claim (private relay only, see 2.13) |
-| invite ID | 8 | zeros if mode is member or claim |
+| mode | 1 (u8) | `0` = member, `1` = invite, `2` = claim, `3` = manage (both to a private relay only, see 2.13) |
+| invite ID | 8 | zeros if mode is member, claim or manage |
 | reserved | 33 | must be zero. In claim mode bytes 17 to 48 are the claim proof and byte 49 is zero. In v1 these bytes were the user name; in v2 the forwarder never learns a name (it is in the signed member list, 2.12) |
 
 ### 2.4.4 mac1
@@ -876,6 +876,7 @@ All Inits are Noise IKpsk2 v2 with mac1 made with the relay's public key. Everyt
 | member (0), remembered | zero | the key is in the newest owner-signed registry and either the owner is connected or the entry has "can join without the owner" |
 | member (0), guest | zero | the key holds an active guest pass: allowed once and not left (Bye) or gone for more than the 2 minute reconnect window; ended pass IDs are kept for ever (the newest 1024), and the passes a registry lists as ended end at once. A pass whose issue number is below the registry's minimum (2.14) is refused |
 | invite (1) | the invite secret | the owner registered the invite, it is not expired, used up or revoked, **and the owner is connected** |
+| manage (3) | zero | the Init is made to the **first room's** key (the key of the `SQR1` address) and the static key is the owner's. Its timestamp is compared only with those of earlier manage Inits (2.13.5) |
 
 Claim proof (Init payload bytes 17 to 48): `HKDF-SHA256(claim code bytes, info "squadvoice relay claim proof")`. The relay stores the PSK and `SHA-256("squadvoice relay claim proof hash" || proof)`, never the code. The proof is what makes a wrong code fail silently: Noise IKpsk2 mixes the PSK in only after the first message, so the PSK alone would not stop the relay from answering.
 
@@ -924,6 +925,29 @@ The relay verifies every signed document with the owner's Ed25519 key stored at 
 | checksum | 2 | first 2 bytes of `SHA-256("squadvoice sqr1 checksum" \|\| everything before)` |
 
 The bytes without the checksum (at most 186) are what a signed relay move (2.12) carries. Relay invites (2.10) use mode `1` and put the relay key, the relay's candidates, and the owner's signing and device keys and room ID.
+
+### 2.13.5 Manage session (Data payload types 0x30 to 0x35)
+
+The relay's owner creates, deletes and lists rooms (14.5) over a session of its own, opened with Init mode 3. Nobody else learns that a relay has this: a manage Init from any other key, to any other room's key, to a relay without an owner or to a forwarder that is not a relay gets exactly what an invalid Init gets, no reply, and nothing is kept for it. A relay of version 2.1.3 or older does not know mode 3 and is silent too. The app cannot reach this yet: the client side is the Go package `internal/relayctl` only.
+
+**The session.** It is no member of any room. The Response gives it user ID 0; it is in no roster, takes no place, does not count as the owner being connected, and leaves the owner's other sessions alone, as they leave it. There is one at a time: a confirmed one replaces the older one, without a message to it. It is confirmed by its first Data packet, and ends after the silence timeout, on reset-owner, when the relay fails closed and when the relay stops (the last three with a Bye). The client sends an **empty payload** about once a second to confirm and keep it. The relay sends it no Ping answer, Status or roster.
+
+The session carries only the messages below. Everything else on it is dropped without a reply, Ping and Bye included, and messages 0x30 to 0x35 on any other session are dropped the same way. The relay takes at most 20 requests a second (burst 20) and lets at most 16 wait for the one in work, which can be writing to disk; what is over that is dropped.
+
+All integers are big endian and parsers demand the exact length. `request` is a number the client chooses, not 0, which the answer repeats. The client sends a request until it is answered (every 300 ms, for 6 s). The relay remembers no requests, because each may be done again.
+
+| Type | Message | Layout after the type byte |
+|---|---|---|
+| 0x30 | CreateRoom | request(4) room(8) capacity(1: 0 for the largest, or 2 to 16). A room with this ID that exists is answered with its key and not changed |
+| 0x31 | DeleteRoom | request(4) room(8). A room that was deleted before is answered OK; an ID the relay never held is "not found" |
+| 0x32 | ListRooms | request(4) offset(1: 0 or 22) |
+| 0x33 | RoomCreated | request(4) key(32): the room's public key, the answer to a CreateRoom that succeeded |
+| 0x34 | RoomAck | request(4) code(1): 0 OK (a delete), 1 not found, 2 ID not usable (zero, the first room's, or a deleted room's), 3 too many rooms, 4 capacity not 2 to 16, 5 the first room cannot be deleted, 6 could not save |
+| 0x35 | RoomList | request(4) generation(4) total(1: 1 to 32) offset(1: 0 or 22) count(1), then per room: id(8) key(32) flags(1: 1 first room) members(1) waiting(1) registry version(4) rules version(4) |
+
+**Pages.** A datagram holds 22 rooms, so a list of more takes two. `count` is exactly `min(total - offset, 22)`, or 0 when offset is not below total; the first room, and only it, is the first entry of the page at offset 0. `generation` changes whenever a room is created or deleted. The client takes two pages as one list only if both have the same generation and total, and starts again otherwise (three times, then it gives up). A lost, repeated or late page cannot be mistaken for another, since each page is asked for with its own request number.
+
+**What a client can tell from silence.** Init mode 3 has no refusal. When it is not answered, the client sends the same Init with the version byte set to 0 and a new mac1. A host that holds the key answers that with "update required" (2.5.2) without reading who sent it. An answer means the relay is there and did not take the manage session: it is older than room management, or this device is not its owner, or it has none, and these cannot be told apart. No answer means the relay cannot be reached (or the address is of another relay, or it has sent as many such answers as its limits allow).
 
 ## 2.15 The room without its owner
 

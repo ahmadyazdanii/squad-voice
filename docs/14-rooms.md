@@ -1,6 +1,6 @@
 # 14. Several rooms on one relay (design)
 
-Status: the relay side (phase 2 of 14.8) is implemented; no user can create a room yet. Target: 2.2.0. A released relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9.
+Status: the relay side and the manage session (phases 2 and 3 of 14.8) are implemented; the app does not use them, so no user can create a room yet. Target: 2.2.0. A released relay holds one room (11.7, 12.1). This chapter lets its owner create several, each with its own members, invites and rules. Where the implementation differs from this design, see 14.9.
 
 ## 14.1 Requirements
 
@@ -143,3 +143,18 @@ No phase before 6 lets a user create a second room, so a partly built version ne
 | `--max-rooms` is 1 to 32 and counts the first room. Lowering it removes no room. `--max-members` caps every room | |
 | `status.json` has a room count only when there is more than one room. Log lines do not say which room they are about | I7 |
 | A datagram that no room takes is dropped by the mux and counted by no room | It belongs to none |
+
+## 14.10 Where the manage session differs from this design (phase 3)
+
+The formats are in 2.13.5.
+
+| Difference | Reason |
+|---|---|
+| The app cannot always say "the relay needs an update". A relay older than room management and a relay that does not take this device for its owner (also one without an owner) are equally silent. The client only tells them apart from a relay that cannot be reached, by asking for "update required" (2.13.5) | Requirement 1: a refusal would be an answer to somebody who is not the owner. An app that knows it is the owner (its ordinary session says so) can name the update |
+| The session carries no Ping and no Bye; empty payloads keep it alive | It carries manage messages and nothing else |
+| ListRooms is answered in pages of 22 | 32 rooms do not fit a datagram |
+| A delete whose room is gone but whose files could not all be erased is answered OK and logged | The room is deleted and the next start erases it; a repeated request would be answered OK anyway |
+| Manage requests have a goroutine of their own, not the one for owner messages | A reset-owner holds the lock of the rooms and waits for the latter, so a request that needs that lock must not run there |
+| The timestamps of manage Inits are a table of their own, kept in memory like the other | One device dials ordinary and manage sessions; neither may look like a replay of the other |
+
+As with every Init, after a restart of the relay someone who recorded one of the owner's manage Inits can send it again and be sent a Response, which they cannot read or use (the timestamps are not saved).

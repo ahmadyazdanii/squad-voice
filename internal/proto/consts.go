@@ -80,6 +80,10 @@ const (
 	// carries a claim proof (InitPayload.Claim); a forwarder that is not a
 	// relay drops it.
 	ModeClaim = 2
+	// ModeManage is used only towards a private relay, with the key of its first
+	// room, by its owner: a session that creates, deletes and lists rooms and is
+	// no member of any (docs/14, 14.5). Everyone else gets no answer to it.
+	ModeManage = 3
 )
 
 // Status values.
