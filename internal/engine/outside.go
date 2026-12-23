@@ -65,6 +65,7 @@ type docsRef struct {
 type seenRequest struct {
 	ref roomRef
 	id  uint32
+	key [32]byte // a restarted relay counts from the start again
 }
 
 // outside is the engine's state about rooms and approvals.
@@ -402,11 +403,8 @@ func (e *Engine) outsideStep() {
 		up := o.appr.Connected()
 		requests := o.appr.Requests()
 		e.out.mu.Lock()
-		for _, r := range requests {
-			if k := (seenRequest{o.ref, r.WaitID}); !e.out.seen[k] {
-				e.out.seen[k] = true
-				cue = true
-			}
+		if up && e.out.newRequestLocked(o.ref, requests) {
+			cue = true
 		}
 		if !up {
 			o.listed = false
@@ -434,6 +432,28 @@ func (e *Engine) outsideStep() {
 	if cue {
 		e.PlayCue(CueRequest)
 	}
+}
+
+// newRequestLocked reports whether somebody waits in the room who did not when it
+// was last called for it. Who no longer waits is forgotten: a relay that
+// restarted gives the same numbers again.
+func (o *outside) newRequestLocked(ref roomRef, requests []relayctl.Request) bool {
+	now := map[seenRequest]bool{}
+	for _, r := range requests {
+		now[seenRequest{ref, r.WaitID, r.Identity.X25519}] = true
+	}
+	for k := range o.seen {
+		if k.ref == ref && !now[k] {
+			delete(o.seen, k)
+		}
+	}
+	found := false
+	for k := range now {
+		if !o.seen[k] {
+			o.seen[k], found = true, true
+		}
+	}
+	return found
 }
 
 // startJob runs f on its own goroutine with flag set meanwhile.

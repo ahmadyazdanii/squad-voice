@@ -19,6 +19,7 @@ import (
 	"squadvoice/internal/memnet"
 	"squadvoice/internal/proto"
 	"squadvoice/internal/relay/relaytest"
+	"squadvoice/internal/relayctl"
 	"squadvoice/internal/udpsock"
 )
 
@@ -795,6 +796,80 @@ func TestApprovalsEnterDuringAnApproval(t *testing.T) {
 		h.notAdmitted(t, bob, h.second)
 		h.request(t, bob)
 	})
+}
+
+// Forgetting the relay, or deleting the room, while an approval there waits for
+// the person: the approval fails, both end, and nothing of the room is left.
+func TestApprovalsRoomGoesDuringAnApproval(t *testing.T) {
+	for _, forget := range []bool{true, false} {
+		t.Run(map[bool]string{true: "forget", false: "delete"}[forget], func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				h := newHouse(t, relaytest.Options{SilenceTimeout: time.Minute})
+				bob := newNode(t, "Bob", nil)
+				r := h.knock(t, bob, h.second)
+				deaf(t, bob, true)
+				done := make(chan error, 1)
+				go func() { done <- h.host.e.Approve(r.Ref, true) }()
+				time.Sleep(2 * time.Second)
+				select {
+				case err := <-done:
+					t.Fatalf("the approval did not wait: %v", err)
+				default:
+				}
+				var err error
+				if forget {
+					err = h.host.e.ForgetRelay(h.rv.ID)
+				} else {
+					err = h.host.e.DeleteRoom(h.rv.ID, h.second)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err == nil {
+					t.Fatal("approved")
+				}
+				if _, err := os.Stat(h.localDir(h.second)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("files: %v", err)
+				}
+				if n := len(h.host.e.Requests()); n != 0 {
+					t.Fatalf("%d requests", n)
+				}
+			})
+		})
+	}
+}
+
+// The owner hears of each person who begins to wait, once, also when a restarted
+// relay gives out the same numbers again.
+func TestNewRequestIsNoticedOnce(t *testing.T) {
+	var o outside
+	o.init(true)
+	a, b := roomRef{room: e2e.RoomID{1}}, roomRef{room: e2e.RoomID{2}}
+	req := func(id uint32, key byte) relayctl.Request {
+		return relayctl.Request{WaitID: id, Identity: e2e.PublicIdentity{X25519: [32]byte{key}}}
+	}
+	for i, s := range []struct {
+		ref  roomRef
+		reqs []relayctl.Request
+		want bool
+	}{
+		{a, nil, false},
+		{a, []relayctl.Request{req(1, 1)}, true},
+		{a, []relayctl.Request{req(1, 1)}, false},
+		{b, []relayctl.Request{req(1, 1)}, true},            // another room
+		{a, []relayctl.Request{req(1, 1)}, false},           // which changes nothing here
+		{a, []relayctl.Request{req(1, 1), req(2, 2)}, true}, // one more
+		{a, []relayctl.Request{req(1, 2)}, true},            // same number, another person
+		{a, nil, false},                                     // gone
+		{a, []relayctl.Request{req(1, 2)}, true},            // back
+	} {
+		if got := o.newRequestLocked(s.ref, s.reqs); got != s.want {
+			t.Fatalf("step %d: %v", i, got)
+		}
+	}
+	if len(o.seen) != 2 {
+		t.Fatalf("%d kept", len(o.seen))
+	}
 }
 
 // ------------------------------------------------------------------ rooms

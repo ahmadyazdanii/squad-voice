@@ -172,7 +172,7 @@ func (e *Engine) Approve(ref RequestRef, remember bool) error {
 	defer e.out.wg.Done()
 	defer e.notify()
 
-	k := seenRequest{rr, ref.ID}
+	k := seenRequest{rr, ref.ID, ref.Key}
 	e.out.mu.Lock()
 	busy := e.out.busy[k]
 	e.out.busy[k] = true
