@@ -2,9 +2,11 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"strings"
 
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/widget"
 
 	"squadvoice/internal/audio"
@@ -28,6 +30,8 @@ type pageCtx struct {
 // no layout, so tests can read the keys of every row.
 func (a *App) pageItems(p settingsPage, d pageCtx) []pageItem {
 	switch p {
+	case pageProfile:
+		return a.profilePage(d.snap)
 	case pageMic:
 		return a.micPage(d)
 	case pageSpeakers:
@@ -44,6 +48,44 @@ func (a *App) pageItems(p settingsPage, d pageCtx) []pageItem {
 		return a.dataPage(d.snap)
 	}
 	return a.generalPage(d.snap)
+}
+
+// profileAvatar is the size of the picture on the Profile page.
+const profileAvatar = 72
+
+// profilePage is Profile: what others see of you.
+func (a *App) profilePage(snap engine.Snapshot) []pageItem {
+	picture := func(gtx C) D {
+		return layout.Inset{Bottom: 18}.Layout(gtx, func(gtx C) D {
+			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			return layout.N.Layout(gtx, func(gtx C) D {
+				return a.avatar(gtx, shownName(a.cfg.Get().Name), profileAvatar, false)
+			})
+		})
+	}
+	return []pageItem{
+		plain(picture),
+		a.group("", setRow{keys: []string{"prof.name"}, w: a.stackedRow("Your name", func(gtx C) D {
+			note := ""
+			if snap.Phase != engine.PhaseIdle {
+				// The name is sent when a room is entered.
+				note = "Your new name shows the next time you enter a room."
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(a.nameField),
+				layout.Rigid(a.noteLine("Friends see this name in a room.")),
+				layout.Rigid(a.noteLine(note)),
+			)
+		})}),
+	}
+}
+
+// nameBadge is the user's avatar, as large as the icon of a settings row.
+func (a *App) nameBadge(gtx C, name string) D {
+	px, ring := gtx.Dp(26), gtx.Dp(3) // avatar keeps a ring of 3 dp around its disc
+	defer op.Offset(image.Pt(-ring, -ring)).Push(gtx.Ops).Pop()
+	a.avatar(gtx, name, 32, false)
+	return D{Size: image.Pt(px, px)}
 }
 
 // dbText shows a level as "−52 dB", with a real minus sign.

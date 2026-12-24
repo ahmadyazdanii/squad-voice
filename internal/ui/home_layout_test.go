@@ -189,10 +189,8 @@ func TestHomeRowsShareTheColumns(t *testing.T) {
 				t.Fatalf("%d: no click area %v around the gear %v", w, box, gear)
 			}
 			title := middle(p.one(t, "title")).Y
-			for _, name := range []string{"name", "gear"} {
-				if r := p.one(t, name); !near(middle(r).Y, title) {
-					t.Fatalf("%d: %s is at %v, the title's centre at %d", w, name, r, title/2)
-				}
+			if !near(middle(gear).Y, title) {
+				t.Fatalf("%d: the gear is at %v, the title's centre at %d", w, gear, title/2)
 			}
 		})
 	}

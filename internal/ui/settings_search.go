@@ -20,6 +20,8 @@ type settingEntry struct {
 // has no entry here cannot be found by search, so TestSettingsIndexReachesEveryRow
 // checks the two against each other.
 var settingsIndex = []settingEntry{
+	{"prof.name", "Your name", []string{"name", "nickname", "profile", "display name", "avatar", "rename", "user"}, pageProfile},
+
 	{"mic.level", "Live level", []string{"meter", "sensitivity", "threshold", "marker", "gate", "volume bar"}, pageMic},
 	{"mic.test", "Hear yourself", []string{"test", "microphone test", "mic test", "echo", "listen", "feedback"}, pageMic},
 	{"mic.auto", "Automatic sensitivity", []string{"auto", "background noise", "voice activation", "gate", "threshold", "set by hand"}, pageMic},

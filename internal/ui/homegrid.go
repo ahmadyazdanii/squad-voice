@@ -135,7 +135,7 @@ func (a *App) trailButton(gtx C, click *widget.Clickable, ic iconID) D {
 // padded draws w, h high, and takes only its width, so that it lines up with
 // other things. The background and the click area reach padX further on each
 // side. Without enabled there is no click area.
-func padded(gtx C, click *widget.Clickable, enabled bool, padX, h unit.Dp, bg func(hover bool) (fill, line color.NRGBA), w W) D {
+func padded(gtx C, click *widget.Clickable, enabled bool, padX, h unit.Dp, bg func(hover bool) color.NRGBA, w W) D {
 	px := gtx.Dp(padX)
 	gtx.Constraints.Min.Y = 0
 	m := op.Record(gtx.Ops)
@@ -144,11 +144,7 @@ func padded(gtx C, click *widget.Clickable, enabled bool, padX, h unit.Dp, bg fu
 	height := max(gtx.Dp(h), d.Size.Y)
 	area := image.Pt(d.Size.X+2*px, height)
 	draw := func(gtx C) D {
-		fill, line := bg(enabled && click.Hovered())
-		switch {
-		case line.A != 0:
-			outlined(gtx, fill, line, 10, 0, func(C) D { return D{Size: area} })
-		case fill.A != 0:
+		if fill := bg(enabled && click.Hovered()); fill.A != 0 {
 			rrect(gtx, area, gtx.Dp(10), fill)
 		}
 		defer op.Offset(image.Pt(px, (height-d.Size.Y)/2)).Push(gtx.Ops).Pop()
@@ -167,7 +163,7 @@ func padded(gtx C, click *widget.Clickable, enabled bool, padX, h unit.Dp, bg fu
 	return D{Size: image.Pt(d.Size.X, height)}
 }
 
-func hoverFill(hover bool) (fill, line color.NRGBA) {
+func hoverFill(hover bool) (fill color.NRGBA) {
 	if hover {
 		fill = colPanel2
 	}
@@ -180,12 +176,12 @@ func (a *App) rowAction(gtx C, click *widget.Clickable, txt string, primary, ena
 	fg, bg := colAccent, hoverFill
 	if primary {
 		fg = rgb(0xffffff)
-		bg = func(hover bool) (color.NRGBA, color.NRGBA) {
+		bg = func(hover bool) color.NRGBA {
 			c, _ := btnPrimary.colors(hover)
 			if !enabled {
 				c = dim(c)
 			}
-			return c, color.NRGBA{}
+			return c
 		}
 	}
 	if !enabled {

@@ -121,6 +121,10 @@ func (a *App) setPage(p settingsPage) {
 	st.page = p
 	st.hlKey, st.scrollKey = "", ""
 	st.lists[p].ScrollTo(0)
+	if p == pageProfile { // the field starts from the stored name
+		a.home.name.SetText(a.cfg.Get().Name)
+		a.home.name.SetCaret(a.home.name.Len(), a.home.name.Len())
+	}
 }
 
 // cancelCapture stops listening for a shortcut.
@@ -369,6 +373,9 @@ func validAddr(v string) bool {
 // widgets from it.
 func (a *App) syncSettingsWidgets(gtx C, snap engine.Snapshot, s config.Settings) {
 	st := &a.settings
+	if st.page == pageProfile && a.nameInput(gtx) {
+		gtx.Execute(key.FocusCmd{}) // Enter leaves the field
+	}
 	apply := func(f func(*config.Settings)) {
 		a.cfg.Update(f)
 		a.applyCfg()

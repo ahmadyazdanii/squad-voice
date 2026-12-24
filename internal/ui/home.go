@@ -1,18 +1,13 @@
 package ui
 
 import (
-	"image"
 	"io"
 	"strings"
 	"time"
 
 	"gioui.org/io/clipboard"
-	"gioui.org/io/event"
-	"gioui.org/io/key"
-	"gioui.org/io/pointer"
 	"gioui.org/io/transfer"
 	"gioui.org/layout"
-	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"gioui.org/widget"
 
@@ -29,7 +24,6 @@ type roomRowUI struct{ act, more widget.Clickable }
 
 type homeState struct {
 	name, join widget.Editor
-	nameBtn    widget.Clickable
 	joinBtn    widget.Clickable
 	paste      widget.Clickable
 	settings   widget.Clickable
@@ -44,12 +38,6 @@ type homeState struct {
 	relays map[string]*widget.Clickable // the dots of a relay's card
 	sheet  *homeSheet                   // roomsheet.go; nil: none
 	list   layout.List
-	// editingName: the name button is a field. nameFocused: it had the keyboard,
-	// so that losing it closes the field.
-	editingName, nameFocused bool
-	// The presses on the whole screen and on the name field, to tell a press
-	// outside the field, which closes it.
-	pressAll, pressName struct{ _ int }
 	// onScreen: the last frame showed the home screen.
 	onScreen  bool
 	asking    map[string]bool // relays asked for their rooms; guarded by App.mu
@@ -108,7 +96,7 @@ func (a *App) homeShown(shown bool) {
 
 // leaveHome drops what must not be there when the home screen comes back.
 func (a *App) leaveHome() {
-	a.home.onScreen, a.home.sheet, a.home.editingName = false, nil, false
+	a.home.onScreen, a.home.sheet = false, nil
 }
 
 // askRooms asks every relay for its rooms, off the UI goroutine. A relay that
@@ -192,7 +180,7 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 func (a *App) homeList(gtx C, snap engine.Snapshot, s config.Settings) D {
 	h := &a.home
 	first := a.firstStart(s)
-	a.nameInput(gtx, first)
+	a.nameInput(gtx)
 	a.pollPaste(gtx)
 	for {
 		ev, ok := h.join.Update(gtx)
@@ -221,7 +209,7 @@ func (a *App) homeList(gtx C, snap engine.Snapshot, s config.Settings) D {
 	}
 
 	busy := a.isBusy()
-	items := []W{func(gtx C) D { return a.homeHeader(gtx, first) }}
+	items := []W{a.homeHeader}
 	if w := a.homeUpdateBanner(gtx, snap); w != nil {
 		items = append(items, w)
 	}
@@ -245,133 +233,47 @@ func (a *App) homeList(gtx C, snap engine.Snapshot, s config.Settings) D {
 		items = append(items, a.friendsRooms(gtx, busy)...)
 	}
 	items = append(items, layout.Spacer{Height: sectionGap}.Layout)
-	dims := h.list.Layout(gtx, len(items), func(gtx C, i int) D { return homeColumn(gtx, items[i]) })
-	if h.editingName {
-		watchPresses(gtx, gtx.Constraints.Max, &h.pressAll)
-	}
-	return dims
+	return h.list.Layout(gtx, len(items), func(gtx C, i int) D { return homeColumn(gtx, items[i]) })
 }
 
 // ---- the header and the name ---------------------------------------------------
 
-// nameInput saves the name as it is typed, and opens and closes its field.
-func (a *App) nameInput(gtx C, first bool) {
-	h := &a.home
-	submit := false
+// nameInput saves the name as it is typed, on first start and on the Profile
+// page, and reports whether Enter was pressed.
+func (a *App) nameInput(gtx C) (submit bool) {
 	for {
-		ev, ok := h.name.Update(gtx)
+		ev, ok := a.home.name.Update(gtx)
 		if !ok {
-			break
+			return submit
 		}
 		switch ev.(type) {
 		case widget.ChangeEvent:
-			name := proto.TruncateName(strings.TrimSpace(h.name.Text()), proto.MaxNameBytes)
+			name := proto.TruncateName(strings.TrimSpace(a.home.name.Text()), proto.MaxNameBytes)
 			a.cfg.Update(func(s *config.Settings) { s.Name = name })
 		case widget.SubmitEvent:
 			submit = true
 		}
 	}
-	if h.nameBtn.Clicked(gtx) && !first {
-		h.editingName, h.nameFocused = true, false
-		h.name.SetText(a.cfg.Get().Name)
-		h.name.SetCaret(h.name.Len(), h.name.Len())
-		gtx.Execute(key.FocusCmd{Tag: &h.name})
-		return
-	}
-	if h.sheet != nil {
-		h.editingName = false
-		return
-	}
-	esc := a.escapePressed(gtx)
-	// gtx is disabled under a dialog: then nothing is known about the keyboard.
-	if !h.editingName || !gtx.Enabled() {
-		return
-	}
-	// Buttons do not take the keyboard, so a press elsewhere is watched for.
-	outside := pressed(gtx, &h.pressAll)
-	if pressed(gtx, &h.pressName) {
-		outside = false
-	}
-	focused := gtx.Focused(&h.name)
-	if submit || esc || outside || h.nameFocused && !focused {
-		h.editingName = false
-		if focused {
-			gtx.Execute(key.FocusCmd{})
-		}
-		return
-	}
-	h.nameFocused = h.nameFocused || focused
 }
 
-// pressed reports whether the area of tag got a press since the last frame.
-func pressed(gtx C, tag event.Tag) bool {
-	hit := false
-	for {
-		if _, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press}); !ok {
-			return hit
-		}
-		hit = true
-	}
+// nameField is the field of the name.
+func (a *App) nameField(gtx C) D {
+	return measured(gtx, "nameField", func(gtx C) D { return a.boxField(gtx, &a.home.name, proto.DefaultName, nil) })
 }
 
-// watchPresses lets tag see the presses in an area of this size without taking
-// them from what is there.
-func watchPresses(gtx C, size image.Point, tag event.Tag) {
-	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-	defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
-	event.Op(gtx.Ops, tag)
-}
-
-// homeHeader is the title, the name and the settings button.
-func (a *App) homeHeader(gtx C, first bool) D {
-	h := &a.home
+// homeHeader is the title and the settings button.
+func (a *App) homeHeader(gtx C) D {
 	return layout.Inset{Top: 16, Bottom: cardGap}.Layout(gtx, func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			// As high as the name field, so that nothing moves when it opens.
-			layout.Rigid(layout.Spacer{Height: fieldH}.Layout),
-			layout.Rigid(func(gtx C) D {
-				return measured(gtx, "title", func(gtx C) D { return a.label(gtx, "SquadVoice", 22, colText, bold, oneLine) })
-			}),
 			layout.Flexed(1, func(gtx C) D {
-				if first {
-					return D{Size: image.Pt(gtx.Constraints.Max.X, 0)}
-				}
-				return layout.Inset{Left: 16, Right: 14}.Layout(gtx, func(gtx C) D {
-					if h.editingName {
-						d := a.boxField(gtx, &h.name, proto.DefaultName, nil)
-						watchPresses(gtx, d.Size, &h.pressName)
-						return d
-					}
-					return layout.E.Layout(gtx, a.nameButton)
-				})
+				width := gtx.Constraints.Max.X
+				gtx.Constraints.Min.X = 0
+				d := measured(gtx, "title", func(gtx C) D { return a.label(gtx, "SquadVoice", 22, colText, bold, oneLine) })
+				d.Size.X = width
+				return d
 			}),
 			layout.Rigid(func(gtx C) D { return measured(gtx, "gear", a.gearButton) }),
 		)
-	})
-}
-
-// nameButton shows the user's name; a click turns it into the field.
-func (a *App) nameButton(gtx C) D {
-	h := &a.home
-	name := a.cfg.Get().Name
-	if name == "" {
-		name = proto.DefaultName
-	}
-	outline := func(hover bool) (fill, line colorNRGBA) {
-		if hover {
-			fill, line = colPanel2, colLine
-		}
-		return
-	}
-	gtx.Constraints.Min = image.Point{}
-	return measured(gtx, "name", func(gtx C) D {
-		return padded(gtx, &h.nameBtn, true, linkPad, linkH, outline, func(gtx C) D {
-			return textThen(gtx,
-				func(gtx C) D { return a.label(gtx, ltr(name), 13.5, colText, oneLine) },
-				func(gtx C) D {
-					return layout.Inset{Left: 8}.Layout(gtx, func(gtx C) D { return a.icon(gtx, icEdit, 14, colSub) })
-				}, gtx.Dp(22))
-		})
 	})
 }
 
@@ -432,7 +334,7 @@ func (a *App) firstStartCards(busy bool) []W {
 				layout.Rigid(layout.Spacer{Height: sectionGap}.Layout),
 				layout.Rigid(func(gtx C) D { return a.sub(gtx, "Your name") }),
 				layout.Rigid(layout.Spacer{Height: headingGap}.Layout),
-				layout.Rigid(func(gtx C) D { return a.boxField(gtx, &h.name, proto.DefaultName, nil) }),
+				layout.Rigid(a.nameField),
 			)
 		},
 		card(sectionGap, "Join a friend", "Paste the invite your friend sent you.",

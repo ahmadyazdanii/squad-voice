@@ -145,7 +145,7 @@ func TestClicksDoNotPassThroughTheSheet(t *testing.T) {
 				if p != nil && (!p.isRoom || p.room != gamesID) {
 					t.Fatalf("at %d,%d another sheet opened: %+v", x, y, p)
 				}
-				if a.settings.open || a.rl.flow.page != flowNone || a.rl.add.open || a.home.editingName {
+				if a.settings.open || a.rl.flow.page != flowNone || a.rl.add.open {
 					t.Fatalf("at %d,%d the screen behind took the click", x, y)
 				}
 				a.inviteUI.open = false
@@ -475,44 +475,6 @@ func TestHomeAsksForRoomsOncePerShowing(t *testing.T) {
 		a.closeTransient()
 		f.frame(a)
 		want(8, "a new window")
-	})
-}
-
-func TestNameButtonBecomesAFieldAndBack(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		for _, how := range []string{"enter", "esc", "focus"} {
-			a := relayApp(fakeRelays(), nil)
-			f := &frames{w: 420, h: 700}
-			shownHome(a, f)
-			has(t, f, "Alex")
-			f.click(a, image.Pt(335, 37))
-			f.frame(a)
-			if !a.home.editingName {
-				t.Fatalf("%s: a click on the name did not open the field", how)
-			}
-			f.r.Queue(key.EditEvent{Range: key.Range{Start: 0, End: 4}, Text: "Sam"})
-			f.frame(a)
-			f.frame(a)
-			// Saved as it is typed.
-			if a.cfg.Get().Name != "Sam" || !a.home.editingName {
-				t.Fatalf("%s: name %q, editing %v", how, a.cfg.Get().Name, a.home.editingName)
-			}
-			switch how {
-			case "enter":
-				f.r.Queue(key.EditEvent{Range: key.Range{Start: 3, End: 3}, Text: "\n"})
-				f.frame(a)
-			case "esc":
-				f.press(a, key.NameEscape)
-			case "focus":
-				f.click(a, image.Pt(210, 660))
-			}
-			f.frame(a)
-			f.frame(a)
-			if a.home.editingName || a.cfg.Get().Name != "Sam" {
-				t.Fatalf("%s: editing %v, name %q", how, a.home.editingName, a.cfg.Get().Name)
-			}
-			has(t, f, "Sam")
-		}
 	})
 }
 

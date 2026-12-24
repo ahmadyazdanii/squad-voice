@@ -77,6 +77,21 @@ func settingsScenarios() []scenario {
 	}))
 	add("50f-settings-home-short", 420, 480, settingsApp(pageHome, guest(false), nil))
 
+	// Profile.
+	profile := func(name string) func(*App) {
+		return func(a *App) {
+			a.cfg.Update(func(s *config.Settings) { s.Name = name })
+			a.setPage(pageProfile)
+		}
+	}
+	add("50g-settings-home-persian-name", 340, 700, settingsApp(pageHome, noRoom, func(a *App) {
+		a.cfg.Update(func(s *config.Settings) { s.Name = "علی رضایی" })
+	}))
+	add("50h-settings-profile", 420, 560, settingsApp(pageHome, noRoom, profile("Alex")))
+	add("50i-settings-profile-narrow", 340, 560, settingsApp(pageHome, noRoom, profile("")))
+	add("50j-settings-profile-in-room", 420, 560, settingsApp(pageHome, guest(false), profile("Alex")))
+	add("50k-settings-profile-persian-narrow", 340, 560, settingsApp(pageHome, guest(false), profile("علی رضایی")))
+
 	// Search.
 	add("51-settings-search-results", 420, 760, settingsApp(pageHome, guest(false), search("noise")))
 	add("51b-settings-search-keyword", 420, 760, settingsApp(pageHome, guest(false), search("vol")))
