@@ -469,7 +469,7 @@ The first room of a relay is the room that was there when you claimed it. It can
 ### Enter and switch
 
 - **Enter** starts the room. You can be in one room at a time. To go to another room, leave the room you are in first (**Leave**), then enter the other one.
-- The room you enter is remembered. Its row says **Last used** and it has the filled **Enter** button.
+- The room you enter is remembered. Its row says **Last used**.
 
 ### Invite to a room
 

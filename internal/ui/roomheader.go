@@ -7,6 +7,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
+	"gioui.org/widget"
 
 	"squadvoice/internal/engine"
 )
@@ -14,6 +15,33 @@ import (
 // The header of the room: the title and who is here on the left, and four
 // icon buttons on the right: share, music, the host panel (the crown, host
 // only) and settings.
+
+// The header of the home screen and of a room: the title and the gear stay where
+// they are when a room is entered.
+const (
+	headerH      unit.Dp = 44 // room for the two lines of a room's title
+	headerBottom unit.Dp = 4
+)
+
+// The gear's glyph sits 11 dp inside its box; the right inset puts it on the edge
+// of the page.
+var headerInset = layout.Inset{Left: pagePad, Right: pagePad - 11, Top: 12, Bottom: headerBottom}
+
+func headerRow(gtx C, kids ...layout.FlexChild) D {
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		append([]layout.FlexChild{layout.Rigid(layout.Spacer{Height: headerH}.Layout)}, kids...)...)
+}
+
+func headerBar(gtx C, kids ...layout.FlexChild) D {
+	return headerInset.Layout(gtx, func(gtx C) D { return headerRow(gtx, kids...) })
+}
+
+// gearButton opens the settings.
+func (a *App) gearButton(gtx C, click *widget.Clickable) D {
+	return measured(gtx, "gear", func(gtx C) D {
+		return a.withUpdateDot(gtx, ctlSize, a.updateReady(), func(gtx C) D { return a.iconButton(gtx, click, icSettings, colSub, ctlSize) })
+	})
+}
 
 // roomTitle is the room's name, or without one "Your room" or the host's name.
 func roomTitle(snap engine.Snapshot) string {
@@ -68,9 +96,7 @@ func (a *App) roomHeader(gtx C, snap engine.Snapshot) D {
 	r := &a.room
 	title := roomTitle(snap)
 	status, statusCol := roomStatus(snap)
-	// The glyph of an icon button sits 9 dp inside its box; the right inset puts
-	// the gear's glyph on the edge of the page.
-	return layout.Inset{Left: pagePad, Right: pagePad - 8, Top: 12, Bottom: 6}.Layout(gtx, func(gtx C) D {
+	return headerInset.Layout(gtx, func(gtx C) D {
 		icons := 2*gtx.Dp(ctlSize) + gtx.Dp(4) // music and settings, and the gap after the share control
 		if snap.Hosting {
 			icons += gtx.Dp(ctlSize) // the crown
@@ -90,7 +116,7 @@ func (a *App) roomHeader(gtx C, snap engine.Snapshot) D {
 			rec.Stop()
 			a.share.budget = shareBudget(gtx.Constraints.Max.X, titleMin, gtx.Dp(6), icons)
 		}
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		return headerRow(gtx,
 			layout.Flexed(1, func(gtx C) D {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx C) D { return a.label(gtx, title, 18, colText, bold, oneLine) }),
@@ -107,9 +133,7 @@ func (a *App) roomHeader(gtx C, snap engine.Snapshot) D {
 				}
 				return a.hostControl(gtx, snap)
 			}),
-			layout.Rigid(func(gtx C) D {
-				return a.withUpdateDot(gtx, ctlSize, a.updateReady(), func(gtx C) D { return a.iconButton(gtx, &r.set, icSettings, colSub, ctlSize) })
-			}),
+			layout.Rigid(func(gtx C) D { return a.gearButton(gtx, &r.set) }),
 		)
 	})
 }
