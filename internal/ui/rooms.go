@@ -264,7 +264,7 @@ func shortState(v engine.RoomView, last bool) (string, colorNRGBA) {
 	case last:
 		return "Last used", colAccent
 	}
-	return "Ready", colSub
+	return "", colSub // nothing to tell
 }
 
 // relayState is the connection to a relay in words, as far as the states of its
@@ -387,7 +387,7 @@ func (a *App) busyBanner(busy bool) []W {
 	}
 	text := a.rl.flow.busyText
 	return []W{func(gtx C) D {
-		return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icInfo, colAccent, text) })
+		return layout.Inset{Bottom: cardGap}.Layout(gtx, func(gtx C) D { return a.banner(gtx, icInfo, colAccent, text) })
 	}}
 }
 

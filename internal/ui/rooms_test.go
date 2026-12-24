@@ -316,9 +316,12 @@ func TestHomeListsTheRooms(t *testing.T) {
 	}, nil)
 	f := tall()
 	f.frame(a)
-	for _, want := range []string{"Lobby", "Games", "Work", "2 waiting to join", "No answer", "Connected", "New room", longRelayName} {
+	for _, want := range []string{"Lobby", "Games", "Work", "2 waiting to join", "No answer", "New room", longRelayName} {
 		has(t, f, want)
 	}
+	// The green dot says Connected, and a room with nothing to tell says nothing.
+	hasNot(t, f, "Connected")
+	hasNot(t, f, "Ready")
 	// The full sentence is in the room's sheet.
 	a.openRoomSheet("r1", workID)
 	f.frame(a)

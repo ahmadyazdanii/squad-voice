@@ -275,15 +275,18 @@ func (a *App) field(gtx C, ed *widget.Editor, hint string) D {
 		border = colAccent
 	}
 	return outlined(gtx, colPanel2, border, 10, 0, func(gtx C) D {
-		return layout.Inset{Left: 12, Right: 12, Top: 10, Bottom: 10}.Layout(gtx, func(gtx C) D {
-			e := material.Editor(a.th, ed, hint)
-			e.Color = colText
-			e.HintColor = colDim
-			e.SelectionColor = withAlpha(colAccent, 0x60)
-			e.TextSize = 14.5
-			return e.Layout(gtx)
-		})
+		return layout.Inset{Left: 12, Right: 12, Top: 10, Bottom: 10}.Layout(gtx, func(gtx C) D { return a.fieldText(gtx, ed, hint) })
 	})
+}
+
+// fieldText is the text of a field.
+func (a *App) fieldText(gtx C, ed *widget.Editor, hint string) D {
+	e := material.Editor(a.th, ed, hint)
+	e.Color = colText
+	e.HintColor = colDim
+	e.SelectionColor = withAlpha(colAccent, 0x60)
+	e.TextSize = 14.5
+	return e.Layout(gtx)
 }
 
 var avatarColors = []uint32{0x5b8def, 0x8e6bf0, 0xe0678a, 0xe58a4b, 0x3fb8a4, 0x6aa84f, 0xc2a23c}

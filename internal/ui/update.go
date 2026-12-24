@@ -82,7 +82,7 @@ func (a *App) homeUpdateBanner(gtx C, snap engine.Snapshot) W {
 			go a.upd.InstallNow()
 		}
 		return func(gtx C) D {
-			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D {
+			return layout.Inset{Bottom: cardGap}.Layout(gtx, func(gtx C) D {
 				return outlined(gtx, mix(colPanel, colAccent, 0.14), mix(colPanel, colAccent, 0.5), 10, 10, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx C) D { return a.icon(gtx, icInfo, 20, colAccent) }),
@@ -104,7 +104,7 @@ func (a *App) homeUpdateBanner(gtx C, snap engine.Snapshot) W {
 			go a.upd.OpenPage(st.ReleaseURL)
 		}
 		return func(gtx C) D {
-			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D {
+			return layout.Inset{Bottom: cardGap}.Layout(gtx, func(gtx C) D {
 				return outlined(gtx, mix(colPanel, colAccent, 0.14), mix(colPanel, colAccent, 0.5), 10, 10, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx C) D { return a.icon(gtx, icInfo, 20, colAccent) }),

@@ -541,7 +541,7 @@ func TestRoomStatesAndRelayDots(t *testing.T) {
 		last bool
 		want string
 	}{
-		{engine.RoomView{State: engine.RoomConnected}, false, "Ready"},
+		{engine.RoomView{State: engine.RoomConnected}, false, ""},
 		{engine.RoomView{State: engine.RoomConnected}, true, "Last used"},
 		{engine.RoomView{State: engine.RoomConnected, Waiting: 1}, true, "1 waiting to join"},
 		{engine.RoomView{State: engine.RoomConnecting}, true, "Connecting…"},
