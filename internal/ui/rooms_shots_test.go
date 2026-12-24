@@ -42,6 +42,10 @@ func roomScreens() []scenario {
 	}
 	add("rooms-0-home-three-rooms", 420, 720, home(func(f *fakeBackend) { f.relayViews["r1"][2].Waiting = 1 }, hexID(gamesID)))
 	add("rooms-0b-home-eight-rooms-narrow", 340, 1150, home(eight, hexID(gamesID)))
+	add("rooms-0f-home-wide", 900, 720, home(eight, hexID(gamesID)))
+	add("rooms-0g-home-wide-request", 900, 800, roomsApp(waiting, func(s *config.Settings) { s.HostOn, s.HostRoom = "r1", hexID(gamesID) }))
+	add("rooms-0h-first-start", 420, 640, newShotApp(&fakeBackend{}))
+	add("rooms-0i-first-start-narrow", 340, 640, newShotApp(&fakeBackend{}))
 	add("rooms-0c-home-one-room-each-narrow", 340, 640, home(func(f *fakeBackend) { delete(f.relayViews, "r1") }, ""))
 	add("rooms-0d-home-old-and-unreachable", 340, 900, home(func(f *fakeBackend) {
 		f.relayViews = map[string][]engine.RoomView{

@@ -125,7 +125,7 @@ Messages you may see:
 | "This room uses a different version of SquadVoice than yours. Update SquadVoice to join (the host may need to update too)." | You and the host run different protocol versions (everyone must run version 2 or later; older versions cannot join). Update, or ask the host to. |
 | "That invite is from an older version of SquadVoice. Ask the host to update the app and send you a new invite." | The invite starts with `SQ1-`. Invites of version 2 start with `SQ2-` and are longer. |
 
-Friends' rooms: after you join, SquadVoice saves the room and lists it under **Friends' rooms** on the home screen. A room that lives on a relay carries a small **Relay** sign; it can be joined also when the owner is not there. Press **Join** there to come back without an invite. A room you saved with an older version still works: the host introduces itself over the saved key the first time you rejoin and the room is saved again with that, as long as the host has remembered you (a person who was only allowed once needs a new invite). If the host's IP address changed, use a fresh invite from the host to update the room. A remembered member is admitted without approval, and the invite is not used up.
+Friends' rooms: after you join, SquadVoice saves the room and lists it under **Friends' rooms** on the home screen. A room that lives on a relay says **Relay** in front of the time you last joined it; it can be joined also when the owner is not there. Press **Join** there to come back without an invite. A room you saved with an older version still works: the host introduces itself over the saved key the first time you rejoin and the room is saved again with that, as long as the host has remembered you (a person who was only allowed once needs a new invite). If the host's IP address changed, use a fresh invite from the host to update the room. A remembered member is admitted without approval, and the invite is not used up.
 
 Anyone with a valid invite must still be approved by the host. Share invites only with people you trust.
 
@@ -160,14 +160,17 @@ Change hotkeys under **Settings → Shortcuts**.
 
 Settings are saved to `%AppData%\SquadVoice\config.json`. Your device identity is saved to `%AppData%\SquadVoice\identity.bin`, encrypted for your Windows user account.
 
-Open **Settings** from the gear button in the room header. It opens on a home list with a search field at the top. The list has three groups:
+Open **Settings** from the gear button at the top right of the home screen or of a room. It opens on a home list with a search field at the top. **Profile** comes first, then three groups:
 
 - **Voice**: **Microphone** and **Speakers**
 - **Sharing**: **Screen share** and **Music player**
 - **App**: **Shortcuts**, **Hosting**, **Data usage** and **General**
 
+![The settings list](images/settings.png)
+
 Click a row to open its page. Each page is a list of settings:
 
+- **Profile**: **Your name**, the name your friends see in a room. It is saved as you type. If you change it while you are in a room, the others see the new name the next time you enter a room. An empty name becomes **Player**.
 - **Microphone**:
   - A live level meter with a marker for the sensitivity threshold. **Automatic sensitivity** (on by default) sets the threshold from background noise; dragging the marker switches it to manual (default -45 dBFS).
   - **Hear yourself**: a mic test that plays your microphone through your output device, so you can check your setup.
@@ -451,6 +454,10 @@ What you need:
 - The relay and your app must both be version 2.2 or newer.
 - Guests can use version 2.1.x. They can join any room with an ordinary invite, but they do not see room names. A guest on 2.1.x who is waiting while you enter that room again may not be listed there until they join again.
 
+The home screen shows every relay with its rooms, this PC and your friends' rooms:
+
+![The home screen](images/home.png)
+
 ### Make a room
 
 1. Press **+ New room**, or the **⋯** button of a relay and **New room here**.
@@ -462,7 +469,7 @@ The first room of a relay is the room that was there when you claimed it. It can
 ### Enter and switch
 
 - **Enter** starts the room. You can be in one room at a time. To go to another room, leave the room you are in first (**Leave**), then enter the other one.
-- The room you enter is remembered. Its row says **Last used** and its **Enter** button is highlighted.
+- The room you enter is remembered. Its row says **Last used** and it has the filled **Enter** button.
 
 ### Invite to a room
 
@@ -498,7 +505,7 @@ Members, invites and rules of a room are managed inside that room. Enter the roo
 
 ### What the room states say
 
-A room's sheet shows one of these sentences. The home screen shows a short form of it, and next to each relay its connection: **Connected**, **Connecting…**, **Does not answer**, **Needs an update**, or **Saved** when nothing is known yet.
+A room's sheet shows one of these sentences. The home screen shows a short form of it, and nothing when there is nothing to do. The dot of a relay is green when it is connected. Otherwise its state is below its name: **Connecting…**, **Does not answer**, **Needs an update**, or **Saved** when nothing is known yet.
 
 | Sentence | What it means | What to do |
 | --- | --- | --- |
@@ -513,7 +520,7 @@ A room's sheet shows one of these sentences. The home screen shows a short form 
 | Connecting… | The app is connecting to the room. | Wait. |
 | You are in it | This is the room you are in. | Nothing. |
 | *n* waiting to join | People are waiting in this room. | Answer their cards at the top of the home screen. |
-| Ready | Nothing needs doing. | Enter the room. |
+| Ready | Nothing needs doing. The home screen shows no text then. | Enter the room. |
 
 The room you entered last says **Last used** on the home screen when there is nothing more important to say.
 

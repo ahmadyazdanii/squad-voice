@@ -123,7 +123,7 @@ func TestSettingsIndexReachesEveryRow(t *testing.T) {
 	d := pageCtx{snap: a.be.Snapshot(), s: a.cfg.Get(), devIn: a.devCap, devOut: a.devRen}
 
 	onPage := map[settingsPage]map[string]bool{}
-	for p := pageMic; p < numSettingsPages; p++ {
+	for p := pageHome + 1; p < numSettingsPages; p++ {
 		onPage[p] = map[string]bool{}
 		for _, it := range a.pageItems(p, d) {
 			for _, k := range it.keys {
@@ -151,7 +151,7 @@ func TestSettingsIndexReachesEveryRow(t *testing.T) {
 	old := map[string]settingsPage{
 		"mic.device": pageMic, "mic.volume": pageMic, "mic.noise": pageMic, "mic.agc": pageMic,
 		"mic.test": pageMic, "mic.mode": pageMic, "mic.auto": pageMic, "mic.level": pageMic, "mic.ptt": pageMic,
-		"mic.quality": pageMic, "spk.device": pageSpeakers, "spk.volume": pageSpeakers,
+		"mic.quality": pageMic, "prof.name": pageProfile, "spk.device": pageSpeakers, "spk.volume": pageSpeakers,
 		"scr.quality": pageScreen, "scr.cursor": pageScreen, "scr.hide": pageScreen, "scr.sound": pageScreen,
 		"mus.duck": pageMusic, "mus.quality": pageMusic,
 		"key.mute": pageShortcuts, "key.deafen": pageShortcuts, "key.share": pageShortcuts, "key.admin": pageShortcuts,

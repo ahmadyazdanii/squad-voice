@@ -181,7 +181,7 @@ func (a *App) requestCards(gtx C, snap engine.Snapshot) []W {
 
 	var items []W
 	add := func(w W) {
-		items = append(items, func(gtx C) D { return layout.Inset{Bottom: 10}.Layout(gtx, w) })
+		items = append(items, func(gtx C) D { return layout.Inset{Bottom: cardGap}.Layout(gtx, w) })
 	}
 	for _, f := range failed {
 		if next != nil && f.req.Ref == next.Ref {

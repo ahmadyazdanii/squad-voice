@@ -10,6 +10,7 @@ import (
 	"squadvoice/internal/config"
 	"squadvoice/internal/engine"
 	"squadvoice/internal/hotkey"
+	"squadvoice/internal/proto"
 	"squadvoice/internal/update"
 )
 
@@ -20,6 +21,7 @@ type settingsPage int
 // The pages. pageHome is the list that Settings opens on.
 const (
 	pageHome settingsPage = iota
+	pageProfile
 	pageMic
 	pageSpeakers
 	pageScreen
@@ -45,6 +47,7 @@ var settingsPageInfo = [numSettingsPages]struct {
 	tint color.NRGBA
 }{
 	pageHome:      {"Settings", icSettings, tintNeutral},
+	pageProfile:   {"Profile", icPerson, tintBlue},
 	pageMic:       {"Microphone", icMic, tintGreen},
 	pageSpeakers:  {"Speakers", icVolumeUp, tintBlue},
 	pageScreen:    {"Screen share", icScreen, tintPurple},
@@ -60,6 +63,7 @@ var homeGroups = []struct {
 	caption string
 	pages   []settingsPage
 }{
+	{"", []settingsPage{pageProfile}},
 	{"Voice", []settingsPage{pageMic, pageSpeakers}},
 	{"Sharing", []settingsPage{pageScreen, pageMusic}},
 	{"App", []settingsPage{pageShortcuts, pageHosting, pageData, pageGeneral}},
@@ -115,9 +119,19 @@ func musicKbps(q config.MusicQuality) int {
 	return 128
 }
 
+// shownName is the name others see for a stored one.
+func shownName(name string) string {
+	if name == "" {
+		return proto.DefaultName
+	}
+	return name
+}
+
 // pageSummary is the live line under a page's title on the home list.
 func (a *App) pageSummary(p settingsPage, snap engine.Snapshot, s config.Settings, devIn, devOut []audio.DeviceInfo) string {
 	switch p {
+	case pageProfile:
+		return ltr(shownName(s.Name))
 	case pageMic:
 		mode := "Voice activation"
 		if s.GateMode == config.GatePTT {
@@ -246,7 +260,12 @@ func (a *App) homeItems(snap engine.Snapshot, s config.Settings, devIn, devOut [
 			rows = append(rows, setRow{click: &st.homeBtn[p], bare: true, w: func(gtx C) D {
 				return layout.Inset{Left: 12, Right: 10, Top: 10, Bottom: 10}.Layout(gtx, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return a.iconTile(gtx, info.icon, info.tint) }),
+						layout.Rigid(func(gtx C) D {
+							if p == pageProfile {
+								return a.nameBadge(gtx, shownName(s.Name))
+							}
+							return a.iconTile(gtx, info.icon, info.tint)
+						}),
 						layout.Rigid(spx(12).Layout),
 						layout.Flexed(1, func(gtx C) D {
 							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,

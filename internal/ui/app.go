@@ -410,7 +410,6 @@ type screenState struct {
 	flow         flowPage
 	addRelay     bool
 	homeSheet    *homeSheet
-	editingName  bool
 }
 
 func (a *App) screenState() screenState {
@@ -424,6 +423,5 @@ func (a *App) screenState() screenState {
 		flow:         a.rl.flow.page,
 		addRelay:     a.rl.add.open,
 		homeSheet:    a.home.sheet,
-		editingName:  a.home.editingName,
 	}
 }

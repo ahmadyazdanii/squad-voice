@@ -40,7 +40,7 @@
 <td colspan="3" align="center"><img src="docs/images/viewer.png" alt="Viewer window showing a shared screen" width="480"><br><sub><b>Viewer</b><br>Watching a screen share</sub></td>
 </tr>
 <tr>
-<td align="center" width="240"><img src="docs/images/settings.png" alt="Settings home list, grouped into Voice, Sharing and App, with a search field" width="240"><br><sub><b>Settings</b><br>Grouped list with search</sub></td>
+<td align="center" width="240"><img src="docs/images/settings.png" alt="Settings home list: Profile, then Voice, Sharing and App, with a search field" width="240"><br><sub><b>Settings</b><br>Grouped list with search</sub></td>
 <td align="center" width="240"><img src="docs/images/settings-microphone.png" alt="Microphone settings page with the live level meter, devices and noise removal" width="240"><br><sub><b>Settings pages</b><br>Microphone, Speakers, Screen share, Music player, Shortcuts, Hosting, Data usage, General</sub></td>
 <td></td>
 </tr>

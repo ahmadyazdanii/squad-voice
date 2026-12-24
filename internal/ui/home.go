@@ -1,18 +1,13 @@
 package ui
 
 import (
-	"image"
 	"io"
 	"strings"
 	"time"
 
 	"gioui.org/io/clipboard"
-	"gioui.org/io/event"
-	"gioui.org/io/key"
-	"gioui.org/io/pointer"
 	"gioui.org/io/transfer"
 	"gioui.org/layout"
-	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"gioui.org/widget"
 
@@ -29,7 +24,6 @@ type roomRowUI struct{ act, more widget.Clickable }
 
 type homeState struct {
 	name, join widget.Editor
-	nameBtn    widget.Clickable
 	joinBtn    widget.Clickable
 	paste      widget.Clickable
 	settings   widget.Clickable
@@ -44,12 +38,6 @@ type homeState struct {
 	relays map[string]*widget.Clickable // the dots of a relay's card
 	sheet  *homeSheet                   // roomsheet.go; nil: none
 	list   layout.List
-	// editingName: the name button is a field. nameFocused: it had the keyboard,
-	// so that losing it closes the field.
-	editingName, nameFocused bool
-	// The presses on the whole screen and on the name field, to tell a press
-	// outside the field, which closes it.
-	pressAll, pressName struct{ _ int }
 	// onScreen: the last frame showed the home screen.
 	onScreen  bool
 	asking    map[string]bool // relays asked for their rooms; guarded by App.mu
@@ -108,7 +96,7 @@ func (a *App) homeShown(shown bool) {
 
 // leaveHome drops what must not be there when the home screen comes back.
 func (a *App) leaveHome() {
-	a.home.onScreen, a.home.sheet, a.home.editingName = false, nil, false
+	a.home.onScreen, a.home.sheet = false, nil
 }
 
 // askRooms asks every relay for its rooms, off the UI goroutine. A relay that
@@ -192,7 +180,7 @@ func (a *App) layoutHome(gtx C, snap engine.Snapshot, s config.Settings) D {
 func (a *App) homeList(gtx C, snap engine.Snapshot, s config.Settings) D {
 	h := &a.home
 	first := a.firstStart(s)
-	a.nameInput(gtx, first)
+	a.nameInput(gtx)
 	a.pollPaste(gtx)
 	for {
 		ev, ok := h.join.Update(gtx)
@@ -221,14 +209,14 @@ func (a *App) homeList(gtx C, snap engine.Snapshot, s config.Settings) D {
 	}
 
 	busy := a.isBusy()
-	items := []W{func(gtx C) D { return a.homeHeader(gtx, first) }}
+	items := []W{a.homeHeader}
 	if w := a.homeUpdateBanner(gtx, snap); w != nil {
 		items = append(items, w)
 	}
 	for _, m := range a.notices(snap) {
 		m := m
 		items = append(items, func(gtx C) D {
-			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D {
+			return layout.Inset{Bottom: cardGap}.Layout(gtx, func(gtx C) D {
 				return a.noticeRow(gtx, m, &h.dismiss)
 			})
 		})
@@ -244,133 +232,48 @@ func (a *App) homeList(gtx C, snap engine.Snapshot, s config.Settings) D {
 		items = append(items, a.myRooms(gtx, s, busy)...)
 		items = append(items, a.friendsRooms(gtx, busy)...)
 	}
-	items = append(items, func(gtx C) D { return layout.Spacer{Height: 24}.Layout(gtx) })
-	dims := a.scroll(gtx, &h.list, items)
-	if h.editingName {
-		watchPresses(gtx, gtx.Constraints.Max, &h.pressAll)
-	}
-	return dims
+	items = append(items, layout.Spacer{Height: sectionGap}.Layout)
+	return h.list.Layout(gtx, len(items), func(gtx C, i int) D { return homeColumn(gtx, items[i]) })
 }
 
 // ---- the header and the name ---------------------------------------------------
 
-// nameInput saves the name as it is typed, and opens and closes its field.
-func (a *App) nameInput(gtx C, first bool) {
-	h := &a.home
-	submit := false
+// nameInput saves the name as it is typed, on first start and on the Profile
+// page, and reports whether Enter was pressed.
+func (a *App) nameInput(gtx C) (submit bool) {
 	for {
-		ev, ok := h.name.Update(gtx)
+		ev, ok := a.home.name.Update(gtx)
 		if !ok {
-			break
+			return submit
 		}
 		switch ev.(type) {
 		case widget.ChangeEvent:
-			name := proto.TruncateName(strings.TrimSpace(h.name.Text()), proto.MaxNameBytes)
+			name := proto.TruncateName(strings.TrimSpace(a.home.name.Text()), proto.MaxNameBytes)
 			a.cfg.Update(func(s *config.Settings) { s.Name = name })
 		case widget.SubmitEvent:
 			submit = true
 		}
 	}
-	if h.nameBtn.Clicked(gtx) && !first {
-		h.editingName, h.nameFocused = true, false
-		h.name.SetText(a.cfg.Get().Name)
-		h.name.SetCaret(h.name.Len(), h.name.Len())
-		gtx.Execute(key.FocusCmd{Tag: &h.name})
-		return
-	}
-	if h.sheet != nil {
-		h.editingName = false
-		return
-	}
-	esc := a.escapePressed(gtx)
-	// gtx is disabled under a dialog: then nothing is known about the keyboard.
-	if !h.editingName || !gtx.Enabled() {
-		return
-	}
-	// Buttons do not take the keyboard, so a press elsewhere is watched for.
-	outside := pressed(gtx, &h.pressAll)
-	if pressed(gtx, &h.pressName) {
-		outside = false
-	}
-	focused := gtx.Focused(&h.name)
-	if submit || esc || outside || h.nameFocused && !focused {
-		h.editingName = false
-		if focused {
-			gtx.Execute(key.FocusCmd{})
-		}
-		return
-	}
-	h.nameFocused = h.nameFocused || focused
 }
 
-// pressed reports whether the area of tag got a press since the last frame.
-func pressed(gtx C, tag event.Tag) bool {
-	hit := false
-	for {
-		if _, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press}); !ok {
-			return hit
-		}
-		hit = true
-	}
+// nameField is the field of the name.
+func (a *App) nameField(gtx C) D {
+	return measured(gtx, "nameField", func(gtx C) D { return a.boxField(gtx, &a.home.name, proto.DefaultName, nil) })
 }
 
-// watchPresses lets tag see the presses in an area of this size without taking
-// them from what is there.
-func watchPresses(gtx C, size image.Point, tag event.Tag) {
-	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-	defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
-	event.Op(gtx.Ops, tag)
-}
-
-// homeHeader is the title, the name and the settings button.
-func (a *App) homeHeader(gtx C, first bool) D {
-	h := &a.home
-	return layout.Inset{Top: 16, Bottom: 14}.Layout(gtx, func(gtx C) D {
+// homeHeader is the title and the settings button.
+func (a *App) homeHeader(gtx C) D {
+	return layout.Inset{Top: 16, Bottom: cardGap}.Layout(gtx, func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx C) D { return a.label(gtx, "SquadVoice", 22, colText, bold, oneLine) }),
 			layout.Flexed(1, func(gtx C) D {
-				if first {
-					return D{Size: image.Pt(gtx.Constraints.Max.X, 0)}
-				}
-				return layout.Inset{Left: 12, Right: 4}.Layout(gtx, func(gtx C) D {
-					if h.editingName {
-						d := a.field(gtx, &h.name, proto.DefaultName)
-						watchPresses(gtx, d.Size, &h.pressName)
-						return d
-					}
-					return layout.E.Layout(gtx, a.nameButton)
-				})
+				width := gtx.Constraints.Max.X
+				gtx.Constraints.Min.X = 0
+				d := measured(gtx, "title", func(gtx C) D { return a.label(gtx, "SquadVoice", 22, colText, bold, oneLine) })
+				d.Size.X = width
+				return d
 			}),
-			layout.Rigid(func(gtx C) D {
-				return a.withUpdateDot(gtx, 40, a.updateReady(), func(gtx C) D { return a.iconButton(gtx, &h.settings, icSettings, colSub, 40) })
-			}),
+			layout.Rigid(func(gtx C) D { return measured(gtx, "gear", a.gearButton) }),
 		)
-	})
-}
-
-// nameButton shows the user's name; a click turns it into the field.
-func (a *App) nameButton(gtx C) D {
-	h := &a.home
-	name := a.cfg.Get().Name
-	if name == "" {
-		name = proto.DefaultName
-	}
-	bg := colPanel
-	if h.nameBtn.Hovered() {
-		bg = colPanel2
-	}
-	gtx.Constraints.Min = image.Point{}
-	return h.nameBtn.Layout(gtx, func(gtx C) D {
-		pointer.CursorPointer.Add(gtx.Ops)
-		return outlined(gtx, bg, colLine, 10, 0, func(gtx C) D {
-			return layout.Inset{Left: 12, Right: 10, Top: 7, Bottom: 7}.Layout(gtx, func(gtx C) D {
-				return textThen(gtx,
-					func(gtx C) D { return a.label(gtx, ltr(name), 13.5, colText, oneLine) },
-					func(gtx C) D {
-						return layout.Inset{Left: 8}.Layout(gtx, func(gtx C) D { return a.icon(gtx, icEdit, 14, colSub) })
-					}, gtx.Dp(22))
-			})
-		})
 	})
 }
 
@@ -380,25 +283,33 @@ func (a *App) canJoin(busy bool) bool {
 	return !busy && strings.TrimSpace(a.home.join.Text()) != ""
 }
 
-// joinRow is the invite field with Paste and Join.
+// inviteField is the field for an invite, with Paste inside it.
+func (a *App) inviteField(gtx C, hint string) D {
+	return measured(gtx, "invite", func(gtx C) D {
+		return a.boxField(gtx, &a.home.join, hint, func(gtx C) D { return a.iconButton(gtx, &a.home.paste, icPaste, colSub, 36) })
+	})
+}
+
+// joinRow is the invite field and Join, equally high.
 func (a *App) joinRow(gtx C, busy bool) D {
 	h := &a.home
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-		layout.Flexed(1, func(gtx C) D { return a.field(gtx, &h.join, "Paste an invite to join") }),
-		layout.Rigid(spx(4).Layout),
-		layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &h.paste, icPaste, colSub, 40) }),
-		layout.Rigid(spx(4).Layout),
-		layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &h.joinBtn, -1, "Join", btnSecondary, 40, a.canJoin(busy)) }),
+		layout.Flexed(1, func(gtx C) D { return a.inviteField(gtx, "Paste an invite to join") }),
+		layout.Rigid(layout.Spacer{Width: gapAction}.Layout),
+		layout.Rigid(func(gtx C) D {
+			gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(colAction), gtx.Dp(colAction)
+			return measured(gtx, "join", func(gtx C) D { return a.buttonIcon(gtx, &h.joinBtn, -1, "Join", btnSecondary, fieldH, a.canJoin(busy)) })
+		}),
 	)
 }
 
 // firstStartCards are the two ways to begin.
 func (a *App) firstStartCards(busy bool) []W {
 	h := &a.home
-	card := func(title, text string, body ...layout.FlexChild) W {
-		return func(gtx C) D {
-			return layout.Inset{Top: 12}.Layout(gtx, func(gtx C) D {
-				return homeCard(gtx, 16, func(gtx C) D {
+	card := func(top unit.Dp, title, text string, body ...layout.FlexChild) W {
+		return spaced(top, 0, func(gtx C) D {
+			return homeCard(gtx, func(gtx C) D {
+				return layout.Inset{Top: cardPadX - cardPadY, Bottom: cardPadX - cardPadY}.Layout(gtx, func(gtx C) D {
 					kids := []layout.FlexChild{
 						layout.Rigid(func(gtx C) D { return a.label(gtx, title, 16, colText, bold) }),
 						layout.Rigid(sp(4).Layout),
@@ -408,7 +319,7 @@ func (a *App) firstStartCards(busy bool) []W {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx, append(kids, body...)...)
 				})
 			})
-		}
+		})
 	}
 	full := func(w W) layout.FlexChild {
 		return layout.Rigid(func(gtx C) D {
@@ -420,39 +331,24 @@ func (a *App) firstStartCards(busy bool) []W {
 		func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx C) D { return a.sub(gtx, "Private voice chat for your squad") }),
-				layout.Rigid(sp(14).Layout),
+				layout.Rigid(layout.Spacer{Height: sectionGap}.Layout),
 				layout.Rigid(func(gtx C) D { return a.sub(gtx, "Your name") }),
-				layout.Rigid(sp(6).Layout),
-				layout.Rigid(func(gtx C) D { return a.field(gtx, &h.name, proto.DefaultName) }),
-				layout.Rigid(sp(4).Layout),
+				layout.Rigid(layout.Spacer{Height: headingGap}.Layout),
+				layout.Rigid(a.nameField),
 			)
 		},
-		card("Join a friend", "Paste the invite your friend sent you.",
-			layout.Rigid(func(gtx C) D {
-				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Flexed(1, func(gtx C) D { return a.field(gtx, &h.join, "Paste the invite here") }),
-					layout.Rigid(spx(4).Layout),
-					layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &h.paste, icPaste, colSub, 40) }),
-				)
-			}),
+		card(sectionGap, "Join a friend", "Paste the invite your friend sent you.",
+			layout.Rigid(func(gtx C) D { return a.inviteField(gtx, "Paste the invite here") }),
 			layout.Rigid(sp(10).Layout),
-			full(func(gtx C) D { return a.buttonIcon(gtx, &h.joinBtn, -1, "Join", btnPrimary, 44, a.canJoin(busy)) }),
+			full(func(gtx C) D { return a.buttonIcon(gtx, &h.joinBtn, -1, "Join", btnPrimary, fieldH, a.canJoin(busy)) }),
 		),
-		card("Make your own room", "On this PC, or on your own server.",
-			full(func(gtx C) D { return a.buttonIcon(gtx, &h.newRoom, icAdd, "New room", btnSecondary, 44, !busy) }),
+		card(cardGap, "Make your own room", "On this PC, or on your own server.",
+			full(func(gtx C) D { return a.buttonIcon(gtx, &h.newRoom, icAdd, "New room", btnSecondary, fieldH, !busy) }),
 		),
 	}
 }
 
 // ---- my rooms --------------------------------------------------------------------
-
-// homeCard is a card of the home screen.
-func homeCard(gtx C, pad unit.Dp, w W) D {
-	return outlined(gtx, colPanel, colLine, 14, pad, func(gtx C) D {
-		gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		return w(gtx)
-	})
-}
 
 func (a *App) roomRow(v engine.RoomView) *roomRowUI {
 	k := roomKey{v.Relay, v.Room}
@@ -495,21 +391,23 @@ func (a *App) myRooms(gtx C, s config.Settings, busy bool) []W {
 	if h.addRelay.Clicked(gtx) && !busy {
 		a.openAddRelay()
 	}
-	items := []W{func(gtx C) D {
-		return layout.Inset{Top: 18, Bottom: 8}.Layout(gtx, func(gtx C) D {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, func(gtx C) D { return a.label(gtx, "My rooms", 17, colText, bold) }),
-				layout.Rigid(func(gtx C) D { return a.buttonIcon(gtx, &h.newRoom, icAdd, "New room", btnSecondary, 34, !busy) }),
-			)
-		})
-	}}
+	items := []W{spaced(sectionGap, headingGap, func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, func(gtx C) D { return a.heading(gtx, "My rooms") }),
+			layout.Rigid(layout.Spacer{Width: gapAction}.Layout),
+			layout.Rigid(func(gtx C) D { return a.link(gtx, &h.newRoom, icAdd, "New room", "newroom", !busy) }),
+		)
+	})}
 	if gone {
-		items = append(items, func(gtx C) D {
-			return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D { return a.sub(gtx, "The room you used last is not available.") })
-		})
+		items = append(items, spaced(0, headingGap, func(gtx C) D { return a.sub(gtx, "The room you used last is not available.") }))
 	}
+	first := true
 	card := func(w W) {
-		items = append(items, func(gtx C) D { return layout.Inset{Bottom: 10}.Layout(gtx, w) })
+		top := cardGap
+		if first {
+			top, first = 0, false
+		}
+		items = append(items, spaced(top, 0, w))
 	}
 	for _, r := range relays {
 		r := r
@@ -530,65 +428,95 @@ func (a *App) myRooms(gtx C, s config.Settings, busy bool) []W {
 		card(func(gtx C) D { return a.relayCardHome(gtx, r, views, more, last, busy) })
 	}
 	card(func(gtx C) D {
-		kind := btnSecondary
-		if where == config.HostOnPC {
-			kind = btnPrimary
-		}
-		return homeCard(gtx, 12, func(gtx C) D {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return a.iconBadge(gtx, icComputer, 36) }),
-				layout.Rigid(spx(10).Layout),
-				layout.Flexed(1, func(gtx C) D {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return a.label(gtx, "This PC", 14.5, colText, bold) }),
-						layout.Rigid(func(gtx C) D { return a.sub(gtx, "Open while you are in it") }),
-					)
-				}),
-				layout.Rigid(spx(8).Layout),
-				layout.Rigid(func(gtx C) D { return a.rowAction(gtx, &h.startPC, "Start", kind, !busy) }),
-				layout.Rigid(spx(32).Layout), // in line with the buttons of the rooms
-			)
-		})
+		return cardRows(gtx, []W{func(gtx C) D {
+			return gridRow(gtx,
+				func(gtx C) D {
+					return measured(gtx, "tile", func(gtx C) D { return a.iconBadge(gtx, icComputer, colLead) })
+				},
+				func(gtx C) D { return a.twoLines(gtx, "This PC", "Open while you are in it", colSub) },
+				func(gtx C) D { return a.rowAction(gtx, &h.startPC, "Start", where == config.HostOnPC, !busy) },
+				nil)
+		}})
 	})
-	items = append(items, func(gtx C) D {
-		return a.buttonIcon(gtx, &h.addRelay, icAdd, "Add a relay", btnGhost, 34, !busy)
-	})
+	items = append(items, spaced(cardGap, 0, func(gtx C) D { return a.addRelayRow(gtx, busy) }))
 	return items
 }
 
-// rowAction is the button of a row; all of them are equally wide, so that they
-// line up.
-func (a *App) rowAction(gtx C, click *widget.Clickable, txt string, kind btnKind, enabled bool) D {
-	gtx.Constraints.Min.X = gtx.Dp(64)
-	return a.buttonIcon(gtx, click, -1, txt, kind, 36, enabled)
+// heading names a section.
+func (a *App) heading(gtx C, txt string) D {
+	return measured(gtx, "heading", func(gtx C) D { return a.label(gtx, txt, 17, colText, bold) })
+}
+
+// twoLines is the text of a row: a name, never cut (two may differ only at the
+// end), and what there is to say about it.
+func (a *App) twoLines(gtx C, name, state string, col colorNRGBA) D {
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			return measured(gtx, "rowName", func(gtx C) D { return a.label(gtx, name, 14.5, colText, bold) })
+		}),
+		layout.Rigid(func(gtx C) D {
+			if state == "" {
+				return D{}
+			}
+			return a.label(gtx, state, 12.5, col)
+		}),
+	)
+}
+
+// addRelayRow is Add a relay as a row of the grid, without a card.
+func (a *App) addRelayRow(gtx C, busy bool) D {
+	col := colAccent
+	if busy {
+		col = colDim
+	}
+	return layout.Inset{Left: cardPadX}.Layout(gtx, func(gtx C) D {
+		// The click area starts at the edge of the cards.
+		return padded(gtx, &a.home.addRelay, !busy, cardPadX, actionH, hoverFill, func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx C) D {
+					return lead(gtx, func(gtx C) D {
+						return measured(gtx, "addIcon", func(gtx C) D { return a.icon(gtx, icAdd, 18, col) })
+					})
+				}),
+				layout.Rigid(layout.Spacer{Width: gapLead}.Layout),
+				layout.Rigid(func(gtx C) D {
+					return measured(gtx, "addText", func(gtx C) D { return a.label(gtx, "Add a relay", 14, col, bold, oneLine) })
+				}),
+			)
+		})
+	})
 }
 
 // relayCardHome is one relay with a row for each of its rooms.
 func (a *App) relayCardHome(gtx C, r engine.RelayView, views []engine.RoomView, more *widget.Clickable, last roomKey, busy bool) D {
 	state, col := relayState(views)
-	return homeCard(gtx, 12, func(gtx C) D {
-		kids := []layout.FlexChild{layout.Rigid(func(gtx C) D {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return dot(gtx, 9, col) }),
-				layout.Rigid(spx(8).Layout),
-				layout.Flexed(1, func(gtx C) D { return a.label(gtx, ltr(r.Label), 13, colSub, bold) }),
-				layout.Rigid(spx(8).Layout),
-				layout.Rigid(func(gtx C) D { return a.label(gtx, state, 12, col, oneLine) }),
-				layout.Rigid(spx(4).Layout),
-				layout.Rigid(func(gtx C) D { return a.iconButton(gtx, more, icMore, colSub, 32) }),
-			)
-		})}
-		for _, v := range views {
-			v := v
-			kids = append(kids,
-				layout.Rigid(sp(8).Layout),
-				layout.Rigid(func(gtx C) D { return hline(gtx, colLine) }),
-				layout.Rigid(sp(8).Layout),
-				layout.Rigid(func(gtx C) D { return a.roomRowView(gtx, v, last == roomKey{v.Relay, v.Room}, busy) }),
-			)
-		}
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, kids...)
-	})
+	if col == colGood {
+		state = "" // the dot says it
+	}
+	rows := []W{func(gtx C) D {
+		return gridRow(gtx,
+			func(gtx C) D { return measured(gtx, "dot", func(gtx C) D { return dot(gtx, 9, col) }) },
+			func(gtx C) D {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx C) D {
+						return measured(gtx, "relayName", func(gtx C) D { return a.label(gtx, ltr(r.Label), 13, colSub, bold) })
+					}),
+					layout.Rigid(func(gtx C) D {
+						if state == "" {
+							return D{}
+						}
+						return a.label(gtx, state, 12, col)
+					}),
+				)
+			},
+			nil,
+			func(gtx C) D { return a.trailButton(gtx, more, icMore) })
+	}}
+	for _, v := range views {
+		v := v
+		rows = append(rows, func(gtx C) D { return a.roomRowView(gtx, v, last == roomKey{v.Relay, v.Room}, busy) })
+	}
+	return cardRows(gtx, rows)
 }
 
 // roomRowView is one room: its letter, name and state, its button and the dots
@@ -597,25 +525,12 @@ func (a *App) roomRowView(gtx C, v engine.RoomView, last, busy bool) D {
 	row := a.roomRow(v)
 	state, col := shortState(v, last)
 	txt, enabled := rowButton(v)
-	kind := btnSecondary
-	if last && txt == "Enter" {
-		kind = btnPrimary
-	}
 	name := roomLabel(v)
-	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-		layout.Rigid(func(gtx C) D { return a.tile(gtx, name, 36) }),
-		layout.Rigid(spx(10).Layout),
-		layout.Flexed(1, func(gtx C) D {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				// Never cut: two names may differ only at the end.
-				layout.Rigid(func(gtx C) D { return a.label(gtx, name, 14.5, colText, bold) }),
-				layout.Rigid(func(gtx C) D { return a.label(gtx, state, 12.5, col) }),
-			)
-		}),
-		layout.Rigid(spx(8).Layout),
-		layout.Rigid(func(gtx C) D { return a.rowAction(gtx, &row.act, txt, kind, enabled && !busy) }),
-		layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &row.more, icMore, colSub, 32) }),
-	)
+	return gridRow(gtx,
+		func(gtx C) D { return measured(gtx, "tile", func(gtx C) D { return a.tile(gtx, name, colLead) }) },
+		func(gtx C) D { return a.twoLines(gtx, name, state, col) },
+		func(gtx C) D { return a.rowAction(gtx, &row.act, txt, last && txt == "Enter", enabled && !busy) },
+		func(gtx C) D { return a.trailButton(gtx, &row.more, icMore) })
 }
 
 // ---- friends' rooms --------------------------------------------------------------
@@ -626,9 +541,7 @@ func (a *App) friendsRooms(gtx C, busy bool) []W {
 	if len(rooms) == 0 {
 		return nil
 	}
-	items := []W{func(gtx C) D {
-		return layout.Inset{Top: 18}.Layout(gtx, func(gtx C) D { return a.label(gtx, "Friends' rooms", 17, colText, bold) })
-	}}
+	var rows []W
 	for _, r := range rooms {
 		r := r
 		id := r.ID()
@@ -647,45 +560,24 @@ func (a *App) friendsRooms(gtx C, busy bool) []W {
 				a.invalidate()
 			}()
 		}
-		items = append(items, func(gtx C) D {
-			return layout.Inset{Top: 8}.Layout(gtx, func(gtx C) D {
-				return homeCard(gtx, 12, func(gtx C) D { return a.friendRow(gtx, r, row, busy) })
-			})
-		})
+		rows = append(rows, func(gtx C) D { return a.friendRow(gtx, r, row, busy) })
 	}
-	return items
+	return []W{
+		spaced(sectionGap, headingGap, func(gtx C) D { return a.heading(gtx, "Friends' rooms") }),
+		func(gtx C) D { return cardRows(gtx, rows) },
+	}
 }
 
 func (a *App) friendRow(gtx C, r client.Room, row *roomRow, busy bool) D {
-	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-		layout.Rigid(func(gtx C) D { return a.tile(gtx, r.Label, 36) }),
-		layout.Rigid(spx(10).Layout),
-		layout.Flexed(1, func(gtx C) D {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return a.label(gtx, ltr(r.Label), 14.5, colText, bold) }),
-				layout.Rigid(func(gtx C) D {
-					last := func(gtx C) D { return a.sub(gtx, "Last joined "+ago(r.LastJoined)) }
-					if !r.Relay {
-						return last(gtx)
-					}
-					// A small sign: this room lives on a relay. It goes below the text
-					// when both do not fit on one line.
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(last),
-						layout.Rigid(func(gtx C) D {
-							return layout.Inset{Top: 3}.Layout(gtx, func(gtx C) D {
-								gtx.Constraints.Min = image.Point{}
-								return a.chip(gtx, "Relay", colAccent, mix(colPanel, colAccent, 0.18))
-							})
-						}),
-					)
-				}),
-			)
-		}),
-		layout.Rigid(spx(8).Layout),
-		layout.Rigid(func(gtx C) D { return a.rowAction(gtx, &row.join, "Join", btnSecondary, !busy) }),
-		layout.Rigid(func(gtx C) D { return a.iconButton(gtx, &row.remove, icClose, colSub, 32) }),
-	)
+	sub := "Last joined " + ago(r.LastJoined)
+	if r.Relay {
+		sub = "Relay · " + sub // this room lives on a relay
+	}
+	return gridRow(gtx,
+		func(gtx C) D { return measured(gtx, "tile", func(gtx C) D { return a.tile(gtx, r.Label, colLead) }) },
+		func(gtx C) D { return a.twoLines(gtx, ltr(r.Label), sub, colSub) },
+		func(gtx C) D { return a.rowAction(gtx, &row.join, "Join", false, !busy) },
+		func(gtx C) D { return a.trailButton(gtx, &row.remove, icClose) })
 }
 
 func (a *App) doJoin() {
