@@ -36,8 +36,8 @@ const (
 
 	fieldH  unit.Dp = 44
 	joinW   unit.Dp = 76
-	actionH unit.Dp = 32       // as high as the trailing button
-	linkPad unit.Dp = cardPadX // its text ends where the rows of the cards end
+	actionH unit.Dp = 32 // as high as the trailing button
+	linkPad unit.Dp = 12 // the click area beside the text of a link
 )
 
 // measured names the room w took, so that the layout tests can find it.
@@ -130,9 +130,8 @@ func (a *App) trailButton(gtx C, click *widget.Clickable, ic iconID) D {
 	return measured(gtx, "trail", func(gtx C) D { return a.iconButton(gtx, click, ic, colSub, colTrail) })
 }
 
-// quietButton draws w, actionH high, with room beside it. Its box shows only
-// under the mouse and is no larger than what it holds: nothing else lights up,
-// and it stays inside the page. Without enabled there is no click area.
+// quietButton draws w, actionH high, with room beside it. With hover it
+// gets a box under the mouse, no larger than what takes the clicks. Without enabled there is no click area.
 func quietButton(gtx C, click *widget.Clickable, hover, enabled bool, padL, padR unit.Dp, w W) D {
 	gtx.Constraints.Min = image.Point{} // its own size, not the row's
 	draw := func(gtx C) D {
@@ -174,11 +173,11 @@ func (a *App) rowAction(gtx C, click *widget.Clickable, txt string, enabled bool
 	})
 }
 
-// link is a quiet button: an icon and a word. Without hover it gets no box under
-// the mouse.
-func (a *App) link(gtx C, click *widget.Clickable, ic iconID, txt, id string, hover, enabled bool) D {
+// link is a button of an icon and a word. It has no box, not even under the
+// mouse. padR is the click area after the word: 0 puts the word on the edge.
+func (a *App) link(gtx C, click *widget.Clickable, ic iconID, txt, id string, padR unit.Dp, enabled bool) D {
 	return measured(gtx, id, func(gtx C) D {
-		return quietButton(gtx, click, hover, enabled, linkPad, linkPad, func(gtx C) D {
+		return quietButton(gtx, click, false, enabled, linkPad, padR, func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx C) D { return a.icon(gtx, ic, 18, quietColor(enabled)) }),
 				layout.Rigid(spx(6).Layout),

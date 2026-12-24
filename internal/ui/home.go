@@ -400,7 +400,7 @@ func (a *App) myRooms(gtx C, s config.Settings, busy bool) []W {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx C) D { return a.heading(gtx, "My rooms") }),
 			layout.Rigid(layout.Spacer{Width: gapAction}.Layout),
-			layout.Rigid(func(gtx C) D { return a.link(gtx, &h.newRoom, icAdd, "New room", "newroom", true, !busy) }),
+			layout.Rigid(func(gtx C) D { return a.link(gtx, &h.newRoom, icAdd, "New room", "newroom", 0, !busy) }),
 		)
 	})}
 	if gone {
@@ -473,12 +473,11 @@ func (a *App) twoLines(gtx C, name, state string, col colorNRGBA) D {
 	)
 }
 
-// addRelayRow is Add a relay in the middle below the cards. It has no box, not
-// even under the mouse.
+// addRelayRow is Add a relay in the middle below the cards.
 func (a *App) addRelayRow(gtx C, busy bool) D {
 	gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	return layout.N.Layout(gtx, func(gtx C) D {
-		return a.link(gtx, &a.home.addRelay, icAdd, "Add a relay", "addrelay", false, !busy)
+		return a.link(gtx, &a.home.addRelay, icAdd, "Add a relay", "addrelay", linkPad, !busy)
 	})
 }
 
