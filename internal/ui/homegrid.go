@@ -36,8 +36,8 @@ const (
 
 	fieldH  unit.Dp = 44
 	joinW   unit.Dp = 76
-	actionH unit.Dp = 32 // as high as the trailing button
-	linkPad unit.Dp = 12 // the click area beside the text of a link
+	actionH unit.Dp = 32       // as high as the trailing button
+	linkPad unit.Dp = cardPadX // beside the text of a link, which so ends where the rows of the cards end
 )
 
 // measured names the room w took, so that the layout tests can find it.
@@ -174,10 +174,10 @@ func (a *App) rowAction(gtx C, click *widget.Clickable, txt string, enabled bool
 }
 
 // link is a button of an icon and a word. It has no box, not even under the
-// mouse. padR is the click area after the word: 0 puts the word on the edge.
-func (a *App) link(gtx C, click *widget.Clickable, ic iconID, txt, id string, padR unit.Dp, enabled bool) D {
+// mouse.
+func (a *App) link(gtx C, click *widget.Clickable, ic iconID, txt, id string, enabled bool) D {
 	return measured(gtx, id, func(gtx C) D {
-		return quietButton(gtx, click, false, enabled, linkPad, padR, func(gtx C) D {
+		return quietButton(gtx, click, false, enabled, linkPad, linkPad, func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx C) D { return a.icon(gtx, ic, 18, quietColor(enabled)) }),
 				layout.Rigid(spx(6).Layout),
