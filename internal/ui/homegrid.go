@@ -133,14 +133,14 @@ func (a *App) trailButton(gtx C, click *widget.Clickable, ic iconID) D {
 // quietButton draws w, actionH high, with room beside it. Its box shows only
 // under the mouse and is no larger than what it holds: nothing else lights up,
 // and it stays inside the page. Without enabled there is no click area.
-func quietButton(gtx C, click *widget.Clickable, enabled bool, padL, padR unit.Dp, w W) D {
+func quietButton(gtx C, click *widget.Clickable, hover, enabled bool, padL, padR unit.Dp, w W) D {
 	gtx.Constraints.Min = image.Point{} // its own size, not the row's
 	draw := func(gtx C) D {
 		m := op.Record(gtx.Ops)
 		d := layout.Inset{Left: padL, Right: padR}.Layout(gtx, w)
 		call := m.Stop()
 		size := image.Pt(d.Size.X, max(gtx.Dp(actionH), d.Size.Y))
-		if enabled && click.Hovered() {
+		if hover && enabled && click.Hovered() {
 			rrect(gtx, size, gtx.Dp(8), colPanel2)
 		}
 		defer op.Offset(image.Pt(0, (size.Y-d.Size.Y)/2)).Push(gtx.Ops).Pop()
@@ -167,17 +167,18 @@ func quietColor(enabled bool) color.NRGBA {
 // line up.
 func (a *App) rowAction(gtx C, click *widget.Clickable, txt string, enabled bool) D {
 	return measured(gtx, "action", func(gtx C) D {
-		return quietButton(gtx, click, enabled, 0, 0, func(gtx C) D {
+		return quietButton(gtx, click, true, enabled, 0, 0, func(gtx C) D {
 			gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(colAction), gtx.Dp(colAction)
 			return a.label(gtx, txt, 14, quietColor(enabled), bold, center, oneLine)
 		})
 	})
 }
 
-// link is a quiet button: an icon and a word.
-func (a *App) link(gtx C, click *widget.Clickable, ic iconID, txt, id string, enabled bool) D {
+// link is a quiet button: an icon and a word. Without hover it gets no box under
+// the mouse.
+func (a *App) link(gtx C, click *widget.Clickable, ic iconID, txt, id string, hover, enabled bool) D {
 	return measured(gtx, id, func(gtx C) D {
-		return quietButton(gtx, click, enabled, linkPad, linkPad, func(gtx C) D {
+		return quietButton(gtx, click, hover, enabled, linkPad, linkPad, func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx C) D { return a.icon(gtx, ic, 18, quietColor(enabled)) }),
 				layout.Rigid(spx(6).Layout),

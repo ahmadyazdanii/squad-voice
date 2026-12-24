@@ -128,7 +128,7 @@ func TestHomeRowsShareTheColumns(t *testing.T) {
 				}
 			}
 
-			names := slices.Concat(p.all(t, "rowName", rooms+1+friends), p.all(t, "relayName", relays), p.all(t, "addText", 1))
+			names := slices.Concat(p.all(t, "rowName", rooms+1+friends), p.all(t, "relayName", relays))
 			for _, r := range names {
 				if r.Min.X != text {
 					t.Fatalf("%d: a name starts at %d, want %d", w, r.Min.X, text)
@@ -141,7 +141,7 @@ func TestHomeRowsShareTheColumns(t *testing.T) {
 			}
 			centre := 2*inLeft + int(colLead)
 			tiles := p.all(t, "tile", rooms+1+friends)
-			for _, r := range slices.Concat(tiles, p.all(t, "dot", relays), p.all(t, "addIcon", 1)) {
+			for _, r := range slices.Concat(tiles, p.all(t, "dot", relays)) {
 				if !near(middle(r).X, centre) {
 					t.Fatalf("%d: %v is not centred in the leading column (%d)", w, r, centre/2)
 				}
@@ -184,8 +184,8 @@ func TestHomeRowsShareTheColumns(t *testing.T) {
 			}
 			// What lights up under the mouse is the button and nothing more.
 			gear, add := p.one(t, "gear"), p.one(t, "addrelay")
-			if want := p.one(t, "addText").Max.X + int(linkPad); add.Min.X != left || add.Max.X != want || add.Dy() != int(actionH) {
-				t.Fatalf("%d: Add a relay is at %v, want it to end at %d", w, add, want)
+			if !near(middle(add).X, left+right) || add.Dx() > 160 || add.Dy() != int(actionH) {
+				t.Fatalf("%d: Add a relay is at %v, want it small and in the middle", w, add)
 			}
 			for _, r := range []image.Rectangle{gear, add, p.one(t, "newroom")} {
 				if !slices.Contains(p.clicks, r) {
