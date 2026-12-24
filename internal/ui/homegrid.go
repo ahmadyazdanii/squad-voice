@@ -14,7 +14,7 @@ import (
 )
 
 // The measures of the home screen. Every row of a card has the same columns:
-// [lead] gap [text, flexible] gap [action] [trail]
+// [lead] gap [text, flexible] gap [action] gap [trail]
 const (
 	homeMaxWidth unit.Dp = 560 // of the content; it is centred in a wider window
 
@@ -26,7 +26,8 @@ const (
 	colLead   unit.Dp = 36 // tile, icon or status dot
 	gapLead   unit.Dp = 10
 	gapAction unit.Dp = 8
-	colAction unit.Dp = 76 // the same for every word
+	colAction unit.Dp = 68 // the same for every word
+	gapTrail  unit.Dp = 8  // keeps the hover boxes of the two buttons apart
 	colTrail  unit.Dp = 32 // dots or close
 
 	cardGap    unit.Dp = 10
@@ -34,12 +35,9 @@ const (
 	headingGap unit.Dp = 8
 
 	fieldH  unit.Dp = 44
-	actionH unit.Dp = 36
-	linkH   unit.Dp = 32 // a quiet text button
-	linkPad unit.Dp = 8  // its click area beyond the text
-
-	gearBox     unit.Dp = 40
-	gearBearing unit.Dp = 2 // empty edge of the gear's picture
+	joinW   unit.Dp = 76
+	actionH unit.Dp = 32       // as high as the trailing button
+	linkPad unit.Dp = cardPadX // its text ends where the rows of the cards end
 )
 
 // measured names the room w took, so that the layout tests can find it.
@@ -110,7 +108,7 @@ func gridRow(gtx C, first, text, action, trail W) D {
 		layout.Rigid(layout.Spacer{Width: gapAction}.Layout),
 	}
 	if action != nil {
-		kids = append(kids, layout.Rigid(action))
+		kids = append(kids, layout.Rigid(action), layout.Rigid(layout.Spacer{Width: gapTrail}.Layout))
 	}
 	if trail == nil {
 		trail = layout.Spacer{Width: colTrail}.Layout
@@ -132,101 +130,61 @@ func (a *App) trailButton(gtx C, click *widget.Clickable, ic iconID) D {
 	return measured(gtx, "trail", func(gtx C) D { return a.iconButton(gtx, click, ic, colSub, colTrail) })
 }
 
-// padded draws w, h high, and takes only its width, so that it lines up with
-// other things. The background and the click area reach padX further on each
-// side. Without enabled there is no click area.
-func padded(gtx C, click *widget.Clickable, enabled bool, padX, h unit.Dp, bg func(hover bool) color.NRGBA, w W) D {
-	px := gtx.Dp(padX)
-	gtx.Constraints.Min.Y = 0
-	m := op.Record(gtx.Ops)
-	d := w(gtx)
-	call := m.Stop()
-	height := max(gtx.Dp(h), d.Size.Y)
-	area := image.Pt(d.Size.X+2*px, height)
+// quietButton draws w, actionH high, with room beside it. Its box shows only
+// under the mouse and is no larger than what it holds: nothing else lights up,
+// and it stays inside the page. Without enabled there is no click area.
+func quietButton(gtx C, click *widget.Clickable, enabled bool, padL, padR unit.Dp, w W) D {
+	gtx.Constraints.Min = image.Point{} // its own size, not the row's
 	draw := func(gtx C) D {
-		if fill := bg(enabled && click.Hovered()); fill.A != 0 {
-			rrect(gtx, area, gtx.Dp(10), fill)
+		m := op.Record(gtx.Ops)
+		d := layout.Inset{Left: padL, Right: padR}.Layout(gtx, w)
+		call := m.Stop()
+		size := image.Pt(d.Size.X, max(gtx.Dp(actionH), d.Size.Y))
+		if enabled && click.Hovered() {
+			rrect(gtx, size, gtx.Dp(8), colPanel2)
 		}
-		defer op.Offset(image.Pt(px, (height-d.Size.Y)/2)).Push(gtx.Ops).Pop()
+		defer op.Offset(image.Pt(0, (size.Y-d.Size.Y)/2)).Push(gtx.Ops).Pop()
 		call.Add(gtx.Ops)
-		return D{Size: area}
+		return D{Size: size}
 	}
-	defer op.Offset(image.Pt(-px, 0)).Push(gtx.Ops).Pop()
-	if enabled {
-		click.Layout(gtx, func(gtx C) D {
-			pointer.CursorPointer.Add(gtx.Ops)
-			return draw(gtx)
-		})
-	} else {
-		draw(gtx)
+	if !enabled {
+		return draw(gtx)
 	}
-	return D{Size: image.Pt(d.Size.X, height)}
+	return click.Layout(gtx, func(gtx C) D {
+		pointer.CursorPointer.Add(gtx.Ops)
+		return draw(gtx)
+	})
 }
 
-func hoverFill(hover bool) (fill color.NRGBA) {
-	if hover {
-		fill = colPanel2
+func quietColor(enabled bool) color.NRGBA {
+	if enabled {
+		return colAccent
 	}
-	return
+	return colDim
 }
 
 // rowAction is the button of a row; all of them are equally wide, so that they
-// line up. Only the primary one has a filled box.
-func (a *App) rowAction(gtx C, click *widget.Clickable, txt string, primary, enabled bool) D {
-	fg, bg := colAccent, hoverFill
-	if primary {
-		fg = rgb(0xffffff)
-		bg = func(hover bool) color.NRGBA {
-			c, _ := btnPrimary.colors(hover)
-			if !enabled {
-				c = dim(c)
-			}
-			return c
-		}
-	}
-	if !enabled {
-		if primary {
-			fg = dim(fg)
-		} else {
-			fg = colDim
-		}
-	}
+// line up.
+func (a *App) rowAction(gtx C, click *widget.Clickable, txt string, enabled bool) D {
 	return measured(gtx, "action", func(gtx C) D {
-		return padded(gtx, click, enabled, 0, actionH, bg, func(gtx C) D {
+		return quietButton(gtx, click, enabled, 0, 0, func(gtx C) D {
 			gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(colAction), gtx.Dp(colAction)
-			return a.label(gtx, txt, 14, fg, bold, center, oneLine)
+			return a.label(gtx, txt, 14, quietColor(enabled), bold, center, oneLine)
 		})
 	})
 }
 
-// link is a quiet accent button: an icon and a word. It takes only their room.
+// link is a quiet button: an icon and a word.
 func (a *App) link(gtx C, click *widget.Clickable, ic iconID, txt, id string, enabled bool) D {
-	col := colAccent
-	if !enabled {
-		col = colDim
-	}
-	return padded(gtx, click, enabled, linkPad, linkH, hoverFill, func(gtx C) D {
-		return measured(gtx, id, func(gtx C) D {
+	return measured(gtx, id, func(gtx C) D {
+		return quietButton(gtx, click, enabled, linkPad, linkPad, func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return a.icon(gtx, ic, 18, col) }),
+				layout.Rigid(func(gtx C) D { return a.icon(gtx, ic, 18, quietColor(enabled)) }),
 				layout.Rigid(spx(6).Layout),
-				layout.Rigid(func(gtx C) D { return a.label(gtx, txt, 14, col, bold, oneLine) }),
+				layout.Rigid(func(gtx C) D { return a.label(gtx, txt, 14, quietColor(enabled), bold, oneLine) }),
 			)
 		})
 	})
-}
-
-// gearButton is the settings button; only its picture takes room, so that the
-// picture ends on the edge of the page.
-func (a *App) gearButton(gtx C) D {
-	box := gtx.Dp(gearBox)
-	glyph := box * 5 / 9 // as iconButton draws it
-	ink := glyph - 2*gtx.Dp(gearBearing)
-	defer op.Offset(image.Pt(-(box-ink)/2, 0)).Push(gtx.Ops).Pop()
-	a.withUpdateDot(gtx, int(gearBox), a.updateReady(), func(gtx C) D {
-		return a.iconButton(gtx, &a.home.settings, icSettings, colSub, gearBox)
-	})
-	return D{Size: image.Pt(ink, box)}
 }
 
 // boxField is a text field exactly fieldH high; trail, if any, sits inside it at

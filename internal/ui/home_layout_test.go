@@ -101,7 +101,7 @@ func TestHomeRowsShareTheColumns(t *testing.T) {
 			const rooms, relays, friends = 10, 2, 2
 			actions := p.all(t, "action", rooms+1+friends)
 			for _, r := range actions {
-				if r.Max.X != inRight-int(colTrail) || r.Dx() != int(colAction) || r.Dy() != int(actionH) {
+				if r.Max.X != inRight-int(colTrail+gapTrail) || r.Dx() != int(colAction) || r.Dy() != int(actionH) {
 					t.Fatalf("%d: a row button is at %v", w, r)
 				}
 			}
@@ -135,7 +135,7 @@ func TestHomeRowsShareTheColumns(t *testing.T) {
 				}
 			}
 			for _, r := range p.marks["rowName"] {
-				if limit := inRight - int(colTrail+colAction+gapAction); r.Max.X > limit {
+				if limit := inRight - int(colTrail+gapTrail+colAction+gapAction); r.Max.X > limit {
 					t.Fatalf("%d: a name reaches %d, over the button at %d", w, r.Max.X, limit)
 				}
 			}
@@ -160,13 +160,13 @@ func TestHomeRowsShareTheColumns(t *testing.T) {
 					t.Fatalf("%d: a card is at %v", w, r)
 				}
 			}
-			for _, name := range []string{"gear", "join", "newroom"} {
+			for _, name := range []string{"join", "newroom"} {
 				if r := p.one(t, name); r.Max.X != right {
 					t.Fatalf("%d: %s ends at %d, want %d", w, name, r.Max.X, right)
 				}
 			}
 			heads := p.all(t, "heading", 2)
-			for _, r := range []image.Rectangle{p.one(t, "title"), p.one(t, "invite"), heads[0], heads[1]} {
+			for _, r := range []image.Rectangle{p.one(t, "invite"), heads[0], heads[1]} {
 				if r.Min.X != left {
 					t.Fatalf("%d: %v does not start at %d", w, r, left)
 				}
@@ -182,11 +182,15 @@ func TestHomeRowsShareTheColumns(t *testing.T) {
 				join.Min.X-field.Max.X != int(gapAction) {
 				t.Fatalf("%d: field %v, Join %v", w, field, join)
 			}
-			// The gear's picture sits in the middle of its click area.
-			gear := p.one(t, "gear")
-			box := image.Rect(0, 0, int(gearBox), int(gearBox)).Add(middle(gear).Div(2).Sub(image.Pt(int(gearBox), int(gearBox)).Div(2)))
-			if !slices.ContainsFunc(p.clicks, func(r image.Rectangle) bool { return r == box }) {
-				t.Fatalf("%d: no click area %v around the gear %v", w, box, gear)
+			// What lights up under the mouse is the button and nothing more.
+			gear, add := p.one(t, "gear"), p.one(t, "addrelay")
+			if want := p.one(t, "addText").Max.X + int(linkPad); add.Min.X != inLeft || add.Max.X != want || add.Dy() != int(actionH) {
+				t.Fatalf("%d: Add a relay is at %v, want it to end at %d", w, add, want)
+			}
+			for _, r := range []image.Rectangle{gear, add, p.one(t, "newroom")} {
+				if !slices.Contains(p.clicks, r) {
+					t.Fatalf("%d: no click area at %v", w, r)
+				}
 			}
 			title := middle(p.one(t, "title")).Y
 			if !near(middle(gear).Y, title) {
@@ -238,6 +242,33 @@ func TestFirstStartFieldAndJoin(t *testing.T) {
 				if r.Min.X != homeSide(w) || r.Max.X != w-homeSide(w) {
 					t.Fatalf("%d: a card is at %v", w, r)
 				}
+			}
+		})
+	}
+}
+
+// Entering a room must not move the title or the settings button.
+func TestTheHeaderStaysWhenARoomIsEntered(t *testing.T) {
+	for _, w := range []int{340, 420, 900} {
+		synctest.Test(t, func(t *testing.T) {
+			f := &frames{w: w, h: 800}
+			shownHome(gridApp(), f)
+			home := placedOn(f)
+			guest := roomSnap()
+			hosting := roomSnap()
+			hosting.Host = hostView()
+			hosting.Hosting = true
+			for _, snap := range []engine.Snapshot{guest, hosting} {
+				in := &frames{w: w, h: 800}
+				a := newShotApp(&fakeBackend{snap: snap})
+				in.frame(a)
+				in.frame(a)
+				if h, r := home.one(t, "gear"), placedOn(in).one(t, "gear"); h != r {
+					t.Fatalf("%d: the gear is at %v on the home screen and at %v in a room", w, h, r)
+				}
+			}
+			if x := home.one(t, "title").Min.X; x != int(pagePad) {
+				t.Fatalf("%d: the title starts at %d", w, x)
 			}
 		})
 	}

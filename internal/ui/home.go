@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"io"
 	"strings"
 	"time"
@@ -233,7 +234,12 @@ func (a *App) homeList(gtx C, snap engine.Snapshot, s config.Settings) D {
 		items = append(items, a.friendsRooms(gtx, busy)...)
 	}
 	items = append(items, layout.Spacer{Height: sectionGap}.Layout)
-	return h.list.Layout(gtx, len(items), func(gtx C, i int) D { return homeColumn(gtx, items[i]) })
+	return h.list.Layout(gtx, len(items), func(gtx C, i int) D {
+		if i == 0 {
+			return items[0](gtx) // the header is as wide as the window, like the room's
+		}
+		return homeColumn(gtx, items[i])
+	})
 }
 
 // ---- the header and the name ---------------------------------------------------
@@ -263,8 +269,8 @@ func (a *App) nameField(gtx C) D {
 
 // homeHeader is the title and the settings button.
 func (a *App) homeHeader(gtx C) D {
-	return layout.Inset{Top: 16, Bottom: cardGap}.Layout(gtx, func(gtx C) D {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+	return layout.Inset{Bottom: cardGap - headerBottom}.Layout(gtx, func(gtx C) D {
+		return headerBar(gtx,
 			layout.Flexed(1, func(gtx C) D {
 				width := gtx.Constraints.Max.X
 				gtx.Constraints.Min.X = 0
@@ -272,7 +278,7 @@ func (a *App) homeHeader(gtx C) D {
 				d.Size.X = width
 				return d
 			}),
-			layout.Rigid(func(gtx C) D { return measured(gtx, "gear", a.gearButton) }),
+			layout.Rigid(func(gtx C) D { return a.gearButton(gtx, &a.home.settings) }),
 		)
 	})
 }
@@ -297,7 +303,7 @@ func (a *App) joinRow(gtx C, busy bool) D {
 		layout.Flexed(1, func(gtx C) D { return a.inviteField(gtx, "Paste an invite to join") }),
 		layout.Rigid(layout.Spacer{Width: gapAction}.Layout),
 		layout.Rigid(func(gtx C) D {
-			gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(colAction), gtx.Dp(colAction)
+			gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(joinW), gtx.Dp(joinW)
 			return measured(gtx, "join", func(gtx C) D { return a.buttonIcon(gtx, &h.joinBtn, -1, "Join", btnSecondary, fieldH, a.canJoin(busy)) })
 		}),
 	)
@@ -433,8 +439,13 @@ func (a *App) myRooms(gtx C, s config.Settings, busy bool) []W {
 				func(gtx C) D {
 					return measured(gtx, "tile", func(gtx C) D { return a.iconBadge(gtx, icComputer, colLead) })
 				},
-				func(gtx C) D { return a.twoLines(gtx, "This PC", "Open while you are in it", colSub) },
-				func(gtx C) D { return a.rowAction(gtx, &h.startPC, "Start", where == config.HostOnPC, !busy) },
+				func(gtx C) D {
+					if where == config.HostOnPC {
+						return a.twoLines(gtx, "This PC", "Last used", colAccent)
+					}
+					return a.twoLines(gtx, "This PC", "Open while you are in it", colSub)
+				},
+				func(gtx C) D { return a.rowAction(gtx, &h.startPC, "Start", !busy) },
 				nil)
 		}})
 	})
@@ -465,24 +476,22 @@ func (a *App) twoLines(gtx C, name, state string, col colorNRGBA) D {
 
 // addRelayRow is Add a relay as a row of the grid, without a card.
 func (a *App) addRelayRow(gtx C, busy bool) D {
-	col := colAccent
-	if busy {
-		col = colDim
-	}
 	return layout.Inset{Left: cardPadX}.Layout(gtx, func(gtx C) D {
-		// The click area starts at the edge of the cards.
-		return padded(gtx, &a.home.addRelay, !busy, cardPadX, actionH, hoverFill, func(gtx C) D {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx C) D {
-					return lead(gtx, func(gtx C) D {
-						return measured(gtx, "addIcon", func(gtx C) D { return a.icon(gtx, icAdd, 18, col) })
-					})
-				}),
-				layout.Rigid(layout.Spacer{Width: gapLead}.Layout),
-				layout.Rigid(func(gtx C) D {
-					return measured(gtx, "addText", func(gtx C) D { return a.label(gtx, "Add a relay", 14, col, bold, oneLine) })
-				}),
-			)
+		return measured(gtx, "addrelay", func(gtx C) D {
+			return quietButton(gtx, &a.home.addRelay, !busy, 0, linkPad, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx C) D {
+						gtx.Constraints = layout.Exact(image.Pt(gtx.Dp(colLead), gtx.Dp(actionH)))
+						return layout.Center.Layout(gtx, func(gtx C) D {
+							return measured(gtx, "addIcon", func(gtx C) D { return a.icon(gtx, icAdd, 18, quietColor(!busy)) })
+						})
+					}),
+					layout.Rigid(layout.Spacer{Width: gapLead}.Layout),
+					layout.Rigid(func(gtx C) D {
+						return measured(gtx, "addText", func(gtx C) D { return a.label(gtx, "Add a relay", 14, quietColor(!busy), bold, oneLine) })
+					}),
+				)
+			})
 		})
 	})
 }
@@ -529,7 +538,7 @@ func (a *App) roomRowView(gtx C, v engine.RoomView, last, busy bool) D {
 	return gridRow(gtx,
 		func(gtx C) D { return measured(gtx, "tile", func(gtx C) D { return a.tile(gtx, name, colLead) }) },
 		func(gtx C) D { return a.twoLines(gtx, name, state, col) },
-		func(gtx C) D { return a.rowAction(gtx, &row.act, txt, last && txt == "Enter", enabled && !busy) },
+		func(gtx C) D { return a.rowAction(gtx, &row.act, txt, enabled && !busy) },
 		func(gtx C) D { return a.trailButton(gtx, &row.more, icMore) })
 }
 
@@ -576,7 +585,7 @@ func (a *App) friendRow(gtx C, r client.Room, row *roomRow, busy bool) D {
 	return gridRow(gtx,
 		func(gtx C) D { return measured(gtx, "tile", func(gtx C) D { return a.tile(gtx, r.Label, colLead) }) },
 		func(gtx C) D { return a.twoLines(gtx, ltr(r.Label), sub, colSub) },
-		func(gtx C) D { return a.rowAction(gtx, &row.join, "Join", false, !busy) },
+		func(gtx C) D { return a.rowAction(gtx, &row.join, "Join", !busy) },
 		func(gtx C) D { return a.trailButton(gtx, &row.remove, icClose) })
 }
 
