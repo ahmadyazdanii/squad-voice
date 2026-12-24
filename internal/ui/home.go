@@ -474,24 +474,23 @@ func (a *App) twoLines(gtx C, name, state string, col colorNRGBA) D {
 	)
 }
 
-// addRelayRow is Add a relay as a row of the grid, without a card.
+// addRelayRow is Add a relay as a row of the grid, without a card. Its box starts
+// at the edge of the cards.
 func (a *App) addRelayRow(gtx C, busy bool) D {
-	return layout.Inset{Left: cardPadX}.Layout(gtx, func(gtx C) D {
-		return measured(gtx, "addrelay", func(gtx C) D {
-			return quietButton(gtx, &a.home.addRelay, !busy, 0, linkPad, func(gtx C) D {
-				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(func(gtx C) D {
-						gtx.Constraints = layout.Exact(image.Pt(gtx.Dp(colLead), gtx.Dp(actionH)))
-						return layout.Center.Layout(gtx, func(gtx C) D {
-							return measured(gtx, "addIcon", func(gtx C) D { return a.icon(gtx, icAdd, 18, quietColor(!busy)) })
-						})
-					}),
-					layout.Rigid(layout.Spacer{Width: gapLead}.Layout),
-					layout.Rigid(func(gtx C) D {
-						return measured(gtx, "addText", func(gtx C) D { return a.label(gtx, "Add a relay", 14, quietColor(!busy), bold, oneLine) })
-					}),
-				)
-			})
+	return measured(gtx, "addrelay", func(gtx C) D {
+		return quietButton(gtx, &a.home.addRelay, !busy, cardPadX, linkPad, func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx C) D {
+					gtx.Constraints = layout.Exact(image.Pt(gtx.Dp(colLead), gtx.Dp(actionH)))
+					return layout.Center.Layout(gtx, func(gtx C) D {
+						return measured(gtx, "addIcon", func(gtx C) D { return a.icon(gtx, icAdd, 18, quietColor(!busy)) })
+					})
+				}),
+				layout.Rigid(layout.Spacer{Width: gapLead}.Layout),
+				layout.Rigid(func(gtx C) D {
+					return measured(gtx, "addText", func(gtx C) D { return a.label(gtx, "Add a relay", 14, quietColor(!busy), bold, oneLine) })
+				}),
+			)
 		})
 	})
 }

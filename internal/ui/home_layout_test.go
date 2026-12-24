@@ -184,7 +184,7 @@ func TestHomeRowsShareTheColumns(t *testing.T) {
 			}
 			// What lights up under the mouse is the button and nothing more.
 			gear, add := p.one(t, "gear"), p.one(t, "addrelay")
-			if want := p.one(t, "addText").Max.X + int(linkPad); add.Min.X != inLeft || add.Max.X != want || add.Dy() != int(actionH) {
+			if want := p.one(t, "addText").Max.X + int(linkPad); add.Min.X != left || add.Max.X != want || add.Dy() != int(actionH) {
 				t.Fatalf("%d: Add a relay is at %v, want it to end at %d", w, add, want)
 			}
 			for _, r := range []image.Rectangle{gear, add, p.one(t, "newroom")} {
